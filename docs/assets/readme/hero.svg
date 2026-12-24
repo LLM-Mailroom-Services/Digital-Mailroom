@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-labelledby="t d"
      font-family="ui-sans-serif,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
   <title id="t">The Digital Mailroom</title>
-  <desc id="d">Animated banner: envelopes ride a conveyor belt through six gates (intake, classify, extract, judge, compile, archive) beneath The Digital Mailroom title.</desc>
+  <desc id="d">Animated banner: envelopes ride a conveyor belt through six gates (intake, classify, extract, report, catalog, archive) beneath The Digital Mailroom title.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0b1220"/>
@@ -44,8 +44,8 @@
   <!-- title -->
   <ellipse cx="600" cy="118" rx="420" ry="70" fill="url(#glow)" opacity="0.18"/>
   <text x="600" y="128" text-anchor="middle" font-size="70" font-weight="800" letter-spacing="-1.5" fill="url(#title)"><tspan font-weight="300" font-style="italic">The </tspan>Digital Mailroom</text>
-  <text x="600" y="172" text-anchor="middle" font-size="20" fill="#cbd5e1">Every legal document gets a ticket, a sorter, a second opinion — and a receipt.</text>
-  <text x="600" y="204" text-anchor="middle" font-size="13" font-weight="600" letter-spacing="3" fill="#8b9bb4">ONE CHECKOUT · FIVE CORE PACKAGES · ONE LOCKFILE</text>
+  <text x="600" y="172" text-anchor="middle" font-size="20" fill="#cbd5e1">Files the clear documents. Sends the uncertain ones to a person.</text>
+  <text x="600" y="204" text-anchor="middle" font-size="13" font-weight="600" letter-spacing="2" fill="#a9b6cc">MASTER’S CAPSTONE · UW–MADISON WITH AMERICAN FAMILY INSURANCE</text>
 
   <!-- conveyor belt -->
   <line x1="40" y1="318" x2="1160" y2="318" stroke="#334155" stroke-width="12" stroke-linecap="round"/>
@@ -73,11 +73,11 @@
     </g>
     <g>
       <rect x="670" y="244" width="100" height="24" rx="6" fill="#c084fc"><animate attributeName="opacity" values="1;0.35;0.35" keyTimes="0;0.35;1" dur="2s" begin="3.67s" repeatCount="indefinite"/></rect>
-      <text x="720" y="261" fill="#0b1220">JUDGE</text>
+      <text x="720" y="261" fill="#0b1220">REPORT</text>
     </g>
     <g>
       <rect x="850" y="244" width="100" height="24" rx="6" fill="#fb923c"><animate attributeName="opacity" values="1;0.35;0.35" keyTimes="0;0.35;1" dur="2s" begin="4.67s" repeatCount="indefinite"/></rect>
-      <text x="900" y="261" fill="#0b1220">COMPILE</text>
+      <text x="900" y="261" fill="#0b1220">CATALOG</text>
     </g>
     <g>
       <rect x="1030" y="244" width="100" height="24" rx="6" fill="#f472b6"><animate attributeName="opacity" values="1;0.35;0.35" keyTimes="0;0.35;1" dur="2s" begin="5.67s" repeatCount="indefinite"/></rect>
@@ -105,5 +105,5 @@
     <rect x="1032" y="268" width="6" height="44"/><rect x="1122" y="268" width="6" height="44"/>
   </g>
 
-  <text x="600" y="384" text-anchor="middle" font-size="13" fill="#8b9bb4">13-node LangGraph pipeline · deterministic scoring · pixel-art visualizer · offline sandbox · corpus EDA</text>
+  <text x="600" y="384" text-anchor="middle" font-size="13" fill="#a9b6cc">Designed and built by Jack J. Burleson · LangGraph and Python</text>
 </svg>

@@ -35,6 +35,7 @@ dev = [
     "seaborn>=0.13",
     "squarify>=0.4",
     "huggingface_hub>=1.29",
+    "datasets>=5.1",
     # Four built workspace members, editable in the shared venv. The sole
     # virtual member, mailroom-corpus-eda, has `package = false`; its script
     # deps (pandas/numpy/matplotlib/...) ride in transitively via the members

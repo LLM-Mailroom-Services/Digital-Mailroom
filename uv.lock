@@ -2925,6 +2925,7 @@ source = { virtual = "." }
 
 [package.dev-dependencies]
 dev = [
+    { name = "datasets" },
     { name = "huggingface-hub" },
     { name = "ipykernel" },
     { name = "ipywidgets" },
@@ -2947,6 +2948,7 @@ dev = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "datasets", specifier = ">=5.1" },
     { name = "huggingface-hub", specifier = ">=1.29" },
     { name = "ipykernel", specifier = ">=6.29" },
     { name = "ipywidgets", specifier = ">=8.1" },

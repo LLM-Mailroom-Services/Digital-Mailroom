@@ -3,8 +3,8 @@
   "packages": {
     "The-Mailroom": {
       "branch": "main",
-      "synced_at": "2026-10-25T19:15:19Z",
-      "synced_sha": "cab7a41636b8092b434ffe9e478a8ebfd05d4ca3",
+      "synced_at": "2026-12-24T01:52:53Z",
+      "synced_sha": "40a06008d2e647cea10eae88e875b92086314aa7",
       "url": "https://github.com/Exios66/The-Mailroom.git"
     },
     "llm-dojo-scoring": {

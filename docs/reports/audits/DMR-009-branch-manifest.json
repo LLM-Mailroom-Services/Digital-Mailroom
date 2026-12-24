@@ -5,7 +5,7 @@
   "captured_after": "2026-10-23T02:48:43Z",
   "baseline_main": "f3c56ec56eb38cbb79c590a8f59ffa012a0efd04",
   "baseline_pr162": "762402acac51edfb10ebd75a057b9ead7161ed61",
-  "backup": "/Users/morningstar/.t3/backups/digital-mailroom-branches-20261023T024145Z",
+  "backup": "~/.t3/backups/digital-mailroom-branches-20261023T024145Z",
   "bundle_sha256": "f63dbf454559cbf790569063c4bf0d40ad77bcd9175586783ddc28bd6bc96f22",
   "before_manifest_sha256": "fca1d56b214a9c61b029ec30e9233c76c45fa928ceee5f07614cce8bd51eb2ff",
   "remote_counts": {
@@ -390,7 +390,7 @@
     }
   ],
   "local_refs_after": "refs/heads/codex/dmr-091-feeder-reconciliation|d33b89533e7990f67d7941bda583417243692baa|2026-10-23T02:41:59Z|origin/codex/dmr-091-feeder-reconciliation\nrefs/heads/dmr-009-branch-prune|f170c4de7ba8e38a6a0c3c61be2475e21105e819|2026-10-23T02:43:17Z|origin/dmr-009-branch-prune\nrefs/heads/main|f3c56ec56eb38cbb79c590a8f59ffa012a0efd04|2026-10-22T20:59:05-05:00|origin/main\nrefs/heads/t3/surgical-hub-prune|59c879d9fb4480084e53137e2e9fb25650933944|2026-10-23T02:26:08Z|\n",
-  "worktrees_after": "worktree /Users/morningstar/Digital-Mailroom\nHEAD d33b89533e7990f67d7941bda583417243692baa\nbranch refs/heads/codex/dmr-091-feeder-reconciliation\n\nworktree /private/tmp/dmr009-branch-audit\nHEAD f170c4de7ba8e38a6a0c3c61be2475e21105e819\nbranch refs/heads/dmr-009-branch-prune\n\nworktree /private/tmp/dmr091-v091-release\nHEAD f3c56ec56eb38cbb79c590a8f59ffa012a0efd04\ndetached\n\nworktree /Users/morningstar/.t3/worktrees/Digital-Mailroom/t3-f04849c6\nHEAD 59c879d9fb4480084e53137e2e9fb25650933944\nbranch refs/heads/t3/surgical-hub-prune\n\n",
+  "worktrees_after": "worktree ~/Digital-Mailroom\nHEAD d33b89533e7990f67d7941bda583417243692baa\nbranch refs/heads/codex/dmr-091-feeder-reconciliation\n\nworktree /private/tmp/dmr009-branch-audit\nHEAD f170c4de7ba8e38a6a0c3c61be2475e21105e819\nbranch refs/heads/dmr-009-branch-prune\n\nworktree /private/tmp/dmr091-v091-release\nHEAD f3c56ec56eb38cbb79c590a8f59ffa012a0efd04\ndetached\n\nworktree ~/.t3/worktrees/Digital-Mailroom/t3-f04849c6\nHEAD 59c879d9fb4480084e53137e2e9fb25650933944\nbranch refs/heads/t3/surgical-hub-prune\n\n",
   "release_tags_unchanged": true,
   "historical_recovery": {
     "commit": "d026bc51df6c710279dd9b53505c32afbce72ea8",
@@ -436,7 +436,7 @@
       "verified": "2026-10-23T14:51:32Z"
     },
     "baseline_main": "9e65790fda51afa1078be6211fe78b0355cc47c9",
-    "backup": "/Users/morningstar/.t3/backups/digital-mailroom-branches-20261023T144037Z",
+    "backup": "~/.t3/backups/digital-mailroom-branches-20261023T144037Z",
     "bundle_sha256": "36b64083f7f464093639160e8d1e83d5f9638cdfa950e8b5dcc5b98600264f76",
     "snapshot_sha256": "81972f8d7bfbe132c67d394972ab14931762007936bb92d9291174b0a7bad616",
     "remote_counts": {

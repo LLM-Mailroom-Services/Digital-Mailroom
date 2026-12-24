@@ -57,11 +57,11 @@ are the store, which makes the site auto-updating + shared:
   from `stage/*`, priority from `priority/*`, desc/evidence from the
   `### Task` / `### Evidence plan` body sections, archived = closed).
 - **Write:** needs the board write key (`BOARD_WRITE_KEY`; see
-  [Served-Board](Served-Board)). The UI PATCHes `/api/board/DMR-0NN` on every
+  [[Served-Board]]). The UI PATCHes `/api/board/DMR-0NN` on every
   move/save. Lane
   moves swap the `stage/*` label and post a dated "Board lane move"
-  comment (the mirror law); priority swaps, body-section rewrites, and
-  assignee changes PATCH the issue; archive = close, restore = reopen.
+  comment (the mirror law); priority swaps, title, body-section and
+  `### Owner` rewrites PATCH the issue (GitHub assignees are never set); archive = close, restore = reopen.
 - **Config (Vercel env secrets):** `GITHUB_TOKEN` (or `MAILROOM_GH_TOKEN`)
   with Issues read/write on `LLM-Mailroom-Services/Digital-Mailroom`; `MAILROOM_GITHUB_REPO` to
   override. Never commit these.
@@ -75,8 +75,8 @@ are the store, which makes the site auto-updating + shared:
   + `stage/*` + `priority/*` + `domain/*` labels) opened from the
   `hub_card.yml` template, or it won't appear on the served board.
 - **Cross-board tabs (DMR-005):** both served boards carry a `board-tabs`
-  switcher — this board links out to the HUB board
-  (https://mailroom-dev.vercel.app), and the HUB board links back to
+  switcher — this board links out to the predecessor's board
+  (https://mailroom-dev.vercel.app), and that board links back to
   https://digital-mailroom-theta.vercel.app.
 - **Project hygiene (DMR-007):** only two Vercel projects back the boards —
   `digital-mailroom` (this repo) and `mailroom-dev` (the predecessor); the
@@ -87,13 +87,14 @@ are the store, which makes the site auto-updating + shared:
 lanes, malformed issue links, missing attention tags, phantom commit
 references); **warnings** are hygiene drift (pending-archive rows,
 unclaimed cards with commits, stale `in_progress`). `--strict` fails on
-warnings too. The CI gate
+warnings too. The workflow
 [`.github/workflows/board-governance.yml`](https://github.com/LLM-Mailroom-Services/Digital-Mailroom/blob/main/.github/workflows/board-governance.yml)
-runs `check` + the label audit + the doc-class taxonomy parity gate
+defines the same gates for CI: `check` + the label audit + the doc-class taxonomy parity gate
 (`scripts/taxonomy_parity.py`, HUB-019 §65A — fails when the canonical
 five-class surfaces disagree; also triggered by changes to the taxonomy
 surfaces themselves) on every change to `governance/`, `scripts/`, or
-`.github/`.
+`.github/`. It is currently switched off in the repository settings, so run the
+checks locally.
 
 The Projects v2 mirror (the *mailroom-hub board* project with
 Lane/Owner/Card fields) needs a one-time interactive scope grant:
@@ -103,7 +104,7 @@ Lane/Owner/Card fields) needs a one-time interactive scope grant:
 
 `.github/labels.json` is the declarative source of truth —
 `scripts/github_labels.py sync` creates/updates repo labels, `audit`
-reports drift (CI-gated). Groups:
+reports drift. Groups:
 
 | Group | Labels |
 | --- | --- |
@@ -115,5 +116,5 @@ reports drift (CI-gated). Groups:
 | Sync marker | `kanban` (this issue mirrors a DMR-0NN card) |
 
 Issue forms live in `.github/ISSUE_TEMPLATE/` (board card, bug, feature,
-task/TODO); the PR form (`.github/PULL_REQUEST_TEMPLATE/pull_request.yml`)
-enforces the board discipline.
+task/TODO); the pull request template (`.github/PULL_REQUEST_TEMPLATE.md`)
+lists the board discipline.

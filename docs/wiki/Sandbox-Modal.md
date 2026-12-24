@@ -1,7 +1,7 @@
 # Modal deployment (remote GPU vLLM)
 
-Deploy vLLM on Modal for zero-infra remote GPU serving. SDK **1.5.5**
-(pinned) + vLLM **v0.28.0** (matches local compose pin).
+Deploy vLLM on Modal for zero-infra remote GPU serving. SDK **1.6.4**
+(pinned) + vLLM **v0.29.0** (matches local compose pin).
 
 **Full reference:** [`deploy/README.md`](https://github.com/LLM-Mailroom-Services/Digital-Mailroom/blob/main/packages/local-mailroom-sandbox/deploy/README.md)
 
@@ -20,7 +20,7 @@ modal token new
 
 ```bash
 # 1. Set knobs
-export MODAL_VLLM_MODEL=Qwen/Qwen3-8B
+export MODAL_VLLM_MODEL=Qwen/Qwen3.5-9B
 export MODAL_VLLM_GPU=L4
 export MODAL_VLLM_API_TOKEN="$(openssl rand -hex 24)"
 
@@ -47,32 +47,32 @@ sandbox health --profile modal-vllm
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MODAL_VLLM_MODEL` | `Qwen/Qwen3-8B` | HF model id |
+| `MODAL_VLLM_MODEL` | `Qwen/Qwen3.5-9B` | HF model id |
 | `MODAL_VLLM_GPU` | `L4` | GPU type (24 GB) |
-| `MODAL_VLLM_MAX_MODEL_LEN` | `16384` | Context cap — DMR-056: boot-valid default (v0.28.0 raises when the KV pool can't hold one request); AWQ/FP8 rows use 32768 |
+| `MODAL_VLLM_MAX_MODEL_LEN` | `16384` | Context cap — DMR-056: boot-valid default (v0.29.0 raises when the KV pool can't hold one request); AWQ/FP8 rows use 32768 |
 | `MODAL_VLLM_GPU_MEMORY_UTILIZATION` | `0.90` | GPU memory fraction |
-| `MODAL_VLLM_MAX_NUM_SEQS` | `256` | Concurrency cap |
+| `MODAL_VLLM_MAX_NUM_SEQS` | `6` | Concurrency cap for long prompts |
 | `MODAL_VLLM_TP_SIZE` | from GPU `:N` suffix (1 single-GPU) | Tensor-parallel size — must match `MODAL_VLLM_GPU="A100-80GB:2"` for 70B-class |
-| `MODAL_VLLM_QUANTIZATION` | empty | `awq` / `gptq` / ... |
-| `MODAL_VLLM_IMAGE_TAG` | `v0.28.0` | vLLM version pin |
+| `MODAL_VLLM_QUANTIZATION` | the model's own default (`fp8` for Qwen3.5) | `awq` / `gptq` / `fp8` / ... |
+| `MODAL_VLLM_IMAGE_TAG` | `v0.29.0` | vLLM version pin |
 | `MODAL_VLLM_REVISION` | empty | HF revision pin |
 | `MODAL_VLLM_API_TOKEN` | empty | Bearer token (maps to `VLLM_API_KEY`) |
 | `HF_TOKEN` | empty | Gated/private weights |
-| `MODAL_VLLM_SCALEDOWN_SECONDS` | `900` | Idle warm window |
+| `MODAL_VLLM_SCALEDOWN_SECONDS` | `120` | Idle warm window |
 | `MODAL_VLLM_MAX_CONTAINERS` | `1` | Cost guard |
 | `MODAL_VLLM_MIN_CONTAINERS` | `0` | Scale-to-zero |
 | `MODAL_VLLM_STARTUP_TIMEOUT_SECONDS` | `1200` | First-boot budget |
 
 ---
 
-## Engine posture (v0.28.0)
+## Engine posture (v0.29.0)
 
 | Flag | Value | Why |
 | --- | --- | --- |
 | `--host` / `--port` | `0.0.0.0` / `8000` | Reachable from compose network / Modal proxy |
-| `--max-model-len` | `16384` (knob) | DMR-056: L4-bf16 8B rows cannot hold 32768 — v0.28.0 RAISES at boot (does not shrink-and-warn) |
+| `--max-model-len` | `16384` (knob) | DMR-056: L4-bf16 8B rows cannot hold 32768 — v0.29.0 RAISES at boot (does not shrink-and-warn) |
 | `--gpu-memory-utilization` | `0.90` (knob) | Headroom below vLLM's 0.92 default |
-| `--max-num-seqs` | `256` (knob) | Same concurrency on any GPU |
+| `--max-num-seqs` | `6` (knob) | Long prompts use up the KV cache beyond this on an L4 |
 | `--no-enable-log-requests` | on | v0.28.0 made request logging opt-in |
 | `--revision` / `--quantization` | optional | Weight pin / quantized checkpoints |
 

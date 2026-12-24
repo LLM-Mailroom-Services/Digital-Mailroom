@@ -27,7 +27,7 @@ Pushing hub copies back to a standalone repo is forbidden.
 
 ## 2. Set up
 
-You need Python 3.11+, [`uv`](https://docs.astral.sh/uv/), and a current Node LTS (only
+You need Python 3.12+, [`uv`](https://docs.astral.sh/uv/), and a current Node LTS (only
 for the `board-site` tests; development uses Node 22).
 
 ```bash
@@ -76,7 +76,7 @@ full suite for significant changes. One package per `pytest` invocation:
 ```bash
 uv run pytest packages/llm-dojo-scoring/tests
 python3 -m unittest discover scripts/tests     # hub governance tooling
-(cd board-site && node tests/api.test.js)      # served-board API proxy
+(cd board-site && node tests/api.test.js && node tests/ignore-build.test.js)  # served board
 ```
 
 > **CI does not run the package suites.** Your local run is the gate. Quote
@@ -114,14 +114,13 @@ If your change alters behavior described in `README.md`, `AGENTS.md` or
 
 ## 6. Open the pull request
 
-Use the [PR template](.github/PULL_REQUEST_TEMPLATE/pull_request.yml): one PR
+Fill in the [PR template](.github/PULL_REQUEST_TEMPLATE.md): one PR
 is one card's scope. Include the card ID, a summary, the exact test counts and
-any skipped gates. Two things look scary but are known:
+any skipped gates.
 
-- Every PR to `main` reads `BLOCKED` on a phantom required `ci` status (DMR-080).
-  That is not a test failure.
-- `board-governance.yml` runs `board_state.py check` on changes to
-  `governance/`, `scripts/` and `.github/`. Run it locally first.
+No workflow checks your pull request: `board-governance.yml` is currently
+switched off in the repository settings. If you touched `governance/`,
+`scripts/` or `.github/`, run `python scripts/board_state.py check` yourself.
 
 ## 7. Releases (maintainers)
 

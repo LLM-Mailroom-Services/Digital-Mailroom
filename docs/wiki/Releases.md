@@ -123,19 +123,19 @@ publishes package implementation back into authoritative standalone sources.
 
 ## Current family pins
 
-Current pins as committed in the imported sources (2026-10-25, hub v0.10.0 line):
+Current pins as committed in the imported sources (2026-12-24):
 
 | Pin | Value | Declared in |
 | --- | --- | --- |
-| llm-dojo-scoring | `718e326` (interim post-v0.24.2 zero-token fix) | llm-mailroom dependency line; The-Mailroom `eval` extra |
-| llm-mailroom (producer/vendored) | `1a1ec3d` (current reviewed main tip) | The-Mailroom `[pipeline]` extra; local-mailroom-sandbox `_VENDOR_PINS` |
-| The-Mailroom (sandbox fetch) | `cab7a41` (current reviewed main tip) | local-mailroom-sandbox `_VISUALIZER_PIN` |
+| llm-dojo-scoring | `025400f3` (0.30.1 line) | llm-mailroom dependency line |
+| llm-dojo-scoring | `00a2a7f7` (v0.28.1) | The-Mailroom `eval` extra |
+| llm-dojo-scoring | `7d69bbda` | local-mailroom-sandbox `_VENDOR_PINS` |
+| llm-mailroom | `41581508` (0.9.3) | The-Mailroom `[pipeline]` extra |
+| llm-mailroom | `8cebcd86` (0.9.3; same source as the imported `a2e325bd`) | local-mailroom-sandbox `_VENDOR_PINS` |
 
-Imported source versions match the pins: llm-dojo-scoring 0.24.2, llm-mailroom
-0.8.1, local-mailroom-sandbox 0.3.0, The-Mailroom 0.5.1 and
-mailroom-corpus-eda 0.1.0. Dojo is pinned by its v0.24.2 release commit plus the interim
-zero-token fix commit (the pin returns to the next release); pipeline and
-visualizer pins name reviewed standalone commits.
+Imported versions: llm-dojo-scoring 0.30.1, llm-mailroom 0.9.3,
+local-mailroom-sandbox 0.4.0, The-Mailroom 0.5.1 and mailroom-corpus-eda 0.1.0.
+In this workspace every pin resolves to the imported copy.
 Consuming pins move only when the pinned package releases, in the consuming
 standalone repo. Check `python scripts/sync_packages.py status` for current
 cursors.
@@ -156,9 +156,8 @@ annotated, add its CHANGELOG section and list it in this table.
 - Deploy configs inside each package (`Dockerfile`, `nixpacks.toml`,
   `railway.json`) stay standalone-repo aware — build images from the
   package directory as before.
-- GitHub Pages sites: [The-Mailroom](https://exios66.github.io/The-Mailroom/) (pixel console
-  root; the terminal console will live under `/docs/terminal/` once
-  `publish_pages.sh` lands — that URL **404s today**; track [DMR-013](https://github.com/LLM-Mailroom-Services/Digital-Mailroom/issues/18)).
+- GitHub Pages sites: [The-Mailroom](https://exios66.github.io/The-Mailroom/) (opens the
+  terminal view at `/terminal/`; pixel console at `/pixel/`).
 - **The served Kanban board — Vercel:** https://digital-mailroom-theta.vercel.app
   (project `digital-mailroom`, deploy root `board-site/`). It is its own deploy
   surface with its own `vercel.json`, a `GITHUB_TOKEN` production secret,

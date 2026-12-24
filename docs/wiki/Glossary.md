@@ -35,7 +35,7 @@ Terms you will meet in cards, commits and code.
 
 | Term | Meaning |
 | :--- | :--- |
-| **13-node pipeline** | The `llm-mailroom` LangGraph state machine: intake → classify → extract → judge/arbiter → human review / boss → compile → catalog → archive. |
+| **14-node pipeline** | The `llm-mailroom` LangGraph state machine: intake → classify → extract → judge/arbiter → human review / boss → compile → catalog → archive. |
 | **SorterAgent** | The classifier that assigns a document class and confidence. |
 | **Sorter reviewer** | A second-opinion pass on classification. |
 | **Judge / Arbiter** | The completeness lane: the Judge checks completeness, the Arbiter decides stand, re-extract or human review. |
@@ -45,7 +45,7 @@ Terms you will meet in cards, commits and code.
 | **Relations clerk** | Post-archive scan that associates related documents. |
 | **Live classes** | `contract`, `merger_agreement`, `corporate_record`, `correspondence`, `insurance_claim` (see `docs/v7-taxonomy.md`). |
 | **Subclass** | A second-level document-type label within a class. It is not an intent label. |
-| **v7 / v8 / v9** | Corpus schema generations. The pipeline pins `mailroom-dataset` v9.1. |
+| **v7 / v8 / v9** | Corpus schema generations. The pipeline and sandbox pin `mailroom-dataset` v9.3; the corpus EDA pins v9.3.1, the latest tag. |
 
 ## Scoring and corpus
 
@@ -63,5 +63,5 @@ Terms you will meet in cards, commits and code.
 | :--- | :--- |
 | **Surgical / package / cross-package / full tiers** | The four test tiers in `docs/TESTING.md`. |
 | **Honest double** | A test fake that can express real failure modes (malformed JSON, 429, timeout). |
-| **Observatory** | The hosted view of The-Mailroom's visualizer. |
+| **Observatory** | An operations view in The-Mailroom that can be hosted. |
 | **Specialist subagent** | A roster persona (docs, UI, data, prompts, vLLM, Modal, audit) invoked per concern. See [[Subagents]]. |

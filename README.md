@@ -10,7 +10,7 @@ Companies receive contracts, claims, letters and corporate filings in one pile. 
 
 This project sends each document to the cheapest step that can handle it, keeps extra model calls for the documents that need them, and hands the rest to a person. It then measures how often each choice was right.
 
-This was a master's capstone at the University of Wisconsin–Madison (February to December 2026) by [Jack J. Burleson](https://exios66.github.io/resume/), who did the primary engineering and development, and [Grant Mooslin](https://github.com/grantmooslin). American Family Insurance scoped the problem. None of their documents or data are in this repository; the dataset was built from public sources.
+This was a master's capstone at the University of Wisconsin–Madison (February to December 2026) by [Jack J. Burleson](https://exios66.github.io/resume/) and [Grant Mooslin](https://github.com/grantmooslin). American Family Insurance scoped the problem. None of their documents or data are in this repository; the dataset was built from public sources.
 
 ## Results so far
 
@@ -116,10 +116,10 @@ Each package is developed in its own repository and imported here, so the versio
 
 ## Who built it
 
-Jack and Grant worked on this together as their master's capstone.
+This was a joint master's capstone, and the repository belongs to the [LLM-Mailroom-Services](https://github.com/LLM-Mailroom-Services) organization they share. Who did what:
 
-- **[Jack J. Burleson](https://exios66.github.io/resume/)** ([@Exios66](https://github.com/Exios66)) designed the system and did the primary engineering and development: the architecture, pipeline, scoring, dataset, sandbox, GPU serving and experiments, and Docker deployment.
-- **Grant Mooslin** ([@grantmooslin](https://github.com/grantmooslin)) consulted on the project and contributed scripts for comparing GPU costs, the first version of the sandbox's live floor view, and refinements to the operator desk's Docker setup.
+- **[Jack J. Burleson](https://exios66.github.io/resume/)** ([@Exios66](https://github.com/Exios66)): system design and primary engineering and development: the architecture, pipeline, scoring, dataset, sandbox, GPU serving and experiments, and Docker deployment.
+- **Grant Mooslin** ([@grantmooslin](https://github.com/grantmooslin)): project consultation, scripts for comparing GPU costs, the first version of the sandbox's live floor view, and refinements to the operator desk's Docker setup.
 
 ## For contributors
 

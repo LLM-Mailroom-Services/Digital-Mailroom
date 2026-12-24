@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import load_script
+from conftest import doc_scorer_goldens, load_script
 
 from llm_dojo_scoring.scoring.doc_scorers import DOC_SCORERS, get_doc_scorer
 from llm_dojo_scoring.scoring.doc_scorers.correspondence import CONTENT_KEYS
@@ -18,7 +18,7 @@ from llm_dojo_scoring.scoring.doc_scorers.dispatch import score_tiers
 
 FIXTURES = Path(__file__).parent / "fixtures" / "doc_scorers"
 CASES = {c["case_id"]: c for c in json.loads((FIXTURES / "inputs.json").read_text())["cases"]}
-GOLDENS = json.loads((FIXTURES / "goldens.json").read_text())["cases"]
+GOLDENS = doc_scorer_goldens()  # captured goldens + recorded release departures
 to_jsonable = load_script("capture_sandbox_goldens").to_jsonable
 
 
@@ -120,10 +120,17 @@ def test_corporate_record_always_detailed():
 
 @pytest.mark.parametrize("doc_type", _FIELD_MAP_TYPES + ("contract", "merger_agreement"))
 def test_unknown_subclass_surface_normalises(doc_type):
-    """Tier 2: an uncatalogued subclass surface becomes the type's catch-all, never raises."""
+    """Tier 2: an uncatalogued surface becomes the type's catch-all (or no subclass), never raises.
+
+    A type whose catalogue has no ``other`` bucket (insurance claims) has no catch-all to
+    land in, so the surface is no subclass (#119 M5).
+    """
     scorer = DOC_SCORERS[doc_type]
     out = scorer.subclass("Totally Unknown Surface!!")
-    assert out in (*scorer.subclasses, "other")
+    if "other" in scorer.subclasses or doc_type == "contract":
+        assert out == "other"
+    else:
+        assert out is None
     assert scorer.subclass(None) is None  # no subclass known: tier 0 keeps the sandbox rule
 
 

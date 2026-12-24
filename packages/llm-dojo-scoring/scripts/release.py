@@ -41,6 +41,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
@@ -72,6 +73,8 @@ COMPAT_VERSION_RE = re.compile(
     r'(assert dojo\.__version__\s*==\s*")(?P<version>\d+\.\d+\.\d+)(")'
 )
 PR_MERGE_RE = re.compile(r"\bMerge pull request #(?P<num>\d+) from")
+# A squash- or rebase-merge commit keeps the PR title and GitHub appends ``(#N)``.
+PR_SQUASH_RE = re.compile(r"\(#(?P<num>\d+)\)\s*$")
 DMR_RE = re.compile(r"\b(?:DMR|DOJO)-\d{2,}\b")
 
 
@@ -110,6 +113,47 @@ def run(
 def git(*args: str) -> str:
     """Return the stdout of a git command."""
     return run(["git", *args]).stdout
+
+
+def package_prefix() -> str:
+    """Return this package's path inside its git repository (``""`` at the root).
+
+    Dojo is also imported into the Digital-Mailroom hub as
+    ``packages/llm-dojo-scoring/``. There the git root is the hub, so
+    ``<commit>:<path>`` and fresh worktrees must account for the prefix.
+    A nonempty prefix ends in ``/``. Git failures raise ``ReleaseError``.
+    """
+    return git("rev-parse", "--show-prefix").strip()
+
+
+def tree_has(commit: str, path: str) -> bool:
+    """Return whether ``commit``'s tree holds ``path`` (repository-root relative)."""
+    return bool(git("ls-tree", "--full-tree", "--name-only", commit, "--", path).strip())
+
+
+def package_prefix_at(commit: str) -> str:
+    """Return the package's prefix inside ``commit``'s tree (``""`` at the root).
+
+    The current checkout's prefix is the default. A commit that predates the hub
+    import keeps the package at the repository root, so when the package marker
+    is missing under the prefix but present at the root, the root is the package.
+    Git failures from the prefix lookup raise ``ReleaseError``.
+    """
+    prefix = package_prefix()
+    marker = "llm_dojo_scoring/__init__.py"
+    if prefix and not tree_has(commit, prefix + marker) and tree_has(commit, marker):
+        return ""
+    return prefix
+
+
+def show_at_commit(commit: str, rel: str) -> str:
+    """Return a package file's contents at ``commit``.
+
+    ``rel`` is resolved from the package's directory in ``commit``'s own tree
+    (see ``package_prefix_at``), so this works standalone, in the hub, and for
+    hub commits that predate the import. A failed git read raises ``ReleaseError``.
+    """
+    return git("show", f"{commit}:{package_prefix_at(commit)}{rel}")
 
 
 def gh_json(*args: str) -> object:
@@ -549,29 +593,45 @@ def commits_in_range(prev_tag: str | None, end_ref: str) -> list[dict]:
 
 
 def prs_in_range(prev_tag: str | None, end_ref: str, *, net: bool) -> list[dict]:
-    """List the pull requests merged between the previous tag and ``end_ref`` (GitHub lookup when ``net``)."""
-    if prev_tag:
-        merge_log = git("log", "--oneline", "--merges", f"{prev_tag}..{end_ref}")
-    else:
-        merge_log = git("log", "--oneline", "--merges", end_ref)
-    merge_shas = [line.split()[0] for line in merge_log.splitlines() if line.strip()]
-    if not merge_shas:
+    """List the pull requests merged between the previous tag and ``end_ref`` (GitHub lookup when ``net``).
+
+    Merge-commit PRs (``Merge pull request #N from``) and squash-merged PRs (a
+    single-parent commit whose subject ends in ``(#N)``) both count. Results are
+    de-duplicated by number and keep ``git log`` order (newest first).
+
+    The offline list is best effort: it reads subjects only, so a branch commit inside a
+    merge-committed PR whose subject ends in ``(#N)`` is listed too. The online list
+    resolves every commit by ``mergeCommit.oid``, so it asks ``gh`` for any non-empty range.
+    """
+    span = f"{prev_tag}..{end_ref}" if prev_tag else end_ref
+    log = git("log", "--format=%H%x1f%P%x1f%s", span)
+    commits: list[tuple[str, str]] = []  # (full sha, PR number as offline-detected or "")
+    for line in log.splitlines():
+        if not line.strip():
+            continue
+        sha, parents, subject = (line.split("\x1f", 2) + ["", ""])[:3]
+        pattern = PR_MERGE_RE if len(parents.split()) > 1 else PR_SQUASH_RE
+        match = pattern.search(subject)
+        commits.append((sha, match["num"] if match else ""))
+    if not commits:
         return []
 
     if not net:
-        prs = []
-        for line in merge_log.splitlines():
-            match = PR_MERGE_RE.search(line)
-            if match:
-                prs.append(
-                    {
-                        "number": int(match["num"]),
-                        "title": "(offline)",
-                        "merged_at": "",
-                        "url": f"{REPO_URL}/pull/{match['num']}",
-                    }
-                )
-        return prs
+        offline: list[dict] = []
+        seen_numbers: set[int] = set()
+        for _sha, num in commits:
+            if not num or int(num) in seen_numbers:
+                continue
+            seen_numbers.add(int(num))
+            offline.append(
+                {
+                    "number": int(num),
+                    "title": "(offline)",
+                    "merged_at": "",
+                    "url": f"{REPO_URL}/pull/{num}",
+                }
+            )
+        return offline
 
     merged = gh_json(
         "pr",
@@ -592,9 +652,8 @@ def prs_in_range(prev_tag: str | None, end_ref: str, *, net: bool) -> list[dict]
     }
     window: list[dict] = []
     seen: set[int] = set()
-    for sha in merge_shas:
-        full = git("rev-parse", sha).strip()
-        pr = by_sha.get(full)
+    for sha, _num in commits:
+        pr = by_sha.get(sha)
         if not pr or pr["number"] in seen:
             continue
         seen.add(pr["number"])
@@ -829,26 +888,36 @@ def build_assets(version: str, *, out_dir: Path, commit: str) -> dict:
 
 
 def _build_assets_at_commit(version: str, *, out_dir: Path, commit: str) -> dict:
-    """Build release artifacts from a detached commit via temporary worktree."""
+    """Build release artifacts from a detached commit via temporary worktree.
+
+    Replace files in ``out_dir`` with the build output, checksums, and manifest;
+    return their metadata and upload paths. ``out_dir`` must be under ``REPO_ROOT``.
+    Raise ``ReleaseError`` if the commit's package version differs from ``version``
+    or a checked git or build command fails. Filesystem errors also propagate.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="dojo-release-") as tmp:
         work = Path(tmp) / "src"
         run(["git", "worktree", "add", "--detach", str(work), commit])
         try:
+            # The worktree is the whole repository; build from the package's own
+            # directory in that commit (the hub prefix, or the root when standalone
+            # or when the commit predates the hub import).
+            package = work / package_prefix_at(commit)
             # Ensure the detached tree still declares the release version.
-            text = (work / "pyproject.toml").read_text(encoding="utf-8")
+            text = (package / "pyproject.toml").read_text(encoding="utf-8")
             match = PYPROJECT_VERSION_RE.search(text)
             if not match or match["version"] != version:
                 raise ReleaseError(
                     f"commit {commit[:12]} pyproject version "
                     f"{match['version'] if match else '?'} != {version}"
                 )
-            nested_out = work / "dist" / "release"
+            nested_out = package / "dist" / "release"
             nested_out.mkdir(parents=True, exist_ok=True)
             if shutil.which("uv"):
-                run(["uv", "build", "--out-dir", str(nested_out)], cwd=work)
+                run(["uv", "build", "--out-dir", str(nested_out)], cwd=package)
             else:
-                run([sys.executable, "-m", "build", "--outdir", str(nested_out)], cwd=work)
+                run([sys.executable, "-m", "build", "--outdir", str(nested_out)], cwd=package)
             for stale in out_dir.glob("*"):
                 if stale.is_file():
                     stale.unlink()
@@ -908,6 +977,29 @@ def _build_assets_at_commit(version: str, *, out_dir: Path, commit: str) -> dict
 # ---------------------------------------------------------------------------
 
 
+def release_probe(version: str) -> dict[str, Any] | None:
+    """The GitHub release of ``version``; ``{"unknown": reason}`` when it cannot be read.
+
+    ``None`` only when GitHub answers that the release does not exist, so a missing
+    ``gh``, no auth or a blocked API is never reported as an unpublished release.
+    """
+    try:
+        proc = run(
+            ["gh", "release", "view", tag_for(version), "--repo", REPO, "--json",
+             "name,tagName,isDraft,url,targetCommitish"],
+            check=False,
+        )
+    except ReleaseError as exc:
+        return {"unknown": str(exc)}
+    if proc.returncode == 0:
+        return json.loads(proc.stdout)
+    err = (proc.stderr or proc.stdout).strip()
+    # gh says exactly "release not found"; "command not found" or a repo 404 is not that.
+    if "release not found" in err.lower():
+        return None
+    return {"unknown": err.splitlines()[0] if err else "gh failed"}
+
+
 def remote_release(version: str) -> dict | None:
     """Return the published GitHub release of a version, or ``None``."""
     tag = tag_for(version)
@@ -948,7 +1040,12 @@ def publish_plan(
     title: str | None,
     notes_file: Path | None,
 ) -> dict:
-    """Plan a publish (tag, push, release, assets) and collect the refusals that block it."""
+    """Plan a publish (tag, push, release, assets) and collect the refusals that block it.
+
+    Version mismatches in the target commit are returned as errors in the plan.
+    An absent ``uv.lock`` skips its version check; failed reads of these commit
+    files raise ``ReleaseError`` rather than becoming plan errors.
+    """
     version = normalize_version(version)
     state = chain_state()
     errors, warnings = check_chain(state)
@@ -971,14 +1068,14 @@ def publish_plan(
     # When publishing an older stamped version from a newer worktree, pyproject
     # may already be ahead — that is expected. Require only that the target
     # commit declares the release version.
-    show = git("show", f"{commit}:pyproject.toml")
+    show = show_at_commit(commit, "pyproject.toml")
     match = PYPROJECT_VERSION_RE.search(show)
     if not match or match["version"] != version:
         hard.append(
             f"commit {commit[:12]} pyproject version "
             f"{match['version'] if match else '?'} != {version}"
         )
-    init_show = git("show", f"{commit}:llm_dojo_scoring/__init__.py")
+    init_show = show_at_commit(commit, "llm_dojo_scoring/__init__.py")
     init_match = INIT_VERSION_RE.search(init_show)
     if not init_match or init_match["version"] != version:
         hard.append(
@@ -987,8 +1084,8 @@ def publish_plan(
         )
     # Only an absent uv.lock (older commits predate it) skips the check; any
     # other read failure raises so publishing cannot proceed unchecked.
-    lock_listed = git("ls-tree", "--name-only", commit, "--", "uv.lock").strip()
-    lock_show = git("show", f"{commit}:uv.lock") if lock_listed else None
+    lock_listed = tree_has(commit, f"{package_prefix_at(commit)}uv.lock")
+    lock_show = show_at_commit(commit, "uv.lock") if lock_listed else None
     lock_at_commit = uv_lock_version(lock_show) if lock_show is not None else None
     if lock_show is not None and lock_at_commit != version:
         hard.append(
@@ -1180,7 +1277,7 @@ def publish_apply(plan: dict, *, push: bool) -> dict:
         run(cmd)
         results.append({"op": "gh_release_create", "tag": tag, "ok": True})
 
-    release = remote_release(version)
+    release = release_probe(version)
     return {
         "action": "publish",
         "version": version,
@@ -1190,13 +1287,175 @@ def publish_apply(plan: dict, *, push: bool) -> dict:
         "assets": assets,
         "release": release,
         "notes_file": str(notes_path.relative_to(REPO_ROOT)),
-        "next": [
-            f"verify {release.get('url') if release else tag}",
-            "comment on #92 that v0.25.0 is published" if version == "0.25.0" else "notify consumers",
-            "open/continue the v0.26.0 issue sweep PR",
-        ],
+        "next": publish_next_steps(version, tag, release),
         "exit_code": 0,
     }
+
+
+#: Repositories that pin this package: (name, GitHub repo, file holding the pin), in the
+#: ``/cross-repo-bump`` order. Both pin ``llm-dojo-scoring @ git+…llm-dojo-scoring.git@<ref>``.
+CONSUMERS: tuple[tuple[str, str, str], ...] = (
+    ("llm-mailroom", "Exios66/llm-mailroom", "pyproject.toml"),
+    ("local-mailroom-sandbox", "Exios66/local-mailroom-sandbox", "requirements/dojo-release.txt"),
+)
+_PIN_RE = re.compile(r"llm-dojo-scoring(?:\.git)?@(v\d+\.\d+\.\d+|[0-9a-fA-F]{7,40})\b")
+
+
+def _consumer_text(name: str, repo: str, path: str, *, remote: bool) -> tuple[str | None, str | None]:
+    """The pin file's text and where it came from (GitHub default branch, else a sibling checkout)."""
+    if remote:
+        proc = None
+        try:
+            proc = run(
+                ["gh", "api", f"repos/{repo}/contents/{path}", "-H", "Accept: application/vnd.github.raw"],
+                check=False,
+            )
+        except ReleaseError:
+            proc = None  # no gh: fall back to a sibling checkout
+        if proc is not None and proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout, f"{repo} default branch"
+    sibling = REPO_ROOT.parent / name / path
+    if sibling.is_file():
+        try:
+            return sibling.read_text(encoding="utf-8"), f"sibling checkout ../{name}"
+        except (OSError, UnicodeDecodeError):
+            return None, None
+    return None, None
+
+
+def _pin_version(ref: str, tags: list[dict[str, Any]]) -> tuple[str | None, bool]:
+    """The version a commit pin resolves to, and whether the short ref is ambiguous.
+
+    Several tags on one commit resolve to the newest; a short ref matching two
+    different tagged commits resolves to nothing and is ambiguous.
+    """
+    hits = [t for t in tags if t["commit"].startswith(ref.lower())]
+    if len({t["commit"] for t in hits}) > 1:
+        return None, True
+    versions = [t["version"] for t in hits]
+    if not versions:
+        return None, False
+    return max(versions, key=lambda v: parse_semver(v) or (0, 0, 0)), False
+
+
+def consumer_pins(tags: list[dict[str, Any]], *, remote: bool = True) -> list[dict[str, Any]]:
+    """Where each consumer's Dojo pin stands: ``ref``, the ``version`` it resolves to, ``source``.
+
+    A commit pin resolves through the local version tags (a pin at an untagged
+    commit has ``version`` ``None``); an unreadable pin has ``ref`` ``None``.
+    """
+    no_tags = not tags
+    out: list[dict[str, Any]] = []
+    for name, repo, path in CONSUMERS:
+        text, source = _consumer_text(name, repo, path, remote=remote)
+        match = _PIN_RE.search(text or "")
+        ref = match.group(1) if match else None
+        version: str | None = None
+        ambiguous = False
+        if ref and ref.startswith("v"):
+            version = ref[1:]
+        elif ref:
+            version, ambiguous = _pin_version(ref, tags)
+        out.append({"consumer": name, "repo": repo, "path": path, "source": source, "ref": ref,
+                    "version": version, "unresolved": bool(ref and version is None and no_tags),
+                    "ambiguous": ambiguous,
+                    # A sibling checkout may hold an unmerged pin: it is not the consumer's state.
+                    "unverified": bool(source and source.startswith("sibling checkout"))})
+    return out
+
+
+def _describe_pin(pin: dict[str, Any]) -> str:
+    """``v0.27.2 @ 1cd4aba76d82`` / ``untagged commit 1cd4aba76d82`` / ``unreadable``."""
+    ref = pin.get("ref")
+    if not ref:
+        return "unreadable"
+    short = ref if ref.startswith("v") else ref[:12]
+    if pin.get("version") is None:
+        if pin.get("ambiguous"):
+            return f"commit {short} (ambiguous: matches more than one tagged commit)"
+        if pin.get("unresolved"):
+            return f"commit {short} (no local version tags: run `git fetch --tags`)"
+        return f"untagged commit {short}"
+    return f"v{pin['version']}" + ("" if ref.startswith("v") else f" @ {short}")
+
+
+def chain_next_steps(
+    version: str, tag: str, release: dict[str, Any] | None, pins: list[dict[str, Any]]
+) -> list[str]:
+    """The remaining steps of the release chain for ``version``, from its actual state.
+
+    Each consumer step says what it pins now and is due only once the step before
+    it is done: the sandbox waits for llm-mailroom (it vendors both). When every
+    consumer pins ``version`` the chain is complete.
+    """
+    steps: list[str] = []
+    if release is not None and "unknown" in release:
+        steps.append(f"could not read GitHub release {tag} ({release['unknown'][:120]}): check {REPO_URL}/releases/tag/{tag}")
+    elif release is None:
+        steps.append(f"GitHub release {tag} not found: rerun `publish {version} --commit <sha> --apply --push`")
+    elif release.get("isDraft"):
+        steps.append(f"GitHub release {tag} is still a draft: publish it ({release.get('url')})")
+    else:
+        steps.append(f"verify {release.get('url') or tag}")
+    # A consumer bump to a tag whose release is missing, a draft or unreadable
+    # waits for the release itself.
+    published = release is not None and "unknown" not in release and not release.get("isDraft")
+    blocked_by: str | None = None if published else f"the GitHub release {tag} is published"
+    behind = False
+    unverified = False
+    target = parse_semver(version)
+    for pin in pins:
+        name = pin["consumer"]
+        where = pin.get("source") or f"could not read {pin['repo']}:{pin['path']} or ../{name}"
+        pinned = parse_semver(pin["version"]) if pin.get("version") else None
+        if pinned is not None and target is not None and pinned >= target:
+            ahead = "" if pinned == target else f" (ahead of {tag})"
+            if pin.get("unverified"):
+                unverified = True
+                steps.append(f"{name}: pins v{pin['version']}{ahead} ({where}, unverified: "
+                             f"confirm it is merged on {pin['repo']})")
+            else:
+                steps.append(f"{name}: done, pins v{pin['version']}{ahead} ({where})")
+            continue
+        behind = True
+        now = _describe_pin(pin)
+        if pin.get("unverified"):
+            where += ", unverified"
+        if pin.get("ref") and pin.get("version") is None:
+            # An untagged, ambiguous or unresolved commit may be newer than the tag.
+            steps.append(f"{name}: pins {now} ({where}); run `git fetch --tags` and "
+                         f"`status --consumers` before bumping it to {tag}")
+            blocked_by = blocked_by or f"{name}'s pin is checked"
+            continue
+        if name == "llm-mailroom":
+            action = (f"PYTHONPATH=src python src/scripts/bump_dojo_scoring.py --apply --tag {tag}"
+                      " (its /dojo-bump skill), then its suite against the pinned revision")
+        else:
+            action = (f"/vendor-sync to {tag}: {pin['path']} and _VENDOR_PINS (ref + peeled sha),"
+                      " then refresh vendor/llm-dojo-scoring")
+        if blocked_by:
+            steps.append(f"{name}: pins {now} ({where}); after {blocked_by}: {action}")
+        else:
+            steps.append(f"{name}: pins {now} ({where}); next: {action}")
+        blocked_by = blocked_by or f"{name} merges"
+    if pins and not behind:
+        if unverified:
+            steps.append("chain looks complete from local checkouts: confirm each pin on GitHub")
+        else:
+            steps.append(f"chain complete: every consumer pins {tag} or later")
+    return steps
+
+
+def publish_next_steps(version: str, tag: str, release: dict[str, Any] | None) -> list[str]:
+    """What follows a publish, read from the consumers' current pins."""
+    try:
+        pins = consumer_pins(list_version_tags())
+    except Exception as exc:  # noqa: BLE001 - the release already exists; never lose that result
+        steps = chain_next_steps(version, tag, release, [])
+        steps.append(f"could not read the consumer pins ({type(exc).__name__}: {str(exc)[:120]}): "
+                     "run `python scripts/release.py status --consumers`")
+        return steps
+    return chain_next_steps(version, tag, release, pins)
 
 
 def edit_release(
@@ -1278,6 +1537,14 @@ def cmd_status(args: argparse.Namespace) -> int:
         "unreleased            : "
         + ("empty" if state["unreleased_empty"] else "content pending release")
     )
+    if getattr(args, "consumers", False) and state["newest_tag_version"]:
+        version = state["newest_tag_version"]
+        pins = consumer_pins(state["tags"])
+        payload["consumers"] = pins
+        payload["next"] = chain_next_steps(version, tag_for(version), release_probe(version), pins)
+        lines.append(f"consumer pins         : (against {tag_for(version)})")
+        for pin in pins:
+            lines.append(f"    {pin['consumer']:<24} {_describe_pin(pin):<28} {pin.get('source') or ''}")
     return emit(payload, as_json=args.json, human_lines=lines)
 
 
@@ -1490,6 +1757,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_status = sub.add_parser("status", help="chain snapshot")
     p_status.add_argument("--json", action="store_true")
+    p_status.add_argument(
+        "--consumers", action="store_true",
+        help="also read each consumer's Dojo pin (GitHub, else a sibling checkout) and print the next steps",
+    )
     p_status.set_defaults(func=cmd_status)
 
     p_check = sub.add_parser("check", help="verify changelog/tag/version identity")

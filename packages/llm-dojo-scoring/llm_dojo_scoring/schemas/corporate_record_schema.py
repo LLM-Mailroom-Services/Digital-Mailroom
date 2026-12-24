@@ -22,8 +22,8 @@ The flat nine-field ``CorporateRecordExtraction`` (``entity_name`` /
   fill (published v9 GT has no key-entity label on any of the 450 rows).
 * :func:`audit_gt_row` / :func:`audit_gt_rows` — label-quality audit.
 
-Core types are asserted equal to ``DEFAULT_FIELD_TYPES["corporate_record"]`` at
-import time. Extension entities are scored only once the dataset labels them
+Core fields and types come from the ``corporate_record`` entry of
+``schemas/doc_classes.py``. Extension entities are scored only once the dataset labels them
 (``gt_presence`` ``populated`` / ``schema_documented_absence``).
 """
 
@@ -33,6 +33,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
+from . import doc_classes
 from .corpus import DOC_TYPE_SUBCLASSES
 from .gt_metadata import (
     gt_presence_map,
@@ -40,7 +41,6 @@ from .gt_metadata import (
     parse_gt_fields,
     parse_json_container,
 )
-from ..scoring.suites import DEFAULT_FIELD_TYPES
 
 __all__ = [
     "CORE_FIELDS",
@@ -63,7 +63,7 @@ __all__ = [
     "unlabeled_fields",
 ]
 
-CORE_FIELDS: tuple[str, ...] = tuple(DEFAULT_FIELD_TYPES["corporate_record"])
+CORE_FIELDS: tuple[str, ...] = doc_classes.field_names("corporate_record")
 
 #: Core fields that name a real-world entity / fact in the document. These are
 #: the fields the published GT leaves blank; ``intent`` / ``subject_matter`` /
@@ -374,11 +374,14 @@ def entity_field_types(subclass: Any) -> dict[str, str]:
     return {e.key: e.type for e in subclass_schema(subclass).entities}
 
 
-# Only these two statuses document "expected empty"; ``pending_annotation``
-# means the label never ran (stale values must not score) and ``not_applicable``
-# means the field is outside the subclass — neither counts as a labeled entity.
-_DOCUMENTED_ABSENCE = frozenset({"schema_documented_absence", "not_applicable"})
-_UNLABELED_STATUSES = frozenset({"not_applicable", "pending_annotation"})
+# One rule for ``not_applicable`` (0.28.0, mailroom-dataset v10 plan A3): the field
+# is outside this row's schema, so it is never a scoring event — not a labeled
+# entity, not an unlabeled one and not an expected-empty one; it is dropped from
+# both sides. ``schema_documented_absence`` alone documents "expected empty";
+# ``pending_annotation`` means the label never ran (stale values must not score).
+_DOCUMENTED_ABSENCE = frozenset({"schema_documented_absence"})
+_NOT_APPLICABLE = "not_applicable"
+_UNLABELED_STATUSES = frozenset({_NOT_APPLICABLE, "pending_annotation"})
 
 
 def all_entity_field_types() -> dict[str, str]:
@@ -414,7 +417,8 @@ def scored_field_types(subclass: Any, gt: Mapping[str, Any] | str | None = None)
     ``ValueError`` from :func:`parse_gt_fields`.
     """
     schema = subclass_schema(subclass)
-    out = {f: DEFAULT_FIELD_TYPES["corporate_record"][f] for f in schema.core_applicable}
+    core = doc_classes.field_types("corporate_record")
+    out = {f: core[f] for f in schema.core_applicable}
     if gt is not None:
         parsed = parse_gt_fields(gt)
         presence = gt_presence_map(parsed)
@@ -433,7 +437,9 @@ def unlabeled_fields(subclass: Any, gt: Mapping[str, Any] | str | None) -> tuple
     """Return unlabeled entity fields from the core and the current subclass.
 
     A blank entity field is *expected empty* only when ``gt_presence`` says
-    ``schema_documented_absence`` / ``not_applicable``. A blank with no such
+    ``schema_documented_absence``. A ``not_applicable`` field is outside the
+    row's schema: it is never reported here (0.28.0; before, it counted as
+    expected empty while :func:`scored_field_types` excluded it). A blank with no such
     statement is **unlabeled**: the annotation never ran, so neither a filled
     nor an empty prediction may be scored against it. ``pending_annotation``
     is unlabeled even with a stored value; ``populated`` alone does not make
@@ -448,6 +454,8 @@ def unlabeled_fields(subclass: Any, gt: Mapping[str, Any] | str | None) -> tuple
     out: list[str] = []
     for key in candidates:
         status = presence.get(key)
+        if status == _NOT_APPLICABLE:
+            continue  # outside this row's schema: not a scoring event at all
         if status == "pending_annotation":
             out.append(key)
             continue
@@ -486,7 +494,10 @@ def align_unlabeled(
         for e in o.entities
         if not _labeled(presence, parsed, e.key)
     }
-    if not dropped and not (stray & set(predicted)):
+    # ``not_applicable`` core fields leave both sides too (same rule as the
+    # extension entities above); they are not reported as unlabeled.
+    stray |= {f for f in ENTITY_CORE_FIELDS if presence.get(f) == _NOT_APPLICABLE}
+    if not dropped and not (stray & (set(predicted) | set(expected))):
         return dict(expected), dict(predicted), ()
     gone = set(dropped) | stray
     return (
@@ -526,11 +537,12 @@ def corporate_record_json_schema(subclass: Any = None) -> dict[str, Any]:
     ``RECORD_TYPES`` token or null, rather than only the subclass's mapped token.
     """
     if subclass is None:
-        types = dict(DEFAULT_FIELD_TYPES["corporate_record"])
+        types = doc_classes.field_types("corporate_record")
         title = "CorporateRecordExtraction"
     else:
         schema = subclass_schema(subclass)
-        types = {f: DEFAULT_FIELD_TYPES["corporate_record"][f] for f in CORE_FIELDS}
+        core = doc_classes.field_types("corporate_record")
+        types = {f: core[f] for f in CORE_FIELDS}
         types.update({e.key: e.type for e in schema.entities})
         title = f"CorporateRecordExtraction[{schema.subclass}]"
     props = {k: _json_for(t) for k, t in types.items()}

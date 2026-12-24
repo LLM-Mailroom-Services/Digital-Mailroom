@@ -3,30 +3,38 @@
 - Live extraction schemas (five mailroom-dataset classes): [`EXTRACTION_SCHEMAS.md`](../schemas/EXTRACTION_SCHEMAS.md)
 - Archive / unified scoring block: [`ARCHIVE_SCORING.md`](../contracts/ARCHIVE_SCORING.md)
 - MAUD GT, format vs extraction, completion and cost: [`SCORECARD_HONESTY.md`](../contracts/SCORECARD_HONESTY.md)
+- Merger MAUD labels as extraction gold: [`EXTRACTION_SCHEMAS.md`](../schemas/EXTRACTION_SCHEMAS.md) (`maud_schema.hub_merger_expected_fields`)
 - Headline scope (MAUD-only merger, partial correspondence): [`SCORECARD_HONESTY.md`](../contracts/SCORECARD_HONESTY.md#headline-scope-which-fields-a-class-score-covers-95)
 - Metric identity: [`METRIC_IDS.md`](../contracts/METRIC_IDS.md)
 - Controlled `intent` labels (`label` field type): `llm_dojo_scoring/schemas/intents.py`
+- What counts as truth: stale Hub labels are never scored, and interim / near-gold overlays merge by one rule: `llm_dojo_scoring/schemas/label_policy.py` (0.30.2, #164 / #171 / #94)
 
 ## Field types by class
 
 Generated from `DEFAULT_FIELD_TYPES` (`tests/test_v022_repairs.py` keeps these
 tables in lockstep with the code).
 
-### `contract` (11 fields)
+### `contract` (17 fields)
 
 | Field | Type |
 | --- | --- |
 | `document_name` | `name` |
 | `parties` | `entity_list:name` |
+| `party_roles` | `entity_list:free_text` |
+| `signatories` | `entity_list:name` |
+| `agreement_date` | `date` |
 | `effective_date` | `date` |
+| `expiration_date` | `date` |
 | `term_length` | `free_text` |
-| `governing_law` | `name` |
-| `contract_value` | `money` |
 | `renewal_terms` | `free_text` |
-| `cuad_family` | `name` |
-| `merger_consideration` | `name` |
+| `termination_notice_period` | `free_text` |
+| `governing_law` | `name` |
+| `dispute_forum` | `name` |
+| `contract_value` | `money` |
+| `payment_terms` | `free_text` |
+| `territory` | `free_text` |
+| `cuad_family` | `label` |
 | `cuad_clauses` | `entity_list:free_text` |
-| `maud_clauses` | `entity_list:free_text` |
 
 ### `corporate_record` (9 fields)
 
@@ -61,11 +69,11 @@ tables in lockstep with the code).
 | `sender` | `name` |
 | `recipient` | `name` |
 | `additional_recipients` | `entity_list` |
-| `communication_type` | `name` |
+| `communication_type` | `label` |
 | `communication_date` | `date` |
 | `demand_amount` | `money` |
 | `action_items` | `entity_list` |
-| `urgency` | `name` |
+| `urgency` | `label` |
 | `intent` | `label` |
 | `subject_matter` | `free_text` |
 | `keywords` | `entity_list:name` |
@@ -107,13 +115,13 @@ tables in lockstep with the code).
 | `policy_number` | `id` |
 | `insurer` | `name` |
 | `insured_party` | `name` |
-| `claim_type` | `name` |
+| `claim_type` | `label` |
 | `date_of_loss` | `date` |
 | `date_filed` | `date` |
 | `claimed_amount` | `money` |
 | `adjuster` | `name` |
 | `damages_description` | `free_text` |
-| `coverage_determination` | `name` |
+| `coverage_determination` | `label` |
 | `denial_reasons` | `entity_list:free_text` |
 | `supporting_documents` | `entity_list` |
 | `intent` | `label` |
@@ -121,18 +129,29 @@ tables in lockstep with the code).
 | `keywords` | `entity_list:name` |
 | `claim_checklist` | `entity_list:free_text` |
 
-### `merger_agreement` (10 fields)
+### `merger_agreement` (21 fields)
 
 | Field | Type |
 | --- | --- |
 | `document_name` | `name` |
 | `parties` | `entity_list:name` |
+| `acquirer` | `name` |
+| `target` | `name` |
+| `merger_sub` | `entity_list:name` |
+| `signatories` | `entity_list:name` |
 | `effective_date` | `date` |
 | `effective_time` | `free_text` |
 | `governing_law` | `name` |
-| `merger_consideration` | `name` |
+| `per_share_cash_amount` | `money` |
+| `exchange_ratio` | `free_text` |
+| `target_termination_fee` | `money` |
+| `parent_termination_fee` | `money` |
+| `outside_date` | `date` |
+| `financial_advisors` | `entity_list:name` |
+| `legal_counsel` | `entity_list:name` |
+| `merger_consideration` | `label` |
 | `maud_clauses` | `entity_list:free_text` |
-| `intent` | `name` |
+| `intent` | `label` |
 | `subject_matter` | `free_text` |
 | `keywords` | `entity_list:name` |
 
@@ -271,7 +290,7 @@ Field-micro F1 over (field, value) events (ACE / CoNLL / SemEval slot filling)
 - **ground_truth:** `required`
 - **units:** `float[0,1]` · **aggregation:** `mean`
 - **citation:** ACE / CoNLL / SemEval slot filling; TP requires typed score ≥ 1.0. F1 is van Rijsbergen β=1.
-- **inclusion:** Skipped when expected is empty/null. Empty GT field values are not FN. List F1 is None if no list fields.
+- **inclusion:** Skipped when expected is empty/null. Empty GT field values are not FN. List F1 is None if no list fields. A schema field the GT does not label is excluded on both sides (a value there is not an FP); with no labelled field the suite reports P/R/F1/F2 as null.
 
 ### `extraction_f2` (T0)
 
@@ -427,7 +446,7 @@ Mean absolute date error in days (run-level diagnostic)
 - **ground_truth:** `required`
 - **units:** `days` · **aggregation:** `mean`
 - **citation:** Mean absolute error in days after date parse (diagnostics.extraction_diagnostics).
-- **inclusion:** None when neither side parses to a date. Empty GT dates skipped.
+- **inclusion:** None when either side does not parse to a full date (year, month and day). Partial dates (yearless or dayless) are skipped, not compared on an invented component. Empty GT dates skipped.
 - **notes:** Existing diagnostics surface; registered so every specialist suite can emit it
 
 ### `determination_consistency` (T1)

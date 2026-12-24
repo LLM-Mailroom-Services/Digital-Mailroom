@@ -17,7 +17,7 @@ Strict surfaces (must equal the canonical five):
 - specialist registry coverage (``build_graph.py``
   ``_specialist_extractor_map`` must resolve every live class's specialist)
 - ``docs/v7-taxonomy.md`` stated live + v7-represented class blocks
-- dojo HF-corpus class universe (``corpus.py`` ``CORPUS_DOC_TYPES`` — pinned
+- dojo HF-corpus class universe (``schemas/corpus.py`` ``CORPUS_DOC_TYPES`` — pinned
   to ``Lucius-Morningstar/mailroom-dataset``)
 - sandbox docclass fixture (``docclass_mini.jsonl`` ``doc_type`` values)
 
@@ -27,7 +27,7 @@ contract``, and may only add classes from the retired roster):
 
 - dojo ``config.py`` ``DOC_CLASS_KEYS`` / ``LIVE_DOC_CLASS_KEYS`` /
   ``RETIRED_DOC_CLASS_KEYS``
-- dojo ``mailroom.py`` ``LIVE_DOC_TYPES`` / ``RETIRED_DOC_TYPES`` /
+- dojo ``pipeline/mailroom.py`` ``LIVE_DOC_TYPES`` / ``RETIRED_DOC_TYPES`` /
   ``EXTRACT_CLASS_ALIASES``
 
 Subclass parity layer (HUB-041): per live class, the canonical Hub
@@ -35,13 +35,15 @@ Subclass parity layer (HUB-041): per live class, the canonical Hub
 revision ``eafe1ab4``) must be COVERED by every subclass catalog surface,
 whose extras are tolerated only from documented rosters:
 
-- dojo ``corpus.py`` ``DOC_TYPE_SUBCLASSES`` (the scoring catalog — strict:
+- dojo ``schemas/corpus.py`` ``DOC_TYPE_SUBCLASSES`` (the scoring catalog — strict:
   extras only from the corporate full-enum roster)
-- dojo ``corpus.py`` ``CORPUS_SUBCLASS_SURFACES`` (the observed-GT table —
+- dojo ``schemas/corpus.py`` ``RAW_CORPUS_SUBCLASS_SURFACES`` (the observed-GT table —
   must EQUAL the canonical set for the four non-contract classes; contract
   stays folder-style spellings and is only required non-empty)
-- dojo ``mailroom.py`` ``HUB_SUBCLASS_INVENTORIES``
-- The-Mailroom ``pipeline_schema.py`` ``DOC_SUBCLASS_BY_CLASS``
+- dojo ``pipeline/mailroom.py`` ``HUB_SUBCLASS_INVENTORIES``
+- The-Mailroom ``contract/mailroom-contract.json`` ``doc_classes[].subclasses``
+  (``pipeline_schema.py`` derives its tables from this file; its class list must
+  also equal the canonical five)
 - llm-mailroom ``doc_inventories.py`` ``_DOJO_SORTER_SUBCLASSES`` (fallback
   catalog) + ``INSURANCE_CLAIM_TYPES`` (extract claim_type inventory — the
   legacy FNOL lines are a documented roster)
@@ -60,6 +62,11 @@ Usage:
 
 Exit 0 = parity holds; exit 1 = drift (readable diagnostics listed). Stdlib
 only, network-free; modeled on the ``github_labels.py audit`` CI-gate pattern.
+
+The dojo constants are derived from its class registry
+(``schemas/doc_classes.py``), so they are read by importing the checkout under
+``--root`` in a child interpreter, not by parsing literals. The child gets a
+placeholder for PyYAML / structlog when absent; the constants use neither.
 """
 
 from __future__ import annotations
@@ -67,6 +74,8 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -86,10 +95,11 @@ MAILROOM_SORTER = "packages/llm-mailroom/src/langchain_agents/sorter_agent.py"
 MAILROOM_GRAPH = "packages/llm-mailroom/src/graph/build_graph.py"
 MAILROOM_DOC_INVENTORIES = "packages/llm-mailroom/src/langchain_agents/doc_inventories.py"
 V7_TAXONOMY_DOC = "docs/v7-taxonomy.md"
-DOJO_CORPUS = "packages/llm-dojo-scoring/llm_dojo_scoring/corpus.py"
+DOJO_CORPUS = "packages/llm-dojo-scoring/llm_dojo_scoring/schemas/corpus.py"
+DOJO_ROOT = "packages/llm-dojo-scoring"
 DOJO_CONFIG = "packages/llm-dojo-scoring/llm_dojo_scoring/config.py"
-DOJO_MAILROOM = "packages/llm-dojo-scoring/llm_dojo_scoring/mailroom.py"
-THE_MAILROOM_SCHEMA = "packages/The-Mailroom/mailroom_ui/pipeline_schema.py"
+DOJO_MAILROOM = "packages/llm-dojo-scoring/llm_dojo_scoring/pipeline/mailroom.py"
+THE_MAILROOM_SCHEMA = "packages/The-Mailroom/mailroom_ui/contract/mailroom-contract.json"
 SANDBOX_FIXTURE = "packages/local-mailroom-sandbox/data/fixtures/hf/docclass_mini.jsonl"
 
 # --- HUB-041 subclass layer ---------------------------------------------------
@@ -156,16 +166,74 @@ def read(root: Path, rel: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def module_assigns(source: str, seed: dict | None = None):
+#: Dojo constants the gate reads, by module file.
+DOJO_NAMES: dict[str, tuple[str, ...]] = {
+    DOJO_CORPUS: (
+        "CORPUS_DOC_TYPES", "CORPUS_ABSENT_DOC_TYPES", "DOC_TYPE_SUBCLASSES",
+        "RAW_CORPUS_SUBCLASS_SURFACES",
+    ),
+    DOJO_CONFIG: ("DOC_CLASS_KEYS", "LIVE_DOC_CLASS_KEYS", "RETIRED_DOC_CLASS_KEYS"),
+    DOJO_MAILROOM: (
+        "LIVE_DOC_TYPES", "RETIRED_DOC_TYPES", "EXTRACT_CLASS_ALIASES",
+        "HUB_SUBCLASS_INVENTORIES",
+    ),
+}
+
+_DOJO_PROBE = """
+import importlib, json, sys
+from unittest import mock
+for dep in ("yaml", "structlog"):
+    try:
+        importlib.import_module(dep)
+    except ImportError:
+        sys.modules[dep] = mock.MagicMock(name=dep)
+root, wanted = sys.argv[1], json.loads(sys.argv[2])
+sys.path.insert(0, root)
+out = {}
+for rel, names in wanted.items():
+    dotted = rel[:-3].replace("/", ".")
+    module = importlib.import_module(dotted)
+    out[rel] = {n: getattr(module, n) for n in names if hasattr(module, n)}
+print(json.dumps(out))
+"""
+
+
+def load_dojo_values(root: Path) -> dict[str, dict]:
+    """Values of ``DOJO_NAMES`` from the dojo checkout under ``root``.
+
+    Tuples arrive as lists. A missing file, a failed import or a missing name
+    is a hard error: a surface the gate cannot read must never pass.
+    """
+    for rel in DOJO_NAMES:
+        read(root, rel)
+    dojo = (root / DOJO_ROOT).resolve()
+    wanted = {str(Path(rel).relative_to(DOJO_ROOT).as_posix()): n for rel, n in DOJO_NAMES.items()}
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    proc = subprocess.run(
+        [sys.executable, "-c", _DOJO_PROBE, str(dojo), json.dumps(wanted)],
+        capture_output=True, text=True, env=env, cwd=dojo, timeout=120,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr.strip().splitlines() or ["no output"])[-1]
+        raise Drift(f"{DOJO_ROOT}: taxonomy modules do not import: {detail}")
+    raw = json.loads(proc.stdout.strip().splitlines()[-1])
+    values = {f"{DOJO_ROOT}/{rel}": got for rel, got in raw.items()}
+    for rel, names in DOJO_NAMES.items():
+        for name in names:
+            if name not in values[rel]:
+                raise Drift(f"{rel}: {name} not found")
+    return values
+
+
+def module_assigns(source: str):
     """Parse a module and return {target_name: literal_value_or_None}.
 
     List ``+`` concatenations evaluate when every operand is a known literal;
     anything non-literal records None (the caller decides if that is fatal).
-    ``seed`` pre-populates known names (e.g. constants resolved from a sibling
-    module the target imports them from).
     """
     tree = ast.parse(source)
-    values: dict[str, object] = dict(seed or {})
+    values: dict[str, object] = {}
 
     def literal(node):
         try:
@@ -432,49 +500,38 @@ def check_v7_doc(source: str, canon: set[str]) -> list[str]:
     return problems
 
 
-def check_dojo_corpus(source: str, canon: set[str]) -> list[str]:
-    values = module_assigns(source)
-    doc_types = values.get("CORPUS_DOC_TYPES")
-    if doc_types is None:
-        raise Drift(f"{DOJO_CORPUS}: CORPUS_DOC_TYPES not found / not a literal tuple")
-    problems = check_equal(f"{DOJO_CORPUS} (HF corpus represented classes)", doc_types, canon)
-    absent = values.get("CORPUS_ABSENT_DOC_TYPES")
-    if absent is not None:
-        outside = sorted(set(absent) - RETIRED_ROSTER)
-        if outside:
-            problems.append(
-                f"{DOJO_CORPUS}: CORPUS_ABSENT_DOC_TYPES outside the §60 retired "
-                f"roster: {outside}"
-            )
+def check_dojo_corpus(values: dict, canon: set[str]) -> list[str]:
+    problems = check_equal(
+        f"{DOJO_CORPUS} (HF corpus represented classes)", values["CORPUS_DOC_TYPES"], canon
+    )
+    outside = sorted(set(values["CORPUS_ABSENT_DOC_TYPES"]) - RETIRED_ROSTER)
+    if outside:
+        problems.append(
+            f"{DOJO_CORPUS}: CORPUS_ABSENT_DOC_TYPES outside the §60 retired "
+            f"roster: {outside}"
+        )
     return problems
 
 
-def check_dojo_config(source: str, canon: set[str]) -> list[str]:
-    values = module_assigns(source)
+def check_dojo_config(values: dict, canon: set[str]) -> list[str]:
     problems = []
     for name in ("DOC_CLASS_KEYS", "LIVE_DOC_CLASS_KEYS"):
-        got = values.get(name)
-        if got is None:
-            raise Drift(f"{DOJO_CONFIG}: {name} not found / not a literal list")
-        problems += check_structural(f"{DOJO_CONFIG} {name}", got, canon, KNOWN_EXTRACT_ALIASES)
-    retired = values.get("RETIRED_DOC_CLASS_KEYS")
-    if retired is None:
-        raise Drift(f"{DOJO_CONFIG}: RETIRED_DOC_CLASS_KEYS not found / not a literal list")
+        problems += check_structural(
+            f"{DOJO_CONFIG} {name}", values[name], canon, KNOWN_EXTRACT_ALIASES
+        )
+    retired = values["RETIRED_DOC_CLASS_KEYS"]
     outside = sorted(set(retired) - RETIRED_ROSTER)
     if outside:
         problems.append(f"{DOJO_CONFIG} RETIRED_DOC_CLASS_KEYS outside the §60 roster: {outside}")
     return problems
 
 
-def check_dojo_mailroom(source: str, canon: set[str]) -> list[str]:
-    values = module_assigns(source)
+def check_dojo_mailroom(values: dict, canon: set[str]) -> list[str]:
     problems = []
-    live = values.get("LIVE_DOC_TYPES")
-    if live is None:
-        raise Drift(f"{DOJO_MAILROOM}: LIVE_DOC_TYPES not found / not a literal tuple")
-    aliases = values.get("EXTRACT_CLASS_ALIASES")
+    live = values["LIVE_DOC_TYPES"]
+    aliases = values["EXTRACT_CLASS_ALIASES"]
     if not isinstance(aliases, dict):
-        raise Drift(f"{DOJO_MAILROOM}: EXTRACT_CLASS_ALIASES not found / not a literal dict")
+        raise Drift(f"{DOJO_MAILROOM}: EXTRACT_CLASS_ALIASES is not a dict")
     problems += check_structural(
         f"{DOJO_MAILROOM} LIVE_DOC_TYPES", live, canon, frozenset(aliases)
     )
@@ -484,9 +541,7 @@ def check_dojo_mailroom(source: str, canon: set[str]) -> list[str]:
             f"{DOJO_MAILROOM}: EXTRACT_CLASS_ALIASES targets outside LIVE_DOC_TYPES "
             f"and the canonical five: {unknown_alias_targets}"
         )
-    retired = values.get("RETIRED_DOC_TYPES")
-    if retired is None:
-        raise Drift(f"{DOJO_MAILROOM}: RETIRED_DOC_TYPES not found / not a literal tuple")
+    retired = values["RETIRED_DOC_TYPES"]
     outside = sorted(set(retired) - RETIRED_ROSTER)
     if outside:
         problems.append(f"{DOJO_MAILROOM} RETIRED_DOC_TYPES outside the §60 roster: {outside}")
@@ -566,17 +621,10 @@ def check_subclass_coverage(
     return problems
 
 
-def check_dojo_subclass_catalogs(
-    corp_source: str, mail_source: str, config_values: dict | None = None
-) -> list[str]:
+def check_dojo_subclass_catalogs(corpus_values: dict, mailroom_values: dict) -> list[str]:
     problems: list[str] = []
-    corpus_values = module_assigns(corp_source, seed=config_values)
-    catalogs = corpus_values.get("DOC_TYPE_SUBCLASSES")
-    if not isinstance(catalogs, dict):
-        raise Drift(f"{DOJO_CORPUS}: DOC_TYPE_SUBCLASSES not found / not a literal dict")
-    surfaces = corpus_values.get("CORPUS_SUBCLASS_SURFACES")
-    if not isinstance(surfaces, dict):
-        raise Drift(f"{DOJO_CORPUS}: CORPUS_SUBCLASS_SURFACES not found / not a literal dict")
+    catalogs = corpus_values["DOC_TYPE_SUBCLASSES"]
+    surfaces = corpus_values["RAW_CORPUS_SUBCLASS_SURFACES"]
     for doc_class in sorted(HUB_SUBCLASSES):
         extras = CORPORATE_FULL_ENUM_EXTRAS if doc_class == "corporate_record" else frozenset()
         problems += check_subclass_coverage(
@@ -589,23 +637,19 @@ def check_dojo_subclass_catalogs(
             # normalize onto the 25 keys — only require the table be populated.
             if not _subclass_keys(observed):
                 problems.append(
-                    f"{DOJO_CORPUS} CORPUS_SUBCLASS_SURFACES: contract surfaces "
+                    f"{DOJO_CORPUS} RAW_CORPUS_SUBCLASS_SURFACES: contract surfaces "
                     "table empty / unparseable"
                 )
             continue
         got_set = set(_subclass_keys(observed))
         if got_set != set(HUB_SUBCLASSES[doc_class]):
             problems.append(
-                f"{DOJO_CORPUS} CORPUS_SUBCLASS_SURFACES: {doc_class} observed-GT "
+                f"{DOJO_CORPUS} RAW_CORPUS_SUBCLASS_SURFACES: {doc_class} observed-GT "
                 f"surfaces {sorted(got_set)} != the canonical Hub set "
                 f"{sorted(HUB_SUBCLASSES[doc_class])} — re-pin against the "
                 "mailroom-corpus revision the GT actually carries"
             )
-    hub_inventories = module_assigns(mail_source).get("HUB_SUBCLASS_INVENTORIES")
-    if not isinstance(hub_inventories, dict):
-        raise Drift(
-            f"{DOJO_MAILROOM}: HUB_SUBCLASS_INVENTORIES not found / not a literal dict"
-        )
+    hub_inventories = mailroom_values["HUB_SUBCLASS_INVENTORIES"]
     for doc_class in sorted(HUB_SUBCLASSES):
         if doc_class not in hub_inventories:
             continue
@@ -617,7 +661,9 @@ def check_dojo_subclass_catalogs(
     return problems
 
 
-def check_mailroom_subclass_surfaces(inventories_source: str, schema_source: str) -> list[str]:
+def check_mailroom_subclass_surfaces(
+    inventories_source: str, contract_source: str, canon: set[str]
+) -> list[str]:
     problems: list[str] = []
     inv = module_assigns(inventories_source)
     fallback = inv.get("_DOJO_SORTER_SUBCLASSES")
@@ -639,18 +685,17 @@ def check_mailroom_subclass_surfaces(inventories_source: str, schema_source: str
         f"{MAILROOM_DOC_INVENTORIES} INSURANCE_CLAIM_TYPES", "insurance_claim",
         claim_types, INSURANCE_EXTRACT_EXTRAS,
     )
-    schema_values = module_assigns(schema_source)
-    by_class = schema_values.get("DOC_SUBCLASS_BY_CLASS")
-    if not isinstance(by_class, dict):
-        raise Drift(
-            f"{THE_MAILROOM_SCHEMA}: DOC_SUBCLASS_BY_CLASS not found / not a literal dict"
-        )
+    try:
+        by_class = {c["key"]: c.get("subclasses") for c in json.loads(contract_source)["doc_classes"]}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Drift(f"{THE_MAILROOM_SCHEMA}: doc_classes unreadable: {exc!r}")
+    problems += check_equal(f"{THE_MAILROOM_SCHEMA} doc_classes", list(by_class), canon)
     for doc_class in sorted(HUB_SUBCLASSES):
         if doc_class not in by_class:
             continue
         extras = CORPORATE_FULL_ENUM_EXTRAS if doc_class == "corporate_record" else frozenset()
         problems += check_subclass_coverage(
-            f"{THE_MAILROOM_SCHEMA} DOC_SUBCLASS_BY_CLASS", doc_class,
+            f"{THE_MAILROOM_SCHEMA} doc_classes[].subclasses", doc_class,
             by_class[doc_class], extras,
         )
     return problems
@@ -677,24 +722,15 @@ def run_checks(root: Path) -> list[str]:
     problems += check_mailroom_sorter(read(root, MAILROOM_SORTER), canon)
     problems += check_specialist_registry(read(root, MAILROOM_GRAPH), read(root, TAXONOMY_YAML), canon)
     problems += check_v7_doc(read(root, V7_TAXONOMY_DOC), canon)
-    problems += check_dojo_corpus(read(root, DOJO_CORPUS), canon)
-    problems += check_dojo_config(read(root, DOJO_CONFIG), canon)
-    problems += check_dojo_mailroom(read(root, DOJO_MAILROOM), canon)
+    dojo = load_dojo_values(root)
+    problems += check_dojo_corpus(dojo[DOJO_CORPUS], canon)
+    problems += check_dojo_config(dojo[DOJO_CONFIG], canon)
+    problems += check_dojo_mailroom(dojo[DOJO_MAILROOM], canon)
     problems += check_sandbox_fixture(read(root, SANDBOX_FIXTURE), canon)
     # HUB-041 subclass layer: per-class Hub GT vocabulary vs every catalog.
-    dojo_config_values = module_assigns(read(root, DOJO_CONFIG))
-    # config.py derives CONTRACT_SUBTYPE_KEYS via a comprehension over the
-    # CONTRACT_SUBTYPES literal — resolve it the same way for the seed.
-    subtypes = dojo_config_values.get("CONTRACT_SUBTYPES")
-    if isinstance(subtypes, list):
-        dojo_config_values["CONTRACT_SUBTYPE_KEYS"] = [
-            d["key"] for d in subtypes if isinstance(d, dict) and "key" in d
-        ]
-    problems += check_dojo_subclass_catalogs(
-        read(root, DOJO_CORPUS), read(root, DOJO_MAILROOM), dojo_config_values
-    )
+    problems += check_dojo_subclass_catalogs(dojo[DOJO_CORPUS], dojo[DOJO_MAILROOM])
     problems += check_mailroom_subclass_surfaces(
-        read(root, MAILROOM_DOC_INVENTORIES), read(root, THE_MAILROOM_SCHEMA)
+        read(root, MAILROOM_DOC_INVENTORIES), read(root, THE_MAILROOM_SCHEMA), canon
     )
     return problems
 

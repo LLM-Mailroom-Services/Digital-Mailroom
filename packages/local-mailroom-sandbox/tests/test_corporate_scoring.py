@@ -124,9 +124,10 @@ def test_expected_subclass_is_score_comparable(doc_type: str):
     * every numeric payload field — all five ``_EXTRACT_PRF_KEYS`` plus
       ``overall_extraction_score`` — is byte-identical (a wiring bug that
       changed any score on any doc type fails here), and
-    * the key-set delta is exactly within the two keys the subclass path may
-      add — the dojo's per-row ``unlabeled_fields`` provenance and the
-      detailed ``fields`` provenance block. No number may disappear.
+    * the key-set delta is exactly within the keys the subclass path may
+      add — the dojo's per-row ``unlabeled_fields`` provenance, the
+      detailed ``fields`` provenance block and the subclass-schema scope's
+      ``subclass_unscored`` names (SHF-018/SHF-026). No number may disappear.
 
     The subclass is allowed to change provenance (that is the entire point of
     the machinery); it is NOT allowed to change what the row scored.
@@ -163,10 +164,17 @@ def test_expected_subclass_is_score_comparable(doc_type: str):
     vanished = set(without) - set(with_sub)
     extra = set(with_sub) - set(without)
     assert not vanished, f"{doc_type}/{row['id']}: keys vanished under the kwarg: {sorted(vanished)}"
-    assert extra <= {"unlabeled_fields", "fields"}, (
-        f"{doc_type}/{row['id']}: subclass kwarg added keys outside the two "
+    # SHF-018/SHF-026 name the fields the subclass schema scope left out (``subclass_unscored``);
+    # that is provenance too, and the numbers above are still pinned equal.
+    assert extra <= {"unlabeled_fields", "fields", "subclass_unscored"}, (
+        f"{doc_type}/{row['id']}: subclass kwarg added keys outside the "
         f"provenance keys: {sorted(extra)}"
     )
+    if "subclass_unscored" in extra:
+        from mailroom_sandbox import scoring_hotfixes as sh
+
+        assert set(with_sub["subclass_unscored"].values()) <= {
+            "not_in_subclass_schema", sh.OUTSIDE_SUBCLASS_SCHEMA}, with_sub["subclass_unscored"]
     if doc_type == "corporate_record" and sub:
         assert "unlabeled_fields" in with_sub, (
             "corporate_record forward must surface the dojo's per-row "
@@ -253,3 +261,59 @@ def test_non_subclass_paths_are_unchanged():
     assert corporate["extraction_recall"] == 1.0
     assert corporate["extraction_f1"] == 1.0
     assert corporate["overall_extraction_score"] == 1.0
+
+
+def test_a_subclass_keeps_the_event_counts_without_a_corpus_cache():
+    """The comparability pin above skips without the corpus cache (as in CI); this one never does.
+
+    An insurance row scored with its subclass took the detailed suite path, which carries P/R/F1
+    but no ``tp``/``fp``/``fn``, so the counts it had without the subclass vanished and a run's
+    micro F1 covered only some rows.
+    """
+    expected = {"claim_number": "CLM-000001", "claim_type": "auto", "insurer": "Acme Mutual",
+                "insured_party": "Jo Smith", "date_of_loss": "2024-11-11", "adjuster": "CASEY E."}
+    predicted = {**expected, "adjuster": "C. Evans"}
+    with_sub = score_extraction_row("insurance_claim", dict(predicted), dict(expected), expected_subclass="auto")
+    without = score_extraction_row("insurance_claim", dict(predicted), dict(expected))
+    counts = {k: without.get(k) for k in ("tp", "fp", "fn")}
+    assert all(isinstance(v, int) for v in counts.values())
+    assert {k: with_sub.get(k) for k in counts} == counts
+    assert with_sub["overall_extraction_score"] == without["overall_extraction_score"]
+
+
+@pytest.mark.parametrize("prediction,counts", [
+    # zero true positives: the F1 (0.0) cannot tell a recount on another pair from the suite's own
+    ({"intent": "entity_formation", "subject_matter": "Merger plan"}, (0, 0, 2)),
+    ({"intent": "governance_rules", "subject_matter": "Merger plan"}, (1, 0, 1)),
+])
+def test_detailed_event_counts_are_the_suites_own(prediction, counts):
+    """The counts come from the pair the suite scored, so a field it drops is never a false negative.
+
+    ``certifying_officer`` holds a value but is ``pending_annotation``: alignment drops it from both
+    sides. A recount on the sandbox pair counted it as a third miss on the first row (F1 0.0 on
+    both, so an F1 check could not catch it) and lost the counts on the second.
+    """
+    expected = {"intent": "governance_rules", "subject_matter": "Bylaws", "certifying_officer": "Bob",
+                "gt_presence": json.dumps({"certifying_officer": "pending_annotation"})}
+    result = score_extraction_row("corporate_record", dict(prediction), dict(expected), expected_subclass="bylaws")
+    assert (result["tp"], result["fp"], result["fn"]) == counts
+    assert "certifying_officer" in result["unlabeled_fields"]
+
+
+def test_count_capture_is_a_passthrough_outside_a_scoring_call():
+    from llm_dojo_scoring.scoring import extraction_metrics as em
+
+    from mailroom_sandbox import scoring_hotfixes as sh
+
+    with sh.suite_event_counts() as bundles:
+        pass
+    assert bundles == []
+    prf = {"extraction_precision": 1.0, "extraction_recall": 0.5, "extraction_f1": 0.6667, "tp": 1, "fp": 0, "fn": 1}
+    assert em.prf_bundle_keys(prf) == {k: prf.get(k) for k in ("extraction_precision", "extraction_recall",
+                                                                  "extraction_f1", "extraction_f2", "entity_list_f1")}
+    assert sh.captured_event_counts([prf], {"extraction_precision": 1.0, "extraction_recall": 0.5,
+                                            "extraction_f1": 0.6667}) == {"tp": 1, "fp": 0, "fn": 1}
+    # a bundle whose rates differ from the result's is not the one the result carries
+    assert sh.captured_event_counts([prf], {"extraction_precision": 1.0, "extraction_recall": 0.5,
+                                            "extraction_f1": 0.5}) == {}
+    assert sh.captured_event_counts([prf], {"tp": 2, "extraction_f1": 0.6667}) == {}

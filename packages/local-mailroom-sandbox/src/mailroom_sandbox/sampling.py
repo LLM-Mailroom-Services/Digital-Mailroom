@@ -107,6 +107,23 @@ def _finish_reason(response: Any) -> str | None:
         return None
 
 
+def _price_discarded(response: Any, model: Any) -> None:
+    """Price a reply cut at the output cap that is re-sampled, on the run's API cap.
+
+    No caller records its usage, but it was billed. On an armed OpenRouter run its reservation is held
+    until it is priced (``call_guard.settle(await_price=True)``), and this is the only place it can be.
+    An unarmed run (no API budget) is left as it was: nothing is priced. It is priced only: the pipeline
+    never sees the reply, so it does not count toward the call ceiling or the governor's call budget, and
+    a document routes the same on an armed run as on an unarmed one.
+    """
+    from mailroom_sandbox.job import call_guard
+
+    usage = getattr(response, "usage", None)
+    if usage is None or not call_guard.armed():
+        return
+    call_guard.after_call(usage, model=str(model) if model else None, count=False)
+
+
 def _install_retry_patch() -> None:
     """Merge the active request's sampling into ``retry_chat_completion`` kwargs."""
     import llm.retry as retry_mod
@@ -128,6 +145,7 @@ def _install_retry_patch() -> None:
             response = current(client, **kwargs)
             if _finish_reason(response) != "length" or attempt >= retries:
                 return response
+            _price_discarded(response, kwargs.get("model"))
             attempt += 1
             LENGTH_RETRIES[agent] = LENGTH_RETRIES.get(agent, 0) + 1
             _log.warning(
@@ -283,16 +301,29 @@ def apply_sampling_overrides(agent_knobs: Mapping[str, Any] | None) -> dict[str,
         except Exception as exc:  # noqa: BLE001 — optional (pipeline extra)
             _log.debug("%s unavailable — temperature override skipped: %s", key, exc)
             continue
-        original = cls.__dict__.get("_call_structured")
+        # The read-range observer is the outermost layer: look through it, patch
+        # beneath it, and put it back on top.
+        from mailroom_sandbox.job.read_ranges import is_observer, observe_class, strip_observer
+
+        had_observer = is_observer(cls.__dict__.get("_call_structured"))
+        original = strip_observer(cls.__dict__.get("_call_structured"))
+        if had_observer:
+            cls._call_structured = original
         if original is None or getattr(original, "__sandbox_sampling__", False):
+            if had_observer:
+                observe_class(cls)
             _PATCHED.add(key)
             continue
         if "temperature" not in inspect.signature(original).parameters:
             _log.warning("%s._call_structured has no temperature parameter — not patched", key)
+            if had_observer:
+                observe_class(cls)
             continue
         cls._call_structured = _wrap(
             original, native_endpoint=module_name.startswith("langchain_agents")
         )
+        if had_observer:
+            observe_class(cls)
         _PATCHED.add(key)
     _log.info("specialist sampling overrides active: temperature %s · extra %s", _OVERRIDES, _EXTRA)
     return dict(_OVERRIDES)

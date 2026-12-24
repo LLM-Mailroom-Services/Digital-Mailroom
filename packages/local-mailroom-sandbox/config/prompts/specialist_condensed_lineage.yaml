@@ -12,16 +12,21 @@
 # its mean dojo extraction score is not lower by more than 0.02 and it adds no parse errors
 # (scripts/compare_specialist_prompt.py). Enforced by tests/test_specialist_condensed_prompt.py.
 #
-# Contracts and merger agreements are outside this lineage: they keep the frozen production
-# prompts (contracts_specialist_v33_simplified, merger_agreement_specialist_simplified).
+# Merger agreements are outside this lineage: their frontrunner is the rb1 merger v0 stem
+# merger_agreement_specialist_maud_v2. Contracts joined it when condensed v3 replaced the deployed
+# contracts_specialist_v33_simplified (2026-11-29).
+# Every frontrunner here (and the sorter's) is the default prompt of any run spec that does not
+# name the agent (src/mailroom_sandbox/prompt_lineage.py); runs never fall back to vendored prompts.
 lineage: specialist-condensed
 budget_chars: 3000
 budget_chars_by_agent:
   insurance_claims_specialist: 4500   # six source templates, each with its own field map (v3)
+  contracts_specialist: 6200          # 26 CUAD families and 41 exact Atticus category names; v2 adds one-line CUAD definitions (5,967); v4 states the guide's effective_date rule (6,129)
+  correspondence_specialist: 3500     # v5 adds the guide's top-message contact rule to v4 (2,988); v6 the digest boundary
 max_mean_drop: 0.02
 agents:
   insurance_claims_specialist:
-    frontrunner: insurance_claims_specialist_condensed_v3
+    frontrunner: insurance_claims_specialist_condensed_v3   # deployed; moves to v5 once its A/B passes (v4 is folded into v5, not deployed)
     versions:
       - version: insurance_claims_specialist_condensed_v1
         parent: insurance_claims_specialist_simplified (frozen v1) + simplified_v2 layout cues
@@ -38,8 +43,54 @@ agents:
         reference_run: extraction-gate-specialist-insurance-claim-qwen
         validation_run: specialist-condensed-v3-insurance-claim-qwen-ab
         status: adopted   # mean +0.130 (0.770 -> 0.899), 60/60 docs better, 0 parse errors, -15% input tokens; every subclass up (property 0.69 -> 0.89)
+      - version: insurance_claims_specialist_condensed_v4
+        parent: "insurance_claims_specialist_condensed_v3 (claim_type is the printed line of business, never a CMS table token even when a handoff note lists one; Part D lists its NDC in supporting_documents; slice-gate fix loop #306)"
+        # The pipeline's extract node appends the vendored doc_inventories note, which tells the
+        # model to put CMS tables in claim_type (llm-mailroom #174); every earlier A/B ran without it.
+        # Both arms therefore run with job.pipeline_handoff, plus a v3 arm without it.
+        reference_run: specialist-condensed-v4-insurance-claim-qwen-v3arm
+        validation_run: specialist-condensed-v4-insurance-claim-qwen-v4arm
+        status: adopted   # mean +0.0055 (0.874 -> 0.880), 22 wins 6 ties 12 losses, worst doc -0.079, 0 parse errors; Part D NDC 0/5 -> 5/5; not deployed: folded into v5
+        # claim_type did not move: 20 of 21 CMS rows kept a table token in every arm, v3arm-plain included.
+        # The structured-output schema the pipeline appends describes claim_type with CMS table tokens
+        # (vendored doc_inventories.CLAIM_TYPE_DESCRIPTION) and outweighs the prompt. Only llm-mailroom #280 fixes it.
+        # The handoff note helps: v3arm-plain 0.856 vs v3arm 0.874.
+      - version: insurance_claims_specialist_condensed_v5
+        parent: "insurance_claims_specialist_condensed_v4 fused with llm-mailroom #280 (#174 section 2): claim_type is exactly one line of business (auto, property, liability, health, life, workers_comp, other), never a CMS table name, whatever the schema or a handoff note lists"
+        # Run both arms only after the re-vendor that brings in #280, so the schema, handoff and
+        # enrichment agree with the prompt. Same 40 documents as the v4 A/B.
+        # Sized 2026-11-30: against the deployed v3 on 150 calibration claims (25 per subclass), in place
+        # of the unrun 40-document v4-arm pair (specialist-condensed-v5-insurance-claim-qwen-{v4,v5}arm).
+        reference_run: ab-insurance-v5-validation-calibration-v3arm
+        validation_run: ab-insurance-v5-validation-calibration-v5arm
+        status: candidate   # runnable: #280 is in the vendored pin (8cebcd86, vendor/README.md)
+      - version: insurance_claims_specialist_condensed_v6
+        parent: "insurance_claims_specialist_condensed_v3, the deployed frontrunner (one change: cms_source_table, a scored field with truth on 536 documents that v3 never names, is the printed CMS table on the two Medicare templates and null on the others; SAND-108 decision 3)"
+        reference_run: runbook-pi-i-v3arm (to be run on config/splits/runbook-v1 dev-look1)
+        validation_run: runbook-pi-i-v6arm
+        status: rejected   # withdrawn before any run (2026-11-18): the specialist's structured-output schema
+        # has no cms_source_table property and forbids extra keys (llm-mailroom
+        # test_cms_source_table_is_never_asked_of_the_model), so the model cannot write it. The pipeline
+        # derives it from the sorter subclass; an isolated run gets it with job.specialist_subclass.
+      - version: insurance_claims_specialist_condensed_v7
+        parent: "insurance_claims_specialist_condensed_v3, the deployed frontrunner (one change: the FIRST NOTICE OF LOSS brief names supporting_documents as the claim bundle's parts, by the label's names: online claim form, photo evidence, invoice, police confirmation)"
+        # v3 has no supporting_documents rule for property claims, so flash lists the narrative's
+        # items ("certificate of unit ownership", "police report", "repair invoice"). On dev and
+        # calibration documents of 13 flash runs, property supporting_documents scored >= 0.90 on 2 of 22
+        # extractions (mean 0.17) while every other property field averaged >= 0.82, so no property
+        # claim reached 0.90 at confidence 1.0 and the HF-035 floor parked the 0.95 ones. The labels
+        # are the bundle inventory: a text rule (Intake Channel Online, photographs described, an
+        # invoice, a police CONFIRMATION) reproduces them on 76 of 77 dev/calibration property
+        # documents; the one exception is an email-intake claim labelled "online claim form".
+        # Written from dev and calibration documents, so a calibration-set A/B would be in-sample. The
+        # owner chose (2026-11-30) to test it on the 51 sealed held-out property claims instead, with an
+        # 80-claim calibration control pair (ab-insurance-v7-controls-calibration-{v3,v7}arm) for the
+        # other subclasses; the earlier ab-insurance-property-inventory-* pair is superseded, never run.
+        reference_run: rb1-r71i-insurance-property-heldout-v3arm
+        validation_run: rb1-r71i-insurance-property-heldout-v7arm
+        status: candidate   # written 2026-11-29; not yet run
   correspondence_specialist:
-    frontrunner: correspondence_specialist_condensed_v2
+    frontrunner: correspondence_specialist_condensed_v3
     versions:
       - version: correspondence_specialist_condensed_v1
         parent: correspondence_specialist_simplified (frozen v7)
@@ -50,7 +101,46 @@ agents:
         parent: correspondence_specialist_condensed_v1 (notice / update / press_communication boundaries)
         reference_run: extraction-gate-specialist-correspondence-qwen
         validation_run: specialist-condensed-v2-correspondence-qwen-ab
-        status: adopted   # mean +0.002 (0.327 -> 0.328), intent 32 -> 33 exact, 0 parse errors, -28% input tokens
+        status: superseded   # by v3; was adopted: mean +0.002 (0.327 -> 0.328), intent 32 -> 33 exact, 0 parse errors, -28% input tokens
+      - version: correspondence_specialist_condensed_v3
+        parent: "correspondence_specialist_condensed_v2 (one change: communication_type is the content, not the email wrapper; slice-gate fix loop #306)"
+        # The first v2-arm run (specialist-condensed-v3-correspondence-qwen-v2arm) ran another
+        # checkout's code, ignored exclude_ids_file and drew other documents; it is void (#312).
+        reference_run: specialist-condensed-v3-correspondence-qwen-v2arm-r2
+        validation_run: specialist-condensed-v3-correspondence-qwen-v3arm
+        status: adopted   # paired A/B, 40 held-out documents: mean +0.015 (0.332 -> 0.346), 8 wins / 29 ties / 3 losses, communication_type 2 -> 3 of 10 exact, intent 23 -> 24 of 40, 0 parse errors, +4% input tokens
+      - version: correspondence_specialist_condensed_v4
+        parent: "correspondence_specialist_condensed_v3 (one change: the contact, demand, action and urgency rules follow docs/gold-labels/LABELING_GUIDE.md, the convention the repaired near-gold/interim labels use: recipient = first To: entry or a named-group salutation, generic salutation null; demand_amount only when demanded of the recipient; action_items need no deadline; urgency definitions)"
+        # Score it with dataset.interim_labels + near_gold_labels on (every earlier A/B scored only
+        # intent / subject_matter / keywords / communication_type) and job.schema_guide on in both arms.
+        reference_run: runbook-pi-e-v3arm (to be run on config/splits/runbook-v1 dev-look1)
+        validation_run: runbook-pi-e-v4arm
+        status: candidate   # written 2026-11-18 from the label audit; not yet run
+      - version: correspondence_specialist_condensed_v5
+        parent: "correspondence_specialist_condensed_v4 (one change: the guide's top-message rule (docs/gold-labels/LABELING_GUIDE.md, correspondence): a reply above quoted mail takes its signature as sender and its salutation as recipient; an unsigned note above a Forwarded-by stamp takes the forwarder; a bare forward falls through to the first headed message)"
+        # live-smoke-rc11-0025 (rc.11 labels): 3 of 7 correspondence wrong archives miss sender or
+        # recipient because the model read the quoted header ("Sara Shackleton") where the label,
+        # per the guide, is the top reply's signature/salutation ("Sara"). v3 and v4 lack the rule.
+        reference_run: live-smoke-rc11-0025
+        validation_run: live-smoke-rc11-0025-fix1
+        status: superseded   # by v6. fix1 (same 25 docs): correspondence 0 -> 0 correct archives, sender/recipient
+        # still from the quoted header: job.schema_guide's sender/recipient descriptions ("full name as
+        # written", "first To: entry") outweighed the rule; those descriptions now carry it (schema_guide.py).
+        # One digest ("Enron Mentions") refused as not correspondence (HF-028) and went to review.
+      - version: correspondence_specialist_condensed_v6
+        parent: "correspondence_specialist_condensed_v5 (two changes: the class boundary names newsletters and news digests, so a press-mentions email is not refused as another class under HF-028; the top-message rule comes before the To:/salutation rule it overrides)"
+        # Validate together with the schema_guide top-message descriptions; the contact misses v5
+        # left are a schema-description effect, not a prompt one.
+        # Sized 2026-11-30: the earlier pairing (live-smoke-rc11-0025-fix1 / -0050) had 7 shared documents.
+        # The A/B is the whole calibration set (356) on header-restored text, with schema_guide on.
+        reference_run: ab-correspondence-validation-calibration-v3arm
+        validation_run: ab-correspondence-validation-calibration-v6arm
+        status: candidate   # not promoted. 0050 (15 correspondence, with the schema_guide top-message
+        # descriptions): 0 correct archives, same as v4/v5; the 7 documents paired with fix1 moved by at
+        # most +-0.08. No digest was refused. The remaining misses are label-form conflicts the text
+        # cannot settle (recipient as salutation 'Joanne' vs header 'Rick Shapiro' / 'Forney, John M.';
+        # sent-mail sender = the mailbox owner, shown only by the folder path) and communication_type =
+        # subclass. Label repair comes before another prompt version.
   corporate_records_specialist:
     frontrunner: corporate_records_specialist_condensed_v1
     versions:
@@ -59,3 +149,59 @@ agents:
         reference_run: extraction-gate-specialist-corporate-record-qwen
         validation_run: specialist-condensed-v1-corporate-record-qwen-ab
         status: adopted   # mean +0.075 (0.352 -> 0.427), intent 19 -> 27 exact, 0 parse errors, fewer tokens
+      - version: corporate_records_specialist_condensed_v2
+        parent: "corporate_records_specialist_condensed_v1 (one change: the map and core-field rules follow the Dojo subclass schema and LABELING_GUIDE.md: Certificate of Designation -> other/governance_rules, registration/investor/subscription agreements -> rights_instrument, effective_date falls back to the adoption/filing date, indenture jurisdiction = governing-law state, signatories only from the execution block)"
+        # Sized 2026-11-30: the whole calibration set (122), in place of the unrun runbook-v1 dev-look1 pair.
+        reference_run: ab-corporate-validation-calibration-v1arm
+        validation_run: ab-corporate-validation-calibration-v2arm
+        status: candidate   # written 2026-11-18 from the label audit; not yet run
+  contracts_specialist:
+    frontrunner: contracts_specialist_condensed_v3   # adopted 2026-11-29; replaced the deployed contracts_specialist_v33_simplified
+    versions:
+      - version: contracts_specialist_condensed_v1
+        parent: "contracts_specialist_v33_simplified, the deployed frontrunner (half its length; names the 8 repaired fields v33_simplified never lists: party_roles with its role vocabulary, signatories, agreement_date, expiration_date, termination_notice_period, dispute_forum, payment_terms, territory; contract_value as the plain dollar figure Dojo parses; the per-family brief becomes the title rule; SAND-108 decision 3)"
+        reference_run: runbook-pi-c-v33arm (to be run on config/splits/runbook-v1 dev-look1)
+        validation_run: runbook-pi-c-v1arm
+        status: candidate   # written 2026-11-18 from the repaired schema registry; run on the rc.11 live smokes and as the v1 arm below
+      - version: contracts_specialist_condensed_v2
+        parent: "contracts_specialist_condensed_v1 plus one-line CUAD definitions for the categories flash missed on every rc.11 live smoke (Uncapped Liability, Minimum Commitment, Post-Termination Services, Volume Restriction, Ip Ownership Assignment, ...)"
+        reference_run: ab-contracts-condensed-rc11-v1arm-r2
+        validation_run: ab-contracts-condensed-rc11-v2arm-r2
+        status: candidate   # not promoted. Paired isolated A/B, 30 contracts on rc.11 labels, qwen3.7-flash: stored CUAD
+        # presence F1 0.726 (v1) vs 0.786 (v2); entity-schema score (SHF-021 rescore) 0.717 vs 0.763. 9 of the 30
+        # were read to write v2 (in-sample), and there is no held-out or billed >=1,000-document comparison.
+        # Baseline arm ab-contracts-condensed-rc11-v33arm (same 30, deployed v33_simplified), all three
+        # rescored with the current scorer: mean 0.718 (v33) / 0.717 (v1) / 0.763 (v2); v2 vs v33 15 wins /
+        # 8 ties / 7 losses. agreement_date (n=26) 0.615 / 0.808 / 0.987: v33 never names the field.
+        # v2 regresses effective_date 0.875 -> 0.750 (n=16): on 2 contracts it put the preamble date in
+        # agreement_date only and left effective_date null where no separate Effective Date is defined.
+      - version: contracts_specialist_condensed_v3
+        parent: "contracts_specialist_condensed_v2 (one change: with no defined Effective Date, the dated/effective-as-of or made-and-entered date is the effective_date too, so both date fields are filled; v33_simplified's 'date the agreement takes effect' wording restored)"
+        # Written from the 2 effective_date losses in the v33/v2 pair above (1 calibration, 1 held-out
+        # document), so that 30-contract draw is in-sample for this change.
+        reference_run: ab-contracts-condensed-rc11-v2arm-r2
+        validation_run: ab-contracts-condensed-rc13-v3arm   # rc.13 labels; v33/v2 arms re-scored on rc.13
+        # Confirmation (2026-11-30, not run): adopted on 30 contracts at a paired SD of 0.19, so it is re-checked
+        # against v33_simplified on the 97 unused calibration contracts, ab-contracts-validation-calibration-{v33,v3}arm.
+        status: adopted   # 2026-11-29, for the production slices. rc.13 labels, v33/v1/v2 arms re-scored on rc.13: mean 0.723 (v33) /
+        # 0.709 (v1) / 0.750 (v2) / 0.747 (v3); v3 vs v33 15 wins / 10 ties / 5 losses (v2: 15 / 8 / 7).
+        # effective_date (n=16) back to 0.875 (v2 0.750); agreement_date (n=26) 0.923 (v2 0.987, v33 0.615).
+        # v2 and v3 differ by one line, yet fields the line does not touch moved too, so v2 vs v3 is within
+        # run-to-run noise. All 30 contracts were slice-0250 contracts, so on adoption the A/B run joined
+        # config/production/excluded-ids.txt and the slices redraw without them (in-sample otherwise).
+        # Not yet measured on held-out documents or a billed >=1,000-document run.
+      - version: contracts_specialist_condensed_v4
+        parent: "contracts_specialist_condensed_v3 (one change: effective_date follows the labeling guide and schema_guide: a defined Effective Date or a stated effective or commencement date; null when the agreement is only dated, made or entered into as of a date (that is the agreement_date) or when only an event sets it; never the expiration_date. Reverts v3's dated-as-of fallback, which rc.17 scores as a false positive on a signing_date_only documented absence)"
+        # Written from the guide (#532, docs/gold-labels/LABELING_GUIDE.md), not from model output, so no
+        # document is in-sample for it. v3 stays frozen: finished runs pin its bytes.
+        reference_run: ab-contracts-validation-calibration-v3arm   # the same calibration contracts; v4 arm not yet written
+        validation_run: null
+        status: candidate   # 2026-12-01: the production slices name it explicitly from rc.17 on, because rc.17
+        # records 65 dev contract effective_date cells as new documented absences (the agreement is only dated as
+        # of a date) and turns 5 populated ones into absences; v3's rule fills them, a false positive. Not A/B'd:
+        # the lineage frontrunner (the default of a spec that does not name the agent) stays v3 until a paired
+        # run on the same documents passes max_mean_drop.
+  merger_agreement_specialist:
+    frontrunner: merger_agreement_specialist_maud_v2   # rb1 v0 stem (config/runs/rb1-r03-merger-v0-dev.yaml); outside this lineage
+    frontrunner_outside_lineage: true
+    versions: []

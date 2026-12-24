@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from mailroom_sandbox.job.spec import (
     DatasetSpec,
+    InvalidRunIdError,
     PromptRef,
     RunSpec,
     VLLMSpec,
@@ -43,6 +44,20 @@ def test_spec_hash_ignores_run_id_and_artifacts():
     a = RunSpec(run_id="run-a", dataset=DatasetSpec(local_path="file:///tmp/x.jsonl"))
     b = RunSpec(run_id="run-b", dataset=DatasetSpec(local_path="file:///tmp/x.jsonl"))
     assert a.spec_hash() == b.spec_hash()
+
+
+@pytest.mark.parametrize("dataset", [
+    {"local_path": "file:///tmp/x.jsonl"},
+    {"provider": "huggingface", "revision": "a" * 40},
+])
+def test_task_gt_filter_changes_hash_for_local_and_hub_datasets(dataset):
+    plain = _spec(dataset=DatasetSpec(**dataset))
+    explicit_default = _spec(dataset=DatasetSpec(**dataset, require_task_gt=False))
+    filtered = _spec(dataset=DatasetSpec(**dataset, require_task_gt=True))
+    assert plain.spec_hash() == explicit_default.spec_hash()
+    assert "require_task_gt" not in plain.dataset.request_core()
+    assert filtered.dataset.request_core()["require_task_gt"] is True
+    assert filtered.spec_hash() != plain.spec_hash()
 
 
 def test_spec_core_is_behavioral_and_json_serializable():
@@ -118,7 +133,7 @@ def test_prompt_ref_invariants():
 
 
 def test_run_id_regex_enforced():
-    with pytest.raises(Exception):
+    with pytest.raises(InvalidRunIdError):
         resolve_run_id(RunSpec(run_id="bad id with spaces"))
 
 
@@ -272,3 +287,25 @@ def test_cost_cap_rejects_nan_and_non_positive():
     for bad in (float("nan"), 0, -1.0):
         with pytest.raises(ValidationError, match="cost_cap_usd"):
             JobSpec(cost_cap_usd=bad)
+
+
+def test_trace_reads_knob():
+    assert _spec().job.trace_reads is True  # absent means on
+    assert _spec(job={"trace_reads": False}).job.trace_reads is False
+    for bad in ("false", "no", 0, 1, None):
+        with pytest.raises(ValidationError):
+            _spec(job={"trace_reads": bad})
+
+
+def test_field_label_fallback_needs_task_gt_and_is_hashed_only_when_set():
+    with pytest.raises(ValueError, match="requires require_task_gt"):
+        DatasetSpec(task_gt_min_field_labels=2)
+    with pytest.raises(ValueError, match=">= 1"):
+        DatasetSpec(require_task_gt=True, task_gt_min_field_labels=0)
+    plain = DatasetSpec(require_task_gt=True)
+    widened = DatasetSpec(require_task_gt=True, task_gt_min_field_labels=2)
+    assert "task_gt_min_field_labels" not in plain.request_core()
+    assert widened.request_core()["task_gt_min_field_labels"] == 2
+    assert _spec(dataset=plain).spec_hash() != _spec(dataset=widened).spec_hash()
+    assert _spec(dataset=widened).spec_hash() != _spec(
+        dataset=DatasetSpec(require_task_gt=True, task_gt_min_field_labels=3)).spec_hash()

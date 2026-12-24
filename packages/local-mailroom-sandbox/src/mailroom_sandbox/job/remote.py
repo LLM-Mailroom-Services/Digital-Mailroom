@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from mailroom_sandbox.job.checkpoint import RunStore, generation_identity
+from mailroom_sandbox.job.checkpoint import RunStore, generation_identity, refuse_rescore_execution
 
 logger = logging.getLogger(__name__)
 
@@ -180,8 +180,10 @@ def fire(store: RunStore, *, payload: dict | None = None) -> dict[str, Any]:
     checkpoint and lifecycle journal after spawning.
 
     Raise RuntimeError for invalid/mismatched generations or failed uploads.
-    CLI, SDK, and local store errors propagate.
+    CLI, SDK, and local store errors propagate. A rescore lock is refused
+    before a worker is spawned or the checkpoint is rewritten.
     """
+    refuse_rescore_execution(store)
     lock = store.verify_generation()
     # Prefer a prior matching location, including original /runs/<run_id>
     # stores. Mismatched legacy work is left untouched, even when apparently
@@ -199,10 +201,12 @@ def fire(store: RunStore, *, payload: dict | None = None) -> dict[str, Any]:
                 upload = Path(tmp) / store.run_id
                 upload.mkdir()
                 for name in ("spec.lock.json", "prompt.lock.json", "dataset.jsonl", "checkpoint.json",
-                             "items.jsonl", "events.jsonl", "cold_boot.json", "experiment_log.jsonl"):
+                             "items.jsonl", "nodes.jsonl", "reads.jsonl", "prompts.jsonl", "events.jsonl",
+                             "cold_boot.json", "experiment_log.jsonl", "served.jsonl"):
                     source = store.dir / name
                     if source.is_file():
                         shutil.copy2(source, upload / name)
+                _copy_plain_files(store.dir / "doc_texts", upload / "doc_texts")
                 rc, err = upload_run_dir(upload, run_path=run_path)
             if rc != 0:
                 raise RuntimeError(f"modal volume put failed (no overwrite): {err or rc}")
@@ -230,6 +234,7 @@ def fire(store: RunStore, *, payload: dict | None = None) -> dict[str, Any]:
 
 
 def is_alive(store: RunStore) -> bool:
+    store.refuse_replay()
     remote = (store.read_checkpoint() or {}).get("remote")
     call_id = remote.get("call_id") if isinstance(remote, dict) else None
     if not call_id:
@@ -252,10 +257,11 @@ def terminal_confirmed(store: RunStore) -> bool:
     """Prove a known single-input call has finished before resetting its files.
 
     Call graphs are best-effort diagnostics, not a destructive-reset guard.
-    In modal==1.6.2, get(timeout=0) returns a result or raises one of the
+    In modal==1.6.4 (same get/result semantics as 1.6.3), get(timeout=0) returns a result or raises one of the
     result-path exceptions below only after the input finishes. A polling
     timeout, lookup/transport failure, or ambiguous exception proves nothing.
     """
+    store.refuse_replay()
     remote = (store.read_checkpoint() or {}).get("remote")
     call_id = remote.get("call_id") if isinstance(remote, dict) else None
     if not call_id:
@@ -271,7 +277,7 @@ def terminal_confirmed(store: RunStore) -> bool:
     try:
         call.get(timeout=0)
     except terminal_errors:
-        # 1.6.2: FunctionTimeoutError/RemoteError are emitted by result
+        # 1.6.4: FunctionTimeoutError/RemoteError are emitted by result
         # processing; OutputExpiredError means zero unfinished inputs.
         # Lookup errors are handled separately above, never as results.
         return True
@@ -288,6 +294,7 @@ def read_progress(store: RunStore) -> dict | None:
     and a matching remote lock. Remote lookup and validation errors are caught;
     the fallback checkpoint may be stale or absent.
     """
+    store.refuse_replay()
     try:
         modal = _modal()
         state_dict = modal.Dict.from_name(STATE_DICT, create_if_missing=True)
@@ -326,6 +333,28 @@ def read_progress(store: RunStore) -> dict | None:
             exc,
         )
     return store.read_checkpoint()
+
+
+def _copy_plain_files(src: Path, dest: Path, *, stage: bool = False) -> None:
+    """Copy the regular files directly inside ``src`` into ``dest``; no-op when ``src`` is no directory.
+
+    Symlinks and subdirectories are skipped: the remote volume is less trusted than the local
+    store, and only the flat ``doc_texts/`` layout is ever written. With ``stage`` each file is
+    copied to ``<name>.pull.tmp`` beside its destination and then replaced into place.
+    """
+    if src.is_symlink() or not src.is_dir():
+        return
+    dest.mkdir(parents=True, exist_ok=True)
+    for entry in sorted(src.iterdir()):
+        if entry.is_symlink() or not entry.is_file() or entry.name.endswith(".pull.tmp"):
+            continue
+        target = dest / entry.name
+        if stage:
+            staged_file = target.with_name(target.name + ".pull.tmp")
+            shutil.copy2(entry, staged_file)
+            staged_file.replace(target)
+        else:
+            shutil.copy2(entry, target)
 
 
 def pull_run_dir(store: RunStore) -> tuple[int, str]:
@@ -368,6 +397,31 @@ def pull_run_dir(store: RunStore) -> tuple[int, str]:
                     for line in path.read_text(encoding="utf-8").splitlines():
                         if line.strip() and not isinstance(json.loads(line), dict):
                             raise RuntimeError(f"invalid remote {name} record")
+            # Node traces are diagnostic and use the same torn-row tolerance
+            # as RunStore.iter_nodes. Repair only this staging copy; immutable
+            # generation identity and result/lifecycle files remain strict.
+            # Invalid UTF-8 is decoded as U+FFFD, matching iter_nodes. A valid
+            # JSON row can retain that replacement text in the repaired copy
+            # when another row is skipped; original remote bytes are untouched.
+            nodes = source / "nodes.jsonl"
+            if nodes.is_file():
+                cleaned = []
+                skipped = 0
+                for line in nodes.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        skipped += 1
+                        continue
+                    if not isinstance(row, dict):
+                        skipped += 1
+                        continue
+                    cleaned.append(json.dumps(row, ensure_ascii=False) + "\n")
+                if skipped:
+                    logger.warning("Skipped %d malformed diagnostic node records during remote pull", skipped)
+                    nodes.write_text("".join(cleaned), encoding="utf-8")
             cold_boot = source / "cold_boot.json"
             if cold_boot.is_file():
                 json.loads(cold_boot.read_text(encoding="utf-8"))
@@ -380,9 +434,16 @@ def pull_run_dir(store: RunStore) -> tuple[int, str]:
                 checkpoint = json.loads((source / "checkpoint.json").read_text(encoding="utf-8"))
                 checkpoint["remote"] = (store.read_checkpoint() or {}).get("remote")
                 (source / "checkpoint.json").write_text(json.dumps(checkpoint), encoding="utf-8")
-                for name in ("items.jsonl", "events.jsonl", "cold_boot.json", "experiment_log.jsonl", "checkpoint.json"):
+                for name in ("items.jsonl", "nodes.jsonl", "reads.jsonl", "prompts.jsonl", "events.jsonl",
+                             "cold_boot.json", "experiment_log.jsonl", "served.jsonl", "doc_texts", "checkpoint.json"):
                     item = source / name
-                    if item.is_file():
+                    if name == "doc_texts":
+                        # The pulled index replaces the cached one (checkpoint.py clears it for
+                        # the same reason when a generation is archived): a cached index would
+                        # keep the pulled text_hash beside a newly written text file.
+                        store._doc_index = None
+                        _copy_plain_files(item, store.dir / name, stage=True)
+                    elif item.is_file():
                         # Replace each file from a local staging file; checkpoint last.
                         dest = store.dir / name
                         staged_file = dest.with_name(dest.name + ".pull.tmp")
@@ -400,6 +461,7 @@ def cancel(store: RunStore, *, terminate: bool = False) -> None:
     a missing call ID or mismatched generation/path; SDK and store errors
     propagate. This does not mark the local checkpoint terminal.
     """
+    store.refuse_replay()
     remote = (store.read_checkpoint() or {}).get("remote")
     call_id = remote.get("call_id") if isinstance(remote, dict) else None
     if not call_id:
@@ -417,8 +479,12 @@ def ensure_running(store: RunStore) -> dict:
     confirmed completion and expiry of the 15-minute cooldown when a dispatch
     time is recorded. Raise RuntimeError for unproven generation identity,
     a malformed dispatch timestamp, an active cooldown, or unconfirmed
-    completion; remote dispatch and store errors propagate.
+    completion; remote dispatch and store errors propagate. A rescore lock
+    is refused before attach or spawn, including when the copied checkpoint
+    still names the source call.
     """
+    refuse_rescore_execution(store)
+    store.refuse_replay()
     cp = store.read_checkpoint() or {}
     remote = cp.get("remote")
     if isinstance(remote, dict) and remote.get("call_id"):

@@ -14,7 +14,8 @@ from mailroom_sandbox.runtime import activate
 
 # Computed with the spec implementation at 48c3f8f, before reviewer existed.
 # Pin the model and use a Hub request: local /tmp resolves differently on macOS.
-PRE_REVIEWER_HASH = "0b474bf41250f04433674038acc55a3e03326be20863bbf0fc0f74506837efd2"
+# Re-hashed 2026-11-19 (was 0b474bf4…): a sorter spec without a prompt pins its lineage frontrunner.
+PRE_REVIEWER_HASH = "13836770d753885f53e6a774b8fd7a221e1b8865fc1ae2ff7e3ff5624d94f22e"
 
 
 def _reviewer(**overrides) -> dict:
@@ -278,9 +279,12 @@ def test_lock_freezes_the_reviewer(tmp_path, job_data_dir, monkeypatch):
 
 
 @pytest.fixture
-def registry():
+def registry(monkeypatch):
     from agents import decision_backend
 
+    # activate() writes these process-wide selections; restore them after each test.
+    monkeypatch.setenv("SANDBOX_PROFILE", "ollama")
+    monkeypatch.setenv("DEFAULT_PROVIDER", "ollama")
     activate("ollama", load_env_file=False)  # puts the mailroom source on sys.path
     decision_backend.register_decision_backend(None)
     yield decision_backend
@@ -364,7 +368,7 @@ def create_experiment(tmp_path):
 
     def create(*options):
         root = tmp_path / ("exp-" + str(len(list(tmp_path.glob("exp-*")))))
-        args = ["experiment", "create", root.name, "--doc-class", "contract", "--samples", "3",
+        args = ["experiment", "create", root.name, "--provider", "openrouter", "--doc-class", "contract", "--samples", "3",
                 "--local-dataset", str(source), "--trace-sink", "none", "--mock", "--output", str(root), *options]
         return cli.main(args), root
 
@@ -477,6 +481,25 @@ def test_frontrunner_question_set_matches_the_lineage():
         v for v in lineage["versions"] if v["version"] == lineage["frontrunner"]]
 
 
+def test_every_question_set_file_is_in_the_lineage():
+    """A question set committed without a lineage entry (4.0.0 was) is invisible to the runbook."""
+    import yaml
+
+    from mailroom_sandbox.decision_backends import decisions_dir, load_question_set
+
+    lineage = yaml.safe_load((decisions_dir() / "LINEAGE.yaml").read_text())
+    listed = {v["file"]: v for v in lineage["versions"]}
+    files = {p.name for p in decisions_dir().glob(f"{lineage['family']}_v*.yaml")}
+    assert files == set(listed)
+    for name, entry in listed.items():
+        declared = load_question_set(name.removesuffix(".yaml")).get("version")
+        assert declared in (None, entry["version"]), name  # v1 and v2 predate the version key
+        assert entry["parent"] is None or entry["parent"] in {v["version"] for v in lineage["versions"]}
+    catalog = yaml.safe_load((decisions_dir().parents[0] / "decision_models.yaml").read_text())["models"]
+    for cand in lineage.get("candidate_models") or []:
+        assert cand["id"] in catalog and catalog[cand["id"]]["canonical_slug"] == cand["canonical_slug"]
+
+
 def test_a_paid_reviewer_route_on_a_local_engine_needs_a_reviewer_block():
     """The sorter_reviewer's own openrouter route bills tokens even when the engine is local."""
     local = _spec(task="sorter_reviewer")
@@ -495,3 +518,49 @@ def test_a_live_extraction_gate_run_needs_a_decisions_reviewer():
     assert any("live extraction_gate run needs a reviewer block" in e for e in preflight._engine_errors(spec))
     spec.job = spec.job.model_copy(update={"mock": True})
     assert not any("extraction_gate" in e for e in preflight._engine_errors(spec))
+
+
+def test_a_mock_run_with_the_decisions_reviewer_makes_no_outbound_call(monkeypatch, tmp_path):
+    """A job.mock pipeline document with backend decisions never opens a socket (paid Decisions API).
+
+    The reviewer, like the extraction gate and the closed-field resolver, gets an offline stub in a
+    mock run; the real backend would POST the document to the Decisions API whenever a key is set.
+    """
+    import socket
+
+    from agents import decision_backend
+    from mailroom_sandbox.decision_backends import load_question_set
+    from mailroom_sandbox.eval import runners
+    from mailroom_sandbox.runtime import locked_runtime
+
+    monkeypatch.setenv("MAILROOM_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-not-a-key")  # what a developer .env supplies
+    attempts: list[object] = []
+
+    def refuse(self, address, *args, **kwargs):
+        attempts.append(address)
+        raise OSError("outbound connection refused by the test")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    monkeypatch.setattr(socket, "create_connection", lambda address, *a, **k: refuse(None, address))
+    reviewer = {**_reviewer(backend="decisions", model="openai/gpt-6-luna-decisions",
+                            questions="reviewer_decisions_v2", classes={"contract": 0.78}),
+                "question_set": load_question_set("reviewer_decisions_v2")}
+    lock = {"profile": "openrouter", "task": "pipeline", "job": {"mock": True}, "reviewer": reviewer}
+    row = {"id": "mock-decisions-01", "filename": "mock-decisions-01.txt",
+           "doc_text": "MASTER SERVICES AGREEMENT between Acme Corp and Beta LLC. " * 20,
+           "expected_doc_class": "contract", "expected_subclass": "services", "expected_stage": "archived",
+           "expected_fields": {"parties": ["Acme Corp", "Beta LLC"]}}
+    try:
+        with locked_runtime(lock, {}):
+            activate("openrouter", load_env_file=False)
+            out = runners._run_pipeline_doc(row, mock=True)
+    finally:
+        decision_backend.register_decision_backend(None)
+        activate("ollama", load_env_file=False)
+    assert attempts == []
+    assert out["doc_type"] == "contract" and out["stage"] == "archived"
+    # The reviewer answered (mock), so the review record names the stub, never the paid model.
+    assert out.get("reviewer_model") in (None, "mock:openai/gpt-6-luna-decisions")
+    assert "decision_review_failed" not in str(out.get("error_message") or "")

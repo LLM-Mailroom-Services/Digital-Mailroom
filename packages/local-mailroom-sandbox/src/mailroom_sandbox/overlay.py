@@ -8,11 +8,13 @@ provider/model for the active profile, writes the result under
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import threading
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 import yaml
 
@@ -80,14 +82,29 @@ def deep_merge(base: Any, overlay: Any) -> Any:
     return out
 
 
+# Parsed YAML keyed by the file's content digest. Preflight, budget advice and
+# route description re-read the same taxonomy and model files hundreds of times
+# per command; parsing dominated their runtime. Keying on content (not mtime)
+# means an edited file is always re-parsed; callers get a deep copy, so
+# mutating the result never leaks into the cache.
+_YAML_CACHE: dict[bytes, Any] = {}
+_YAML_CACHE_MAX = 256
+
+
 def load_yaml(path: Path) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"Missing YAML: {path}")
-    with path.open(encoding="utf-8") as fh:
-        data = yaml.safe_load(fh) or {}
+    raw = path.read_bytes()
+    key = hashlib.blake2b(raw, digest_size=20).digest()
+    data = _YAML_CACHE.get(key)
+    if data is None:  # one lookup: a concurrent clear() can't KeyError here
+        data = yaml.safe_load(raw.decode("utf-8")) or {}
+        if len(_YAML_CACHE) >= _YAML_CACHE_MAX:
+            _YAML_CACHE.clear()
+        _YAML_CACHE[key] = data
     if not isinstance(data, dict):
         raise ValueError(f"Expected mapping in {path}")
-    return data
+    return deepcopy(data)
 
 
 def load_model_map() -> dict:
@@ -260,6 +277,17 @@ def rewrite_agents(taxonomy: dict, profile: dict, *, model_override: str | None 
     return out
 
 
+def _fit_routes(agent_routes: Mapping[str, Any] | None, agent_models: Mapping[str, str] | None) -> dict[str, dict]:
+    """Each routed/overridden agent's final provider + model, for context fitting."""
+    out: dict[str, dict] = {}
+    for name, route in (agent_routes or {}).items():
+        get = route.get if isinstance(route, Mapping) else (lambda k, _r=route: getattr(_r, k, None))
+        out[name] = {"provider": get("provider"), "model": get("model")}
+    for name, model in (agent_models or {}).items():
+        out.setdefault(name, {})["model"] = model
+    return out
+
+
 def build_merged_taxonomy(
     profile: dict,
     *,
@@ -267,8 +295,10 @@ def build_merged_taxonomy(
     extra_overlay: dict | None = None,
     agent_models: dict[str, str] | None = None,
     agent_knobs: dict | None = None,
+    agent_routes: Mapping[str, Any] | None = None,
 ) -> dict:
     from mailroom_sandbox.components import load_components, routing_overlay
+    from mailroom_sandbox.context_fit import apply_context_fit
 
     base = load_yaml(mailroom_taxonomy_path())
     overlay = load_yaml(config_dir() / "taxonomy.overlay.yaml")
@@ -279,6 +309,20 @@ def build_merged_taxonomy(
     merged = rewrite_agents(merged, profile, model_override=model_override)
     # Overlay agent knobs (temp / tokens / optional model) win after rewrite.
     merged = apply_agent_overrides(merged, overlay.get("agents") or {})
+    # The overlay budgets fit a 16k-token L4 window; agents on a long-context API
+    # route get budgets sized to their model's real context, so whole documents
+    # go in one call instead of 16k-shaped chunks. Local/Modal routes are left
+    # alone. Run knobs below still win. A run ``max_tokens`` goes in first so the
+    # fit reserves that output allowance instead of the overlay's.
+    merged = apply_agent_overrides(merged, agent_knobs, keys=("max_tokens",))
+    pinned = {str(name) for name, knob in (agent_knobs or {}).items()
+              if isinstance(knob, dict) and knob.get("max_tokens") is not None}
+    # A run ``max_input_chars`` is applied below; the fit raises an output cap only when the
+    # model's window still holds that input beside it.
+    run_inputs = {str(name): int(knob["max_input_chars"]) for name, knob in (agent_knobs or {}).items()
+                  if isinstance(knob, dict) and knob.get("max_input_chars") is not None}
+    merged = apply_context_fit(merged, agent_routes=_fit_routes(agent_routes, agent_models),
+                               pinned_output=pinned, run_inputs=run_inputs)
     # SAND-019: run-scoped generation-budget knobs (e.g. a 32768-window AWQ run
     # that needs more decode tokens than the bf16-safe 16384 overlay allows) win
     # last, after the profile's global overlay. Keeps the default overlay
@@ -293,10 +337,18 @@ def build_merged_taxonomy(
 
 
 def write_runtime_taxonomy(taxonomy: dict, dest: Path | None = None) -> Path:
+    """Write the runtime taxonomy atomically: a reader sees the old file or the new one, never a
+    torn write. Two processes truncating and writing the same path in place left NUL-filled
+    holes that another process then failed to parse."""
     dest = dest or (runtime_dir() / "taxonomy.yaml")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with dest.open("w", encoding="utf-8") as fh:
-        yaml.safe_dump(taxonomy, fh, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            yaml.safe_dump(taxonomy, fh, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
     return dest
 
 

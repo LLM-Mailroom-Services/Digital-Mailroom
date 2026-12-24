@@ -4,7 +4,8 @@ The sandbox is local-first, but its eval surfaces are provider-agnostic:
 anything that speaks OpenAI `/v1` can back a profile. Four supported paths,
 one env contract (`VLLM_BASE_URL` / `VLLM_API_KEY` everywhere).
 
-> **Default path:** `modal-vllm`. The canonical lifecycle script is
+> **Explicit GPU path:** `modal-vllm`. OpenRouter is the default experimental
+> provider; see [providers](providers.md). The canonical GPU lifecycle script is
 > [`sandbox runbook show serve`](../runbooks/serving/modal-vllm.md) — generated
 > from `config/runbooks/catalog.yaml`. This page is the overview of all four
 > serving paths; the runbook is the one to execute.
@@ -26,11 +27,14 @@ sandbox health --profile vllm-local
 The compose service pins `vllm/vllm-openai:v0.29.0` — the same engine
 version as the Modal app — and sends the shared test-sandbox argv:
 `--host 0.0.0.0 --port 8000 --max-model-len 16384
---gpu-memory-utilization 0.90 --max-num-seqs 256
+--gpu-memory-utilization 0.90 --max-num-seqs 6
 --no-enable-log-requests` (DMR-056: 16384 is the boot-valid cap for
 L4-bf16 8B-class rows — v0.29.0 raises at boot rather than shrinking the KV
-pool; AWQ rows opt up to 32768). Compose substitution reads your shell env or
-`deploy/.env` (the compose project directory):
+pool; AWQ rows opt up to 32768). `VLLM_MAX_NUM_SEQS` raises the compose
+default — **scale-matrix cells don't use it**: they deploy through
+**Modal**, which reads `MODAL_VLLM_MAX_NUM_SEQS` (see `docs/design/dmr068/scale-matrix.md`,
+`MODAL_VLLM_MAX_NUM_SEQS=256` at deploy). Compose substitution reads your
+shell env or `deploy/.env` (the compose project directory):
 
 | Env | Default | Notes |
 | --- | --- | --- |
@@ -53,9 +57,11 @@ docker compose -f deploy/docker-compose.yml --profile vllm run --rm --service-po
 The Modal app exposes both as deploy knobs (`MODAL_VLLM_QUANTIZATION`,
 `MODAL_VLLM_REVISION`); `--revision` is the reproducibility pin for runs.
 
+A full pipeline does not scale this one container. The `pipeline` compose profile runs the graph on a control machine and proxies `127.0.0.1:8000` to one vLLM per GPU machine. Machine counts and the forward list are `mailroom_sandbox.fleet`. The `vllm` and `pipeline` profiles both bind port 8000 and will not start together. See [Docker offline sandbox](docker-offline.md#full-pipeline-across-machines).
+
 ## Modal
 
-Modal SDK **1.6.2** (pinned in the `[deploy]` extra) + vLLM **v0.29.0**
+Modal SDK **1.6.4** (pinned in the `[deploy]` extra) + vLLM **v0.29.0**
 (v0.29.0 flips the engine core — bump both pins
 after a parity run); full workflow (knobs, costs, security, troubleshooting)
 in [`deploy/README.md`](../../deploy/README.md).
@@ -116,7 +122,7 @@ export SANDBOX_TUNNEL_USER=jdoe
 sandbox tunnel --profile vllm-remote plan    # print the exact ssh command
 sandbox tunnel --profile vllm-remote up      # detached forward → localhost:18000
 sandbox health  --profile vllm-remote
-sandbox eval sorter --local                  # evals hit the tunneled engine
+sandbox eval sorter --local --profile vllm-remote  # evals hit the tunneled engine
 sandbox tunnel  --profile vllm-remote down
 ```
 
@@ -141,7 +147,7 @@ machines** (allowed on researcher-owned machines), so:
   itself, runs the sandbox evals in-process, transfers `results/` back
   (`condor_tail` for monitoring).
 - **Owned machines → server path** (`vllm_serve.sub`): long-lived vLLM job
-  + `condor_ssh_to_job` forwarding → the `vllm-remote` profile above.
+  - `condor_ssh_to_job` forwarding → the `vllm-remote` profile above.
 
 ## Conda
 

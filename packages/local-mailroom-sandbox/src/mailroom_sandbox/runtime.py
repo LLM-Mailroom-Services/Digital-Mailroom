@@ -42,6 +42,11 @@ class Activation:
 
 _ACTIVE: Activation | None = None
 _ACTIVE_REVIEWER: dict[str, Any] | None = None
+# The decision_slots block of the last activation (None: the vendored default).
+_ACTIVE_SLOTS: dict[str, Any] | None = None
+_ACTIVE_BLIND_ROUTING = True  # no activation yet: labels stay out of the graph
+_ACTIVE_PIPELINE_HANDOFF = False
+_ACTIVE_SPECIALIST_SUBCLASS: tuple[str, str | None] = ("none", None)
 _LOCKED_RUNTIME: ContextVar[dict[str, Any] | None] = ContextVar("sandbox_locked_runtime", default=None)
 
 
@@ -77,6 +82,25 @@ def active_reviewer() -> dict[str, Any] | None:
     return _ACTIVE_REVIEWER
 
 
+def blind_routing_active() -> bool:
+    """False only when the last activation came from a locked run with ``job.blind_routing: false``.
+
+    A blind run keeps the dataset labels out of the graph's ``ground_truth`` state, so the graph
+    neither routes on them nor scores itself against them mid-run; the sandbox scores afterwards.
+    """
+    return _ACTIVE_BLIND_ROUTING
+
+
+def specialist_subclass_source() -> tuple[str, str | None]:
+    """``(job.specialist_subclass, job.specialist_subclass_file)`` of the last activation."""
+    return _ACTIVE_SPECIALIST_SUBCLASS
+
+
+def pipeline_handoff_active() -> bool:
+    """True when the last activation came from a locked specialist run with ``job.pipeline_handoff``."""
+    return _ACTIVE_PIPELINE_HANDOFF
+
+
 def agent_knobs_for(agent: str) -> dict[str, Any]:
     """Run-scoped knobs for one agent in the current activation ({} when none)."""
     knobs = (_ACTIVE.agent_knobs if _ACTIVE else {}) or {}
@@ -106,21 +130,12 @@ def _prepend_sys_path(path: Path) -> None:
 
 
 def resolve_mailroom_src() -> Path | None:
-    env = os.environ.get("MAILROOM_SRC")
-    candidates = []
-    if env:
-        candidates.append(Path(env))
-    candidates.extend(
-        [
-            vendor_dir() / "llm-mailroom",
-            repo_root().parent / "llm-mailroom",
-        ]
-    )
-    for cand in candidates:
-        src = cand / "src" if (cand / "src" / "pipeline").is_dir() else cand
-        if (src / "pipeline" / "config.py").is_file():
-            return src
-    return None
+    from mailroom_sandbox import pipeline_source
+
+    choice = pipeline_source.current() or pipeline_source.choose()
+    if choice.source == "none":
+        raise ModuleNotFoundError("Pipeline source unavailable: " + choice.reason)
+    return Path(choice.path) if choice.path else None
 
 
 def dojo_uses_installed_release() -> bool:
@@ -131,27 +146,10 @@ def dojo_uses_installed_release() -> bool:
 
 
 def resolve_dojo_src() -> Path | None:
-    """llm-dojo-scoring source tree to prepend, or None when the installed release is in use.
+    """Use the bootstrapped selection; do not reconstruct a different import path."""
+    from mailroom_sandbox import dojo_source
 
-    ``mailroom_sandbox.dojo_source`` picks the installed release first and the vendored
-    snapshot (DMR-057) as the fallback; a sibling checkout is the last resort.
-    """
-    if dojo_uses_installed_release():
-        return None
-    env = os.environ.get("DOJO_SRC")
-    candidates = []
-    if env:
-        candidates.append(Path(env))
-    candidates.extend(
-        [
-            vendor_dir() / "llm-dojo-scoring" / "src",
-            repo_root().parent / "llm-dojo-scoring" / "src",
-        ]
-    )
-    for cand in candidates:
-        if (cand / "llm_dojo_scoring" / "__init__.py").is_file():
-            return cand
-    return None
+    return dojo_source.import_root()
 
 
 def apply_profile_env(profile: dict, *, base_url_override: str | None = None) -> None:
@@ -242,12 +240,16 @@ def stamp_locked_record(record: dict[str, Any]) -> None:
                       run_generation=generation_identity(lock), run_task=lock["task"], run_state="done")
 
 
-def _install_reviewer(reviewer: Any, taxonomy: dict) -> Any:
+def _install_reviewer(reviewer: Any, taxonomy: dict, *, mock: bool = False) -> Any:
     """Write the taxonomy ``reviewer`` block; return the backend to register (or None).
 
     The base taxonomy comes from the shipped file (``overlay.mailroom_taxonomy_path``),
     and the reviewer block is overwritten unconditionally, including when no
     reviewer is configured, so earlier settings do not carry over.
+
+    ``mock`` (a ``job.mock`` run) gives a ``decisions`` reviewer an offline stub, as the
+    extraction gate and the closed-field resolver get one: a mock run patches the LLM
+    clients, not the Decisions API, so the real backend would bill a paid endpoint.
     """
     if reviewer is None:
         taxonomy["reviewer"] = {"default_mode": "llm", "by_class": {}}
@@ -257,19 +259,27 @@ def _install_reviewer(reviewer: Any, taxonomy: dict) -> Any:
 
     if not isinstance(reviewer, ReviewerSpec):
         # A locked block also carries the frozen question set and its hash.
-        reviewer = {k: v for k, v in dict(reviewer).items() if k not in {"question_set", "questions_sha256", "handoff"}}
+        reviewer = {k: v for k, v in dict(reviewer).items() if k not in {
+            "question_set", "questions_sha256", "handoff", "routing_sha256"}}
     spec = reviewer if isinstance(reviewer, ReviewerSpec) else ReviewerSpec.model_validate(reviewer)
     taxonomy["reviewer"] = {
         "default_mode": "llm",
         "by_class": {name: {"mode": "decision_only", "cutoff": cutoff} for name, cutoff in spec.classes.items()},
     }
+    if spec.backend == "decisions" and mock:
+        from mailroom_sandbox.decision_backends import mock_decisions_backend
+
+        return mock_decisions_backend(spec.model)
     if spec.backend == "decisions":
         from mailroom_sandbox.decision_backends import decisions_backend
 
         policy = _LOCKED_RUNTIME.get()
         locked = ((policy or {}).get("lock") or {}).get("reviewer") or {}
         # A locked run answers from the frozen question set, never a later edit of the file.
-        return decisions_backend(spec.model, spec.questions, qset=locked.get("question_set"))
+        # The run window has to travel with that backend: the isolated eval path reads
+        # reviewer.max_input_chars itself, and this is the path the graph calls.
+        return decisions_backend(spec.model, spec.questions, qset=locked.get("question_set"),
+                                 max_input_chars=spec.max_input_chars)
     return build_backend(spec.backend, spec.model, questions=spec.questions)
 
 
@@ -303,6 +313,84 @@ def _register_extraction_gate(gate: Any) -> None:
     register_extraction_gate(gate)
 
 
+def _slots_block(decision_slots: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """``(llm-mailroom decision_slots block, locked resolver block)`` from a spec or a lock entry."""
+    if decision_slots is None:
+        return None, None
+    if hasattr(decision_slots, "slots"):  # a DecisionSlotsSpec (unlocked caller)
+        resolver = decision_slots.resolver
+        return decision_slots.slots(), (resolver.model_dump() if resolver is not None else None)
+    block = dict(decision_slots)
+    return deepcopy(block.get("slots") or {}), deepcopy(block.get("resolver"))
+
+
+def _closed_field_resolver_backend(resolver: Any, *, mock: bool = False) -> Any:
+    """The resolver callable for a locked ``decision_slots.resolver`` block (frozen question set), or None."""
+    if not resolver:
+        return None
+    from mailroom_sandbox.decision_backends import (
+        closed_field_resolver_backend,
+        load_question_set,
+        mock_closed_field_resolver_backend,
+    )
+
+    qset = resolver.get("question_set")
+    if mock:
+        return mock_closed_field_resolver_backend(str(resolver.get("model") or ""), qset or {})
+    if not qset:
+        if _LOCKED_RUNTIME.get() is not None:
+            raise ValueError("decision_slots.resolver needs its frozen question set; re-run sandbox run preflight")
+        qset = load_question_set(str(resolver["questions"]))
+    return closed_field_resolver_backend(str(resolver["model"]), qset)
+
+
+def locked_policy() -> dict[str, Any] | None:
+    """The active locked-runtime policy (a ``sandbox run`` in this context), or None.
+
+    Direct eval paths (``sandbox eval``, notebook calls) run unlocked: their prompt
+    surface is either an explicit ``--prompt``/selection or the lineage frontrunner
+    defaults (``prompt_lineage.apply_eval_defaults``), never a silent vendored default.
+    """
+    return _LOCKED_RUNTIME.get()
+
+
+def _register_closed_field_resolver(resolver: Any) -> None:
+    """Replace the process-wide closed-field resolver (None clears it)."""
+    try:
+        from agents.closed_field_resolver import register_closed_field_resolver
+    except ImportError:
+        if resolver is not None:
+            raise RuntimeError("the vendored llm-mailroom has no closed-field resolver hook "
+                               "(agents.closed_field_resolver); re-vendor llm-mailroom at a commit that includes it") from None
+        return
+    register_closed_field_resolver(resolver)
+
+
+def _restart_decision_slots(slots: dict[str, Any] | None) -> None:
+    """Start a fresh cap ledger on every activation (caps are per run); on a changed slot
+    block also drop the compiled graph, whose wrappers and rules were built from the old one."""
+    global _ACTIVE_SLOTS
+    try:
+        from graph.decision_slots import reset_ledger
+    except ImportError:
+        from mailroom_sandbox.job.spec import slots_are_baseline
+
+        # Preflight lets an older vendor run an all-baseline block; only a block that would
+        # change something needs the slots.
+        if not slots_are_baseline(slots):
+            raise RuntimeError("the vendored llm-mailroom has no decision slots (graph.decision_slots); "
+                               "re-vendor llm-mailroom at a commit that includes them") from None
+        _ACTIVE_SLOTS = deepcopy(slots)
+        return
+    reset_ledger()
+    if slots != _ACTIVE_SLOTS:
+        from graph.build_graph import reset_compiled_graph
+
+        reset_compiled_graph()
+    # Only after success: a failed activation must not make a retry with the same block a no-op.
+    _ACTIVE_SLOTS = deepcopy(slots)
+
+
 def _register_reviewer(backend: Any) -> None:
     """Replace the process-wide decision backend (None clears it)."""
     try:
@@ -326,6 +414,8 @@ def activate(
     agent_routes: dict | None = None,
     reviewer: Any = None,
     extraction_gate: Any = None,
+    confidence: dict | None = None,
+    decision_slots: Any = None,
 ) -> Activation:
     """Load overlay, write runtime taxonomy, patch mailroom, set env.
 
@@ -340,6 +430,10 @@ def activate(
 
     ``extraction_gate`` (a locked block with its frozen question set) registers the
     advisory pipeline extraction gate with llm-mailroom; without it any earlier gate is cleared.
+    ``decision_slots`` (a ``DecisionSlotsSpec`` or its locked block) becomes the runtime
+    taxonomy's ``decision_slots:`` and registers the closed-field resolver; a changed block
+    drops the compiled graph and starts a fresh cap ledger. Without it the vendored block
+    (every slot baseline) stands and any earlier resolver is cleared.
     ``reviewer`` (a ``ReviewerSpec`` or its dict form) selects the decision-model
     reviewer: its classes become ``decision_only`` in the runtime taxonomy and
     its backend is registered with the graph. There is no deactivate step, so
@@ -358,6 +452,7 @@ def activate(
     global _ACTIVE
     policy = _LOCKED_RUNTIME.get()
     gate_mock = False
+    frozen_confidence = None
     if policy is not None:
         lock = policy["lock"]
         profile_name = lock.get("profile") or default_profile()
@@ -367,7 +462,20 @@ def activate(
         agent_routes = deepcopy(lock.get("agent_routes") or {})
         reviewer = deepcopy(lock.get("reviewer"))
         extraction_gate = deepcopy(lock.get("extraction_gate"))
-        # A mock run patches the LLM clients, not the Decisions gate: it gets an offline stub.
+        decision_slots = deepcopy(lock.get("decision_slots"))
+        # The block preflight froze (vendored + overlay + run), when present: an overlay edited
+        # after preflight must not change a locked run's routing, and the routing audit reports
+        # this same block. Older locks only carry the run's own overrides.
+        frozen_confidence = deepcopy(lock.get("effective_confidence"))
+        if not frozen_confidence:
+            # An older lock: keep the retry budgets it ran with, not ones a later overlay added
+            # (the HF-011/HF-012 keys would otherwise reach a run that never had them).
+            from mailroom_sandbox.job.routing_audit import legacy_thresholds
+
+            frozen_confidence = legacy_thresholds(lock.get("confidence"))
+        confidence = deepcopy(frozen_confidence or lock.get("confidence"))
+        # A mock run patches the LLM clients, not the Decisions API: the reviewer, the gate and
+        # the resolver each get an offline stub.
         gate_mock = bool((lock.get("job") or {}).get("mock"))
         prompt_variant = None  # the locked TEXT, not today's local stem
         base_url = None
@@ -405,6 +513,13 @@ def activate(
             "`sandbox fetch-deps` to restore the vendored snapshot.",
             vendor_dir() / "llm-dojo-scoring",
         )
+    # SHF-023 keeps the Dojo embedding matcher off the network. Install it now, not at the first
+    # scoring call: the graph's relations scan embeds through the same matcher (catalog_write)
+    # before any document is scored, so a run's first document reached OpenRouter embeddings,
+    # outside the run's cap and in a mock run too, whenever OPENROUTER_API_KEY was set.
+    from mailroom_sandbox import scoring_hotfixes
+
+    scoring_hotfixes.install()
 
     frozen_models = {name: row["model"] for name, row in (policy["lock"].get("agent_assignments") or {}).items()} if policy else {}
     # A frozen assignment is the *resolved* table: for agents whose model comes from a
@@ -420,11 +535,21 @@ def activate(
         model_override=model,
         agent_models=effective_agent_models,
         agent_knobs=agent_knobs,
+        agent_routes=agent_routes,
+        # Run-scoped routing thresholds (locked); they win over vendored + overlay values.
+        extra_overlay={"confidence": deepcopy(confidence)} if confidence else None,
     )
+    slot_block, resolver_block = _slots_block(decision_slots)
+    if slot_block is not None:
+        taxonomy["decision_slots"] = deepcopy(slot_block)
+    if frozen_confidence:
+        # Replace, not merge: a key a later overlay added (a class-level judge_rejudge_retry)
+        # must not reach a run whose frozen block never had it.
+        taxonomy["confidence"] = deepcopy(frozen_confidence)
     from mailroom_sandbox.agent_routes import install as install_agent_routes
 
     install_agent_routes(agent_routes or {}, taxonomy, agent_models=effective_agent_models)
-    reviewer_backend = _install_reviewer(reviewer, taxonomy)
+    reviewer_backend = _install_reviewer(reviewer, taxonomy, mock=gate_mock)
     global _ACTIVE_REVIEWER
     # Process-wide, like the registered backend: agent-task workers do not inherit the lock's ContextVar.
     _ACTIVE_REVIEWER = None if reviewer is None else (
@@ -435,6 +560,8 @@ def activate(
     _register_reviewer(reviewer_backend)
     # Always replaced, so a gate from an earlier activation never carries over.
     _register_extraction_gate(_extraction_gate_backend(extraction_gate, mock=gate_mock))
+    _register_closed_field_resolver(_closed_field_resolver_backend(resolver_block, mock=gate_mock))
+    _restart_decision_slots(slot_block)
 
     # SAND-018: the vendored LangChain agents hardcode timeout=120 (drift-
     # guarded). Apply the taxonomy's run_limits pin so a long L4 generation does
@@ -446,6 +573,39 @@ def activate(
         apply_llm_timeout(limits.get("llm_call_timeout_seconds"))
     except Exception as exc:  # noqa: BLE001 — never block activation
         _log.warning("llm timeout override failed — 120s vendor default stands: %s", exc)
+
+    # The vendored judge/arbiter read a fixed 16k-char source excerpt (drift-
+    # guarded literals). Long-context routes widen them to the context-fitted
+    # budget; every other activation restores the vendored values.
+    try:
+        from mailroom_sandbox.source_windows import apply_source_windows, windows_for
+
+        apply_source_windows(windows_for(taxonomy))
+    except Exception as exc:  # noqa: BLE001 — never block activation
+        _log.warning("source-window override failed — vendored 16k excerpts stand: %s", exc)
+
+    # Sandbox hotfixes over the vendored pipeline (vendor_hotfixes.py): each wraps one vendored
+    # function whose source still matches the fingerprint it was written against.
+    try:
+        from mailroom_sandbox.vendor_hotfixes import apply_hotfixes
+
+        apply_hotfixes()
+    except Exception as exc:  # noqa: BLE001 — never block activation; preflight gates staleness
+        _log.warning("vendor hotfixes not applied: %s", exc)
+
+    # R01: pin OpenRouter providers per model (config/provider_pins.yaml) and record the
+    # served model + provider of each wrapped retry_chat_completion call and each vendored
+    # LangChain agent request (sorter, contracts / merger specialists), without editing vendor/.
+    # Runs after llm_timeout, whose ChatOpenAI subclass the pin subclass then extends.
+    try:
+        from mailroom_sandbox.provider_pins import apply_provider_pins
+
+        apply_provider_pins()
+    except Exception as exc:  # noqa: BLE001 — never block activation
+        # A run with job.api_cost_cap_usd is refused later (job.runner.verify_spend_guard): the
+        # per-call spend guard rides on these wrappers.
+        _log.warning("provider pins not applied — OpenRouter may route freely and the per-call spend "
+                     "guard is off: %s", exc)
 
     # SAND-038: the vendored LangChain agents default api_key to
     # OPENROUTER_API_KEY ahead of the resolved provider's key (drift-guarded),
@@ -467,6 +627,14 @@ def activate(
         apply_sampling_overrides(agent_knobs)
     except Exception as exc:  # noqa: BLE001 — never block activation
         _log.warning("temperature override failed — call-site temperatures stand: %s", exc)
+
+    # Read ranges: observe every chat agent request, outermost, after sampling.
+    try:
+        from mailroom_sandbox.job.read_ranges import install_call_observer
+
+        install_call_observer()
+    except Exception as exc:  # noqa: BLE001 — never block activation
+        _log.warning("read-range observer failed — agent reads are not recorded: %s", exc)
 
     patched_prompts = False
     if prompt_variant:
@@ -496,6 +664,53 @@ def activate(
         agent_models=dict(agent_models or {}),
         agent_knobs=dict(agent_knobs or {}),
     )
+    global _ACTIVE_BLIND_ROUTING, _ACTIVE_PIPELINE_HANDOFF, _ACTIVE_SPECIALIST_SUBCLASS
+    # Process-wide like the reviewer: agent-task workers do not inherit the lock's ContextVar.
+    locked = (policy or {}).get("lock") or {}
+    locked_job = locked.get("job", {})
+    # Blind unless a locked pipeline spec asked for oracle routing by name (job.blind_routing:
+    # false): an ad-hoc eval or a lock without the key never hands labels to the graph. Other
+    # tasks resolve blind_routing to false (it is pipeline-only), but a sorter run also calls the
+    # graph (_run_pipeline_doc), so their false must not mean oracle routing.
+    _ACTIVE_BLIND_ROUTING = not (locked.get("task") == "pipeline" and locked_job.get("blind_routing") is False)
+    _ACTIVE_PIPELINE_HANDOFF = bool(locked_job.get("pipeline_handoff"))
+    _ACTIVE_SPECIALIST_SUBCLASS = (str(locked_job.get("specialist_subclass") or "none"),
+                                   locked_job.get("specialist_subclass_file"))
+    from mailroom_sandbox import governor
+
+    governor.activate(locked_job.get("governor"))  # a lock without the key (before phase 2): off
+    from mailroom_sandbox import evidence_check
+
+    evidence_check.activate(bool(locked_job.get("evidence_check")))  # HF-029; unlocked evals stay off
+    from mailroom_sandbox import merger_reads
+
+    merger_reads.activate(locked_job.get("merger"))  # HF-030/HF-031; a lock without the key: off
+    merger_reads.activate_head(locked_job.get("long_document_head") is True)  # HF-032/HF-033
+    from mailroom_sandbox import subclass_extraction
+
+    if locked_job.get("subclass_schemas"):
+        locked_sha = ((locked.get("spec_core") or {}).get("job") or {}).get("subclass_fields_sha256")
+        subclass_extraction.activate(sha256=str(locked_sha or ""), guide=locked_job.get("schema_guide") or False,
+                                     note=bool(locked_job.get("subclass_field_note")))
+    elif not locked:  # an ad-hoc eval holds no lock: subclass schemas are always used when available
+        from mailroom_sandbox.subclass_fields import read_field_lists
+
+        lists, current_sha = read_field_lists()
+        subclass_extraction.activate(lists, sha256=current_sha, guide=False)
+    else:  # a lock without the key (before phase 3, or a task other than pipeline)
+        subclass_extraction.deactivate()
+    from mailroom_sandbox import correcting_judge
+
+    locked_judge = locked.get("judge")  # a lock without the key (before phase 4): today's judge, no record
+    correcting_judge.activate(locked_judge, pool_sha256=(locked_judge or {}).get("reference_pool_sha256"))
+    try:  # every activation sets or restores the descriptions, so one run's choice never leaks
+        from mailroom_sandbox.schema_guide import apply_schema_guide
+
+        apply_schema_guide(locked_job.get("schema_guide") or False)
+    except Exception as exc:  # noqa: BLE001
+        if locked_job.get("schema_guide"):
+            raise
+        _log.warning("schema guide not restored: %s", exc)
     _ACTIVE = activation
     runtime_dir()  # ensure exists
     return activation

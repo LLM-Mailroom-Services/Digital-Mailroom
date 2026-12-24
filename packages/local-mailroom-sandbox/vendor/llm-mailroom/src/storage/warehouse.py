@@ -31,6 +31,9 @@ WAREHOUSE_SCHEMA_VERSION = "1"
 TERMINAL_STAGES = frozenset({"archived", "failed"})
 _MANIFEST_NAME = "manifest.json"
 _EXPORT_LOCK = threading.RLock()
+# Ids per IN clause. Leaves room for other binds under SQLite's 999-variable default
+# before 3.32; newer SQLite and asyncpg allow about 32k.
+_IN_CLAUSE_CHUNK_SIZE = 500
 
 
 @contextmanager
@@ -305,6 +308,15 @@ def _write_parquet_rows_unlocked(path: Path, rows: list[dict[str, Any]], *, merg
     return len(merged)
 
 
+def _doc_id_chunks(doc_ids: list[str]) -> list[list[str]]:
+    """Split ids for IN clauses; dedupe so no row comes back from two chunks."""
+    unique = list(dict.fromkeys(doc_ids))
+    return [
+        unique[start : start + _IN_CLAUSE_CHUNK_SIZE]
+        for start in range(0, len(unique), _IN_CLAUSE_CHUNK_SIZE)
+    ]
+
+
 async def fetch_terminal_documents(
     *,
     doc_ids: list[str] | None = None,
@@ -318,13 +330,21 @@ async def fetch_terminal_documents(
     ensure_schema()
     async with async_session() as session:
         if doc_ids:
-            result = await session.execute(
-                select(DocumentRecord).where(
-                    DocumentRecord.doc_id.in_(doc_ids),
+            records: list = []
+            for chunk in _doc_id_chunks(doc_ids):
+                chunk_query = select(DocumentRecord).where(
+                    DocumentRecord.doc_id.in_(chunk),
                     DocumentRecord.stage.in_(tuple(TERMINAL_STAGES)),
                 )
-            )
-            return list(result.scalars().all())
+                if since is not None:
+                    chunk_query = chunk_query.where(DocumentRecord.updated_at > since)
+                result = await session.execute(chunk_query)
+                records.extend(result.scalars().all())
+            # Same contract as the unfiltered branch: oldest update first. The
+            # chunks are queried separately, so order the combined result here
+            # (doc_id breaks ties deterministically).
+            records.sort(key=lambda record: (record.updated_at is None, record.updated_at, record.doc_id))
+            return records
         query = select(DocumentRecord).where(
             DocumentRecord.stage.in_(tuple(TERMINAL_STAGES))
         )
@@ -336,11 +356,18 @@ async def fetch_terminal_documents(
 
 
 async def fetch_audit_rows_for_doc_ids(doc_ids: list[str]) -> list[dict[str, Any]]:
+    """Return per-event audit rows with doc ids, or ``[]`` for no requested ids.
+
+    After migration, read legacy history, excluding unified rows and addenda.
+    Up to 50 ids preserve request order with each chain in sequence order;
+    larger requests return rows ordered by doc id, sequence, and timestamp.
+    Schema initialization may migrate legacy data; database errors propagate.
+    """
     if not doc_ids:
         return []
     from sqlalchemy import select
 
-    from storage.audit_log import AuditLogRecord, get_audit_chain
+    from storage.audit_log import _hold_read_snapshot, event_log_model, get_audit_chain
     from storage.db import async_session, ensure_schema
 
     ensure_schema()
@@ -351,12 +378,15 @@ async def fetch_audit_rows_for_doc_ids(doc_ids: list[str]) -> list[dict[str, Any
             rows.extend({**row, "doc_id": doc_id} for row in await get_audit_chain(doc_id))
         return rows
     async with async_session() as session:
-        result = await session.execute(
-            select(AuditLogRecord)
-            .where(AuditLogRecord.doc_id.in_(doc_ids))
-            .order_by(AuditLogRecord.doc_id, AuditLogRecord.seq, AuditLogRecord.timestamp)
-        )
-        for rec in result.scalars().all():
+        await _hold_read_snapshot(session)
+        Model = await event_log_model(session)
+        records: list[Any] = []
+        for chunk in _doc_id_chunks(doc_ids):
+            result = await session.execute(select(Model).where(Model.doc_id.in_(chunk)))
+            records.extend(result.scalars().all())
+        # Pre-seq rows hold NULL ``seq``; the writer counts them as 0 (``tail.seq or 0``).
+        records.sort(key=lambda rec: (rec.doc_id, rec.seq or 0, rec.timestamp))
+        for rec in records:
             rows.append(
                 {
                     "entry_id": rec.entry_id,

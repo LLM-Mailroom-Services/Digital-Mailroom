@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from mailroom_sandbox import schema_extensions
+
 # Live extraction keys that the class suite scores. Keep in lockstep with
 # vendored ``schemas.documents`` / ``langchain_agents.specialist_agents`` for
 # the five live classes — **not** with dojo ``DEFAULT_FIELD_TYPES`` for
@@ -36,9 +38,17 @@ LIVE_SCHEMA_FIELDS: dict[str, frozenset[str]] = {
             "contract_value",
             "renewal_terms",
             "cuad_family",
-            "merger_consideration",
             "cuad_clauses",
-            "maud_clauses",
+            # Dojo 0.28 contract schema v2: merger_consideration and maud_clauses
+            # leave the contract map (they belong to merger_agreement).
+            "party_roles",
+            "signatories",
+            "agreement_date",
+            "expiration_date",
+            "termination_notice_period",
+            "dispute_forum",
+            "payment_terms",
+            "territory",
         }
     ),
     "merger_agreement": frozenset(
@@ -53,6 +63,19 @@ LIVE_SCHEMA_FIELDS: dict[str, frozenset[str]] = {
             "intent",
             "subject_matter",
             "keywords",
+            # llm-mailroom schema v2 (PR-flip pin d573919, standalone main since
+            # 9e8f30b): the merger agent now emits these, so the seam scores them.
+            "acquirer",
+            "merger_sub",
+            "target",
+            "legal_counsel",
+            "financial_advisors",
+            "exchange_ratio",
+            "per_share_cash_amount",
+            "signatories",
+            "outside_date",
+            "parent_termination_fee",
+            "target_termination_fee",
         }
     ),
     "corporate_record": frozenset(
@@ -167,13 +190,19 @@ def _apply_hub_aliases(doc_type: str, fields: Mapping[str, Any] | None) -> dict[
 
 
 def _allowed_fields(doc_type: str) -> frozenset[str] | None:
-    """Return live schema keys, including all registered corporate extensions.
+    """Return live schema keys, including all registered corporate extensions
+    and the class's sandbox schema extensions (``schema_extensions``).
 
     Return None for an unknown document type. Corporate registry import
     errors propagate.
     """
     resolved = str(doc_type or "").strip()
     allowed = LIVE_SCHEMA_FIELDS.get(resolved)
+    extension = schema_extensions.field_types(resolved)
+    if allowed is not None and extension:
+        # A sandbox schema extension (merger agreement_date) survives scoping; the scorer drops
+        # it again on the raw Dojo-pin side and wherever SHF-025 is off.
+        allowed = allowed | frozenset(extension)
     if resolved == "corporate_record":
         from llm_dojo_scoring.corporate_record_schema import SUBCLASS_SCHEMAS
 

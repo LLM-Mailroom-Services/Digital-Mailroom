@@ -31,9 +31,19 @@ class DocumentState(TypedDict, total=False):
     # Process-level LangGraph thread id for interrupt() HITL resume.
     checkpoint_thread_id: str | None
     resume_extraction: bool
+    # Human-in-the-loop: "human" when a reviewer's fields (approved as-is or
+    # corrected) replaced the model extraction; ``human_label`` is the
+    # reviewer's decision record (see schemas.manifest.DocumentManifest).
+    extraction_source: str | None
+    human_label: dict[str, Any] | None
     retry_count: int
     conflict_detected: bool
     conflict_details: list[str]
+    # sha256 of the normalized ``conflict_details`` the Boss ruled on (set only
+    # by ``boss_escalation_node``; reset to None on fresh runs and human review
+    # resets). Routing treats a conflict as adjudicated only when it matches.
+    # Absent on pre-existing checkpoints, which keep the legacy behaviour.
+    boss_conflict_fingerprint: str | None
     extraction_guardrail: list[str]
     classification_guardrail: list[str]
     file_path: str
@@ -129,11 +139,31 @@ class DocumentState(TypedDict, total=False):
     # Completeness-judge invocations on this document (Lane B). Capped by
     # confidence.judge_max_passes (= 1 + arbiter_retry_max).
     judge_pass_count: int
+    # #254: every extraction attempt (initial extract and each retry), in order:
+    # attempt_no, kind, extracted_data, extraction_confidence, guardrail,
+    # schema_valid, gate_ok, judge_verdict / judge_score / judge_findings (filled
+    # by judge_verify_node for the attempt it judged). Always recorded; carried
+    # on the result and the manifest so offline scoring can score each attempt.
+    extraction_attempt_history: list[dict[str, Any]]
+    # Which attempt compile_report / the review handoff used, and why. With
+    # ``confidence.keep_best_attempt`` off (default) it is the latest attempt.
+    selected_attempt: int | None
+    selected_attempt_reason: str | None
     # Ground truth (pilot / HF eval). Live runs omit this; routing only
     # consults it when present so overconfident misses cannot auto-archive.
     ground_truth: dict[str, Any]
     report_error: bool
     review_causes: list[str]
+    # Pluggable decision points (graph/decision_points.py): slot name -> the
+    # decision backend's outcome (status, route_hint, label, confidence, causes, ...)
+    # for that slot's node. Absent unless taxonomy ``decision_points:`` configures a
+    # slot; the node wrapper rewrites a slot's entry on every pass of its node and a
+    # resolved human review clears them all.
+    decision_outcomes: dict[str, dict[str, Any]]
+    # Non-park redirects each decision-point slot has made for this document (slot ->
+    # count), so a slot's ``max_overrides`` budget holds across loops. Written only by the
+    # slot's node wrapper; never reset within a run (a human resume keeps it).
+    decision_override_counts: dict[str, int]
     # Classified abort reason (llm_timeout / llm_auth / io_error / …).
     failure_class: str | None
     messages: Annotated[list, add_messages]

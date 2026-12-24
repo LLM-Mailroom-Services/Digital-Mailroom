@@ -9,14 +9,14 @@ from mailroom_sandbox.job import runner
 from mailroom_sandbox.job.spec import DatasetSpec, RunSpec
 
 
-def _prepped_store(tmp_path, rows=4, run_id="run-r1", job=None):
+def _prepped_store(tmp_path, rows=4, run_id="run-r1", job=None, texts=None, task="sorter"):
     path = tmp_path / "f.jsonl"
     with open(path, "w", encoding="utf-8") as fh:
         for i in range(rows):
-            fh.write(json.dumps({"id": f"d{i}", "filename": f"{i}.txt", "doc_text": f"t{i}", "expected": "contract" if i % 2 else "insurance_claim", "expected_subclass": "service" if i % 2 else "auto"}) + "\n")
+            fh.write(json.dumps({"id": f"d{i}", "filename": f"{i}.txt", "doc_text": texts[i] if texts else f"t{i}", "expected": "contract" if i % 2 else "insurance_claim", "expected_subclass": "service" if i % 2 else "auto"}) + "\n")
     spec = RunSpec(
         run_id=run_id,
-        task="sorter",
+        task=task,
         dataset=DatasetSpec(local_path=f"file://{path}", limit=rows),
         engine={"kind": "vllm-local", "modal": None},
         trace={"sink": "none"},
@@ -216,6 +216,48 @@ def test_pipeline_run_whose_every_extraction_fails_to_parse_fails(tmp_path, monk
     assert "failed to parse" in summary["last_error"]["message"]
 
 
+def _pipeline_run_with(preds, tmp_path, monkeypatch):
+    store = _prepped_store(tmp_path, rows=len(preds), job={"mock": True, "concurrency": 1})
+    lock = store.read_lock()
+    store.lock_path.write_text(json.dumps({**lock, "task": "pipeline", "profile": "ollama"}))
+    by_id = dict(zip((row["id"] for row in store.dataset_rows()), preds))
+    monkeypatch.setattr(runner.eval_runners, "_run_pipeline_doc", lambda row, **_: {
+        "id": row["id"], "doc_type": "unknown", "stage": "review", "extracted_data": None,
+        "error": None, **by_id[row["id"]]})
+    return store, runner._run_whole_run(store, "pipeline", mock=True, model=None, profile="ollama")
+
+
+_KEYLESS = {"error_message": "classification error: OpenRouter API key not set",
+            "escalation_reason": "classification failed (ValueError) — routing to human review"}
+
+
+@pytest.mark.parametrize("pred", [
+    _KEYLESS,
+    {"escalation_reason": _KEYLESS["escalation_reason"]},  # lock written before error_message was kept
+    {"error_message": "transient provider error: 503 Service Unavailable"},
+], ids=["error-message", "escalation-only", "transient"])
+def test_pipeline_run_where_every_document_hit_an_engine_error_fails(pred, tmp_path, monkeypatch):
+    """A keyless run fails soft per document (review, ok=True), so the run must still fail."""
+    store, summary = _pipeline_run_with([pred, pred], tmp_path, monkeypatch)
+    assert all(item["ok"] for item in store.load_items())
+    assert summary["state"] == store.read_checkpoint()["state"] == "failed"
+    assert "every document hit an engine error" in summary["last_error"]["message"]
+    assert not any(e["event"] == "done" for e in store.events())
+
+
+def test_pipeline_run_with_one_engine_error_stays_done(tmp_path, monkeypatch):
+    healthy = {"doc_type": "contract", "stage": "archived", "extracted_data": {"parties": ["A"]}}
+    store, summary = _pipeline_run_with([_KEYLESS, healthy], tmp_path, monkeypatch)
+    assert summary["state"] == store.read_checkpoint()["state"] == "done"
+
+
+def test_pipeline_run_with_unreadable_text_is_not_an_engine_error(tmp_path, monkeypatch):
+    """Text-extraction failures are document problems; they route to review as designed."""
+    unreadable = {"error_message": "Could not extract text from .pdf file"}
+    store, summary = _pipeline_run_with([unreadable, unreadable], tmp_path, monkeypatch)
+    assert summary["state"] == "done"
+
+
 def test_run_job_all_items_failed_writes_failed_not_done(tmp_path, monkeypatch):
     """hub#39: a run where EVERY item errored must write state=failed with a
     last_error, exit 1 (CLI maps state != done), and never append a 'done'
@@ -285,6 +327,123 @@ def test_run_job_concurrent_completes_all_rows_once(tmp_path):
     items = store.load_items()
     assert sorted(i["index"] for i in items) == list(range(8))
     assert summary["scores"]["exact_match"] == 1.0
+
+
+@pytest.mark.parametrize(("longest_first", "order"), [(False, ["d0", "d1", "d2", "d3"]),
+                                                     (True, ["d2", "d0", "d3", "d1"])])
+def test_longest_first_changes_only_the_dispatch_order(tmp_path, monkeypatch, longest_first, order):
+    texts = ["x" * 30, "x" * 5, "x" * 90, "x" * 30]
+    store = _prepped_store(tmp_path, rows=4, texts=texts,
+                           job={"mock": True, "concurrency": 1, "longest_first": longest_first})
+    seen = []
+    real = runner._predict_row
+
+    def _spy(task, row, **kwargs):
+        seen.append(row["id"])
+        return real(task, row, **kwargs)
+
+    monkeypatch.setattr(runner, "_predict_row", _spy)
+    assert runner.run_job(store, mock=None)["state"] == "done"
+    assert seen == order  # equal lengths (d0, d3) keep the drawn order
+    assert {i["item_id"]: i["index"] for i in store.load_items()} == {"d0": 0, "d1": 1, "d2": 2, "d3": 3}
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_bounded_scheduler_starts_rows_in_the_given_order(workers):
+    from mailroom_sandbox.eval.runners import _run_rows_bounded
+
+    started, recorded = [], {}
+    _run_rows_bounded(["a", "b", "c"], workers=workers, guard=lambda in_flight: None, order=[2, 0, 1],
+                      run_one=lambda i, row: started.append(i) or row,
+                      on_result=lambda i, out: recorded.__setitem__(i, out))
+    assert started[0] == 2 and sorted(started) == [0, 1, 2]
+    assert recorded == {0: "a", 1: "b", 2: "c"}  # results stay on their drawn index
+    with pytest.raises(ValueError):
+        _run_rows_bounded(["a"], workers=1, guard=lambda n: None, order=[0, 0],
+                          run_one=lambda i, row: row, on_result=lambda i, out: None)
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_run_rows_bounded_skips_indices(workers):
+    from mailroom_sandbox.eval.runners import _run_rows_bounded
+
+    started, guards = [], []
+    _run_rows_bounded(["a", "b", "c"], workers=workers, guard=guards.append, skip={1},
+                      run_one=lambda i, row: started.append(i) or row, on_result=lambda i, out: None)
+    assert sorted(started) == [0, 2]
+    assert len(guards) <= 2 + (workers > 1)  # a skipped row never starts, so it is never guarded alone
+    with pytest.raises(ValueError):
+        _run_rows_bounded(["a", "b"], workers=1, guard=lambda n: None, order=[0, 1], skip={1},
+                          run_one=lambda i, row: row, on_result=lambda i, out: None)
+
+
+def test_an_isolated_replay_keeps_the_stored_answer_and_score(monkeypatch):
+    from mailroom_sandbox.eval import runners as eval_runners
+
+    calls = []
+    real = eval_runners._predict_spec
+
+    def _spy(spec, row, **kwargs):
+        calls.append(row["id"])
+        return real(spec, row, **kwargs)
+
+    monkeypatch.setattr(eval_runners, "_predict_spec", _spy)
+    rows = [{"id": f"d{i}", "doc_text": "x", "expected": "contract"} for i in range(3)]
+    stored = {"item_id": "d0", "pred": {"doc_class": "contract", "stored": True}, "score": {"match": 1.0},
+              "error": None, "latency_ms": 7.0, "prompt_tokens": 50}
+    seen = []
+    result = eval_runners.run_isolated_eval("sorter", rows=rows, mock=True, row_cb=seen.append,
+                                            replay={"d0": stored})
+    assert calls == ["d1", "d2"]
+    assert result["scores"]["n"] == 3
+    replayed = next(entry for entry in seen if entry["id"] == "d0")
+    assert replayed["replayed"] is True and replayed["score"] == {"match": 1.0}
+    assert replayed["pred"]["stored"] is True and replayed["prompt_tokens"] == 50
+
+
+def test_isolated_eval_dispatches_the_longest_document_first(monkeypatch):
+    from mailroom_sandbox.eval import runners as eval_runners
+
+    seen = {}
+    real = eval_runners._run_rows_bounded
+
+    def _spy(rows, **kwargs):
+        seen["order"] = kwargs.get("order")
+        return real(rows, **kwargs)
+
+    monkeypatch.setattr(eval_runners, "_run_rows_bounded", _spy)
+    rows = [{"id": f"d{i}", "doc_text": "x" * n, "expected": "contract"} for i, n in enumerate((5, 90, 30))]
+    eval_runners.run_isolated_eval("sorter", rows=rows, mock=True, longest_first=True)
+    assert seen["order"] == [1, 2, 0]
+    eval_runners.run_isolated_eval("sorter", rows=rows, mock=True)
+    assert seen["order"] is None
+
+
+@pytest.mark.parametrize("longest_first", [False, True])
+def test_a_whole_run_task_passes_longest_first_to_the_isolated_runner(tmp_path, monkeypatch, longest_first):
+    # Specialist tasks (the #214 merger and contracts runs) take the whole-run path, not the
+    # per-item scheduler; longest_first must reach it too.
+    from mailroom_sandbox.eval import runners as eval_runners
+
+    store = _prepped_store(tmp_path, rows=2, task="isolated",
+                           job={"mock": True, "concurrency": 2, "longest_first": longest_first})
+    seen = {}
+
+    def _capture(agent, **kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("stop after dispatch")
+
+    monkeypatch.setattr(eval_runners, "run_isolated_eval", _capture)
+    runner.run_job(store, mock=None)  # the stub's error ends the run as failed, after dispatch
+    assert seen["longest_first"] is longest_first
+
+
+def test_longest_first_is_hashed_only_when_set():
+    base = dict(run_id="h", task="sorter", dataset=DatasetSpec(local_path="file:///x.jsonl"),
+                engine={"kind": "vllm-local", "modal": None}, trace={"sink": "none"})
+    off = RunSpec(**base, job={"mock": True}).spec_hash()
+    assert RunSpec(**base, job={"mock": True, "longest_first": False}).spec_hash() == off
+    assert RunSpec(**base, job={"mock": True, "longest_first": True}).spec_hash() != off
 
 
 def test_run_job_concurrent_max_items_leaves_running_and_resumes(tmp_path):
@@ -844,7 +1003,7 @@ def test_per_item_run_aborts_once_api_token_spend_reaches_its_cap(tmp_path, monk
     from mailroom_sandbox.job.api_budget import ApiBudget
 
     store = _prepped_store(tmp_path, rows=4, job={"mock": False, "max_retries": 0, "concurrency": 1})
-    monkeypatch.setattr(runner, "_api_budget", lambda _store: ApiBudget(0.10, 0.17, 0.25, ["qwen/qwen3.5-9b"]))
+    monkeypatch.setattr(runner, "_api_budget", lambda _store: ApiBudget(0.10, 0.10, 0.25, ["qwen/qwen3.5-9b"]))
     monkeypatch.setattr(runner, "_predict_row", lambda task, row, **_: (
         eval_runners._classify_mock(row), {"prompt_tokens": 600_000, "completion_tokens": 1}))
     summary = runner.run_job(store, mock=None)
@@ -852,6 +1011,50 @@ def test_per_item_run_aborts_once_api_token_spend_reaches_its_cap(tmp_path, monk
     error = (store.read_checkpoint() or {})["last_error"]
     assert error["type"] == "api_cost_cap" and "api_cost_cap_usd=0.1 reached" in error["message"]
     assert len(store.load_items()) < 4
+
+
+def test_per_item_cap_projects_in_flight_documents(tmp_path, monkeypatch):
+    """#267: with one concurrency slot still running, its projected spend must
+    already trip the cap — not only once that document is recorded."""
+    import time
+
+    from mailroom_sandbox.eval import runners as eval_runners
+    from mailroom_sandbox.job.api_budget import ApiBudget
+
+    store = _prepped_store(tmp_path, rows=4, job={"mock": False, "max_retries": 0, "concurrency": 2})
+    monkeypatch.setattr(runner, "_api_budget", lambda _store: ApiBudget(0.10, 0.10, 0.25, ["qwen/qwen3.5-9b"]))
+
+    def slow_first_row(task, row, **_):
+        if row["doc_text"] == "t0":
+            time.sleep(0.4)  # the fast sibling records while this slot runs
+        return eval_runners._classify_mock(row), {"prompt_tokens": 600_000, "completion_tokens": 1}
+
+    monkeypatch.setattr(runner, "_predict_row", slow_first_row)
+    summary = runner.run_job(store, mock=None)
+    assert summary["state"] == "failed"
+    error = (store.read_checkpoint() or {})["last_error"]
+    assert error["type"] == "api_cost_cap" and "1 in flight" in error["message"]
+    # The cap tripped at the first completion (0.060 + 0.060 in flight ≥ 0.10),
+    # so the run stops SCHEDULING: only the initial wave's two documents are
+    # recorded (the slow in-flight one still finishes and persists). Without
+    # the projection, docs d2/d3 would be scheduled and recorded too.
+    assert len(store.load_items()) == 2
+
+
+def test_lock_gpu_only_declares_a_gpu_engine():
+    """#266: every spec carries the default ModalSpec(gpu="L4") block; an
+    engine that never touches a GPU must not declare it."""
+
+    class S:
+        def read_lock(self):
+            return {"engine": {"kind": "openrouter", "modal": {"gpu": "L4"}}}
+
+    class M:
+        def read_lock(self):
+            return {"engine": {"kind": "modal-vllm", "modal": {"gpu": "L4"}}}
+
+    assert runner._lock_gpu(S()) is None
+    assert runner._lock_gpu(M()) == "L4"
 
 
 def test_a_resumed_run_counts_the_tokens_of_a_pipeline_document_that_raised(tmp_path, monkeypatch):
@@ -872,7 +1075,77 @@ def test_a_resumed_run_counts_the_tokens_of_a_pipeline_document_that_raised(tmp_
     monkeypatch.setattr(eval_runners, "run_pipeline_eval", fake_pipeline)
     out = runner._run_whole_run(store, "pipeline", mock=False, model=None, profile="openrouter")
     assert out["state"] == "failed" and store.load_items() == []
-    assert runner._api_budget(store).spent_usd == pytest.approx(0.17)
+    assert runner._api_budget(store).spent_usd == pytest.approx(0.10)
+
+
+def test_a_resumed_whole_run_counts_the_tokens_of_a_document_it_billed_again(tmp_path, monkeypatch):
+    """A whole-run resume re-runs every locked row. A document persisted by the first attempt is billed
+    again but, being already in items.jsonl, was never recorded again: the next resume's budget seed
+    (usage_records) missed that second bill, so the run was undercharged against job.api_cost_cap_usd."""
+    from mailroom_sandbox.eval import runners as eval_runners
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    store = RunStore(tmp_path / "r")
+    store.write_lock({"task": "pipeline", "profile": "openrouter", "prompt": {},
+                      "engine": {"kind": "openrouter", "model": "qwen/qwen3.5-9b"},
+                      "job": {"mock": False, "concurrency": 1, "api_cost_cap_usd": 1.0}})
+
+    def attempt(*, row_cb, **_):
+        row_cb({"id": "d0", "pred": {}, "score": {}, "prompt_tokens": 1_000_000, "completion_tokens": 0})
+        raise RuntimeError("stopped after the paid document")
+
+    monkeypatch.setattr(eval_runners, "run_pipeline_eval", attempt)
+    for _ in range(3):  # start, resume, resume: d0 is billed three times
+        out = runner._run_whole_run(store, "pipeline", mock=False, model=None, profile="openrouter")
+        assert out["state"] == "failed"
+    assert len(store.load_items()) == 1  # still one item row: the evidence is not duplicated
+    assert runner._api_budget(store).spent_usd == pytest.approx(3 * 0.10)
+
+
+def test_a_resumed_pipeline_run_bills_only_unfinished_documents(tmp_path, monkeypatch):
+    """S1: a whole-run resume replays the documents an earlier attempt persisted; only the rest run.
+
+    With no retries and fail_fast, d2's failure stops the first attempt as an error row; the resume runs
+    it again and its answer replaces that row.
+    """
+    store = _prepped_store(tmp_path, rows=4, job={"mock": True, "concurrency": 1, "max_retries": 0,
+                                                  "fail_fast": True})
+    lock = store.read_lock()
+    store.lock_path.write_text(json.dumps({**lock, "task": "pipeline", "profile": "ollama"}))
+    calls: list[str] = []
+    lost = {"d2"}  # d2 fails once, on the first attempt
+
+    def doc(row, **_):
+        calls.append(row["id"])
+        if row["id"] in lost:
+            lost.discard(row["id"])
+            raise RuntimeError("worker lost on d2")
+        return {"id": row["id"], "doc_type": "contract", "stage": "archived", "extracted_data": {}, "error": None}
+
+    monkeypatch.setattr(runner.eval_runners, "_run_pipeline_doc", doc)
+    first = runner._run_whole_run(store, "pipeline", mock=True, model=None, profile="ollama")
+    assert first["state"] == "failed" and calls == ["d0", "d1", "d2"]
+    assert [(i["item_id"], i["ok"]) for i in store.load_items()] == [("d0", True), ("d1", True), ("d2", False)]
+    assert (first["ok"], first["errors"]) == (2, 1)  # d2's error row is counted once (Bugbot)
+    calls.clear()
+    second = runner._run_whole_run(store, "pipeline", mock=True, model=None, profile="ollama")
+    assert calls == ["d2", "d3"]  # d0 and d1 are replayed from items.jsonl, not run (or billed) again
+    assert second["state"] == "done" and second["cursor"] == 4
+    assert [(i["item_id"], i["ok"]) for i in store.load_items()] == [
+        ("d0", True), ("d1", True), ("d2", True), ("d3", True)]
+
+
+def test_a_replayed_row_writes_no_rerun_usage_event(tmp_path):
+    from mailroom_sandbox.job.api_budget import RERUN_USAGE_EVENT
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    store = RunStore(tmp_path / "r")
+    row = {"id": "d0", "pred": {}, "score": {}, "prompt_tokens": 100}
+    seen, rebilled = {"d0"}, {"d0"}
+    runner._persist_isolated_items(store, [{**row, "replayed": True}], seen=seen, rebilled=rebilled)
+    assert not [e for e in store.events() if e.get("event") == RERUN_USAGE_EVENT]
+    runner._persist_isolated_items(store, [row], seen=seen, rebilled=rebilled)  # a real re-run still counts
+    assert [e for e in store.events() if e.get("event") == RERUN_USAGE_EVENT]
 
 
 def test_a_capped_api_run_is_refused_on_tasks_whose_evaluator_cannot_enforce_the_cap(tmp_path):
@@ -919,3 +1192,272 @@ def test_the_tokens_of_a_sorter_attempt_that_raised_are_counted_on_the_retried_i
     assert runner.run_job(store, mock=None)["state"] == "done"
     (item,) = store.load_items()
     assert (item["prompt_tokens"], item["completion_tokens"], item["llm_calls"]) == (200, 20, 2)
+
+
+def test_whole_run_task_refuses_an_item_cap_it_cannot_apply(tmp_path, monkeypatch):
+    # A whole-run task (isolated, specialist, ...) runs every locked row in one delegated call,
+    # so an accepted --max-items used to bill the whole dataset (a 6-item smoke ran all 275).
+    store = _prepped_store(tmp_path, rows=3)
+    monkeypatch.setattr(runner, "_run_whole_run", lambda *a, **k: pytest.fail("whole run dispatched"))
+    with pytest.raises(ValueError, match="max_items"):
+        runner._run_job(store, task="isolated", mock=True, max_items=1)
+    assert not store.load_items()
+
+
+def _pipeline_lock(store, rows):
+    store.write_lock({"task": "pipeline", "profile": "ollama", "prompt": {},
+                      "engine": {"kind": "vllm-local", "model": "m"}, "job": {"mock": True, "concurrency": 1}})
+    with open(store.dataset_path, "w", encoding="utf-8") as fh:
+        for i in range(rows):
+            fh.write(json.dumps({"id": f"d{i}", "doc_text": "t", "expected_doc_class": "contract"}) + "\n")
+
+
+def _fake_pipeline(rows, *, raise_after=None):
+    def run_pipeline_eval(*, row_cb=None, progress_cb=None, **_):
+        for i in range(rows):
+            if raise_after is not None and i == raise_after:
+                raise RuntimeError("evaluator blew up")
+            row_cb({"id": f"d{i}", "pred": {"stage": "archived"}, "score": {}, "latency_ms": 1.0})
+            progress_cb(i + 1, rows, i + 1, 0)
+        return {"rows": [], "scores": {"n": rows}, "n": rows}
+    return run_pipeline_eval
+
+
+def test_whole_run_item_persistence_does_not_rescan_items_per_document(tmp_path, monkeypatch):
+    """CodeAnt: each row_cb reloaded items.jsonl, so N documents rescanned a growing file N times."""
+    from mailroom_sandbox.eval import runners as eval_runners
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    loads = {}
+    for rows in (2, 8):
+        store = RunStore(tmp_path / f"r{rows}")
+        _pipeline_lock(store, rows)
+        monkeypatch.setattr(eval_runners, "run_pipeline_eval", _fake_pipeline(rows))
+        real, count = store.load_items, {"n": 0}
+
+        def counted(_real=real, _count=count):
+            _count["n"] += 1
+            return _real()
+
+        monkeypatch.setattr(store, "load_items", counted)
+        assert runner._run_whole_run(store, "pipeline", mock=True, model=None, profile="ollama")["state"] == "done"
+        assert len(real()) == rows
+        loads[rows] = count["n"]
+    assert loads[2] == loads[8], f"items.jsonl reads grew with document count: {loads}"
+
+
+def test_persist_isolated_items_uses_the_callers_seen_set(tmp_path, monkeypatch):
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    store = RunStore(tmp_path / "r")
+    monkeypatch.setattr(store, "load_items", lambda: pytest.fail("reloaded items.jsonl"))
+    seen = {"a"}
+    assert runner._persist_isolated_items(store, [{"id": "a"}, {"id": "b"}], seen=seen) == 1
+    assert seen == {"a", "b"}
+
+
+def test_a_failed_whole_run_checkpoint_keeps_the_documents_already_saved(tmp_path, monkeypatch):
+    """CodeAnt: the failure handler reset the checkpoint to 0/0 after rows were persisted."""
+    from mailroom_sandbox.eval import runners as eval_runners
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    store = RunStore(tmp_path / "r")
+    _pipeline_lock(store, 5)
+    monkeypatch.setattr(eval_runners, "run_pipeline_eval", _fake_pipeline(5, raise_after=3))
+    out = runner._run_whole_run(store, "pipeline", mock=True, model=None, profile="ollama")
+    assert out["state"] == "failed" and "evaluator blew up" in out["error"]
+    cp = store.read_checkpoint()
+    assert (cp["state"], cp["cursor"], cp["total"]) == ("failed", 3, 5)
+    assert (out["cursor"], out["total"], out["ok"]) == (3, 5, 3)
+    failed = [e for e in store.events() if e.get("event") == "failed"]
+    assert failed and (failed[-1].get("detail") or {}).get("cursor") == 3
+
+
+def test_a_pipeline_item_carries_usage_by_agent_from_the_real_capture_path_to_items_jsonl(tmp_path, job_data_dir):
+    """eval/runners captures the vendored accumulator's per-agent split; the runner's row sink persists it (autoresearch's role cost split)."""
+    from mailroom_sandbox.eval import runners as eval_runners
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    store = RunStore(tmp_path / "run")
+    rows = eval_runners.load_manifest()[:1]
+    out = eval_runners.run_pipeline_eval(mock=True, rows=rows, row_cb=lambda entry: runner._persist_isolated_items(store, [entry]))
+    assert out["n"] == 1
+    (item,) = store.load_items()
+    by_agent = item["usage_by_agent"]                       # not dropped between usage_capture, the evaluator and the sink
+    assert {"sorter"} <= set(by_agent) and any(a.endswith("_specialist") for a in by_agent)
+    for slot in by_agent.values():
+        assert slot["calls"] >= 1 and slot["prompt_tokens"] > 0 and isinstance(slot["models"], list)
+    # the split is the same accumulator the totals come from
+    assert sum(s["prompt_tokens"] for s in by_agent.values()) == item["prompt_tokens"] > 0
+    assert sum(s["completion_tokens"] for s in by_agent.values()) == item["completion_tokens"]
+
+
+# --- hotfixes at run start (local runner and the Modal job worker, which calls run_job) ----------
+
+@pytest.mark.parametrize("layer", ["vendor", "scoring"])
+def test_run_job_refuses_a_stale_hotfix_at_run_start(tmp_path, monkeypatch, layer):
+    """Preflight gated the hotfixes on the deploying machine; the executing one must match."""
+    from mailroom_sandbox import scoring_hotfixes as sh
+    from mailroom_sandbox import vendor_hotfixes as vh
+
+    store = _prepped_store(tmp_path, rows=2)
+    if layer == "vendor":
+        monkeypatch.setattr(vh, "apply_hotfixes", lambda *a, **k: {"HF-003": "stale"})
+    else:
+        monkeypatch.setattr(sh, "status", lambda *a, **k: {"SHF-010": "stale"})
+    with pytest.raises(RuntimeError, match="hotfix"):
+        runner.run_job(store, mock=None)
+    assert not store.load_items()  # nothing ran
+
+
+@pytest.mark.parametrize("key", ["vendor_hotfixes", "scoring_hotfixes"])
+def test_run_job_refuses_hotfix_code_other_than_the_locked_set(tmp_path, key):
+    """A worker deployed from other hotfix code (older image) never runs a locked job."""
+    store = _prepped_store(tmp_path, rows=2)
+    lock = json.loads(store.lock_path.read_text(encoding="utf-8"))
+    lock[key] = {**lock[key], "module_sha256": "0" * 64}
+    store.lock_path.write_text(json.dumps(lock), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="hotfix"):
+        runner.run_job(store, mock=None)
+    assert not store.load_items()
+
+
+def test_run_job_refuses_to_execute_a_rescore_lock(tmp_path):
+    """A paused rescore keeps the source checkpoint. Resume must not call the model."""
+    store = _prepped_store(tmp_path, rows=2)
+    lock = json.loads(store.lock_path.read_text(encoding="utf-8"))
+    lock["lock_kind"] = "rescore.lock"
+    lock["rescore"] = {"source_run": "source-run"}
+    store.lock_path.write_text(json.dumps(lock), encoding="utf-8")
+    store.write_checkpoint(state="paused", cursor=0, total=2)
+
+    with pytest.raises(RuntimeError, match="rescore lock"):
+        runner.run_job(store, mock=None)
+    assert not store.load_items()
+    assert store.read_checkpoint()["state"] == "paused"
+
+
+def test_run_job_refuses_a_changed_context_fit_before_any_document(tmp_path):
+    store = _prepped_store(tmp_path, rows=2)
+    lock = json.loads(store.lock_path.read_text(encoding="utf-8"))
+    lock["context_fit"]["sha256"] = "0" * 64
+    store.lock_path.write_text(json.dumps(lock), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="context fit"):
+        runner.run_job(store, mock=None)
+    assert not store.load_items()
+
+
+def test_run_job_accepts_a_lock_from_before_the_context_fit_stamp(tmp_path):
+    store = _prepped_store(tmp_path, rows=2)
+    lock = json.loads(store.lock_path.read_text(encoding="utf-8"))
+    lock.pop("context_fit")
+    store.lock_path.write_text(json.dumps(lock), encoding="utf-8")
+    assert runner.run_job(store, mock=None)["state"] == "done"
+
+
+def test_run_job_accepts_a_lock_from_before_the_hotfix_layer(tmp_path):
+    store = _prepped_store(tmp_path, rows=2)
+    lock = json.loads(store.lock_path.read_text(encoding="utf-8"))
+    for key in ("vendor_hotfixes", "scoring_hotfixes"):
+        lock.pop(key)
+    store.lock_path.write_text(json.dumps(lock), encoding="utf-8")
+    assert runner.run_job(store, mock=None)["state"] == "done"
+
+
+def test_persist_isolated_items_keeps_the_execution_window_and_per_call_usage(tmp_path):
+    import json
+
+    from mailroom_sandbox.job.checkpoint import RunStore
+    from mailroom_sandbox.job.runner import _persist_isolated_items
+
+    store = RunStore(tmp_path / "r")
+    row = {"id": "a", "pred": {}, "score": {}, "error": None, "latency_ms": 1000.0, "prompt_tokens": 60_000,
+           "completion_tokens": 20, "llm_calls": 2, "call_usage": [[10_000, 10], [50_000, 10]],
+           "cached_tokens": 100, "cache_write_tokens": 0, "reported_cost_usd": 0.0184,
+           "started_at_ns": 1_700_000_000_000_000_000, "finished_at_ns": 1_700_000_001_000_000_000}
+    _persist_isolated_items(store, [row])
+    item = json.loads(store.items_path.read_text().splitlines()[0])
+    assert item["call_usage"] == [[10_000, 10], [50_000, 10]]
+    assert item["cached_tokens"] == 100 and item["cache_write_tokens"] == 0
+    assert item["reported_cost_usd"] == pytest.approx(0.0184)
+    assert (item["started_at_ns"], item["finished_at_ns"]) == (row["started_at_ns"], row["finished_at_ns"])
+
+
+@pytest.mark.parametrize("key", ["vendor_hotfixes", "scoring_hotfixes"])
+def test_direct_resume_refuses_a_checkpoint_with_unknown_hotfix_basis(tmp_path, key):
+    store = _prepped_store(tmp_path, rows=2)
+    lock = store.read_lock()
+    lock.pop(key)
+    store.lock_path.write_text(json.dumps(lock))
+    store.write_checkpoint(state="running", cursor=1, total=2)
+    with pytest.raises(RuntimeError, match="cannot resume a checkpoint without locked"):
+        runner.run_job(store, mock=None)
+    assert not store.load_items()
+
+
+def test_an_isolated_error_row_runs_again_on_resume(monkeypatch):
+    """Final review: isolated rows start with pred {}, so a failed row is persisted with a dict pred."""
+    from mailroom_sandbox.eval import runners as eval_runners
+
+    calls = []
+    real = eval_runners._predict_spec
+
+    def _spy(spec, row, **kwargs):
+        calls.append(row["id"])
+        return real(spec, row, **kwargs)
+
+    monkeypatch.setattr(eval_runners, "_predict_spec", _spy)
+    rows = [{"id": f"d{i}", "doc_text": "x", "expected": "contract"} for i in range(2)]
+    failed = {"item_id": "d0", "pred": {}, "score": {}, "error": "ReadTimeout: no response"}
+    eval_runners.run_isolated_eval("sorter", rows=rows, mock=True, replay={"d0": failed})
+    assert calls == ["d0", "d1"]
+
+
+def test_a_pipeline_run_without_fail_fast_records_the_failed_document_and_finishes(tmp_path, monkeypatch):
+    """job.fail_fast: false and job.max_retries now apply to task: pipeline (they were ignored)."""
+    store = _prepped_store(tmp_path, rows=4, job={"mock": True, "concurrency": 1, "max_retries": 1,
+                                                  "fail_fast": False})
+    lock = store.read_lock()
+    store.lock_path.write_text(json.dumps({**lock, "task": "pipeline", "profile": "ollama"}))
+    monkeypatch.setattr(runner.eval_runners, "_RETRY_PAUSE_SECONDS", 0)
+    calls: list[str] = []
+
+    def doc(row, **_):
+        calls.append(row["id"])
+        if row["id"] == "d1":
+            raise RuntimeError("d1 always fails")
+        return {"id": row["id"], "doc_type": "contract", "stage": "archived", "extracted_data": {}, "error": None}
+
+    monkeypatch.setattr(runner.eval_runners, "_run_pipeline_doc", doc)
+    out = runner._run_whole_run(store, "pipeline", mock=True, model=None, profile="ollama")
+    assert calls == ["d0", "d1", "d1", "d2", "d3"]  # one retry, then the run goes on
+    assert out["state"] == "done" and out["errors"] == 1
+    items = {i["item_id"]: i for i in store.load_items()}
+    assert len(items) == 4 and items["d1"]["error"] == "RuntimeError: d1 always fails"
+
+
+def test_a_resumed_answer_replaces_the_error_row_and_keeps_its_billed_usage(tmp_path):
+    from mailroom_sandbox.job.api_budget import FAILED_USAGE_EVENT, usage_records
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    store = RunStore(tmp_path / "r")
+    store.append_item({"item_id": "d0", "ok": True, "error": None, "pred": {}, "prompt_tokens": 50})
+    store.append_item({"item_id": "d1", "ok": False, "error": "ReadTimeout", "pred": {}, "prompt_tokens": 70})
+    seen, rebilled, failed = {"d0", "d1"}, {"d0", "d1"}, {"d1"}
+    written = runner._persist_isolated_items(store, [{"id": "d1", "pred": {}, "score": {}, "prompt_tokens": 90}],
+                                             seen=seen, rebilled=rebilled, failed=failed)
+    assert written == 1 and failed == set() and "d1" not in rebilled
+    items = store.load_items()
+    assert [(i["item_id"], i["ok"], i["prompt_tokens"]) for i in items] == [("d0", True, 50), ("d1", True, 90)]
+    events = [e["detail"] for e in store.events() if e.get("event") == FAILED_USAGE_EVENT]
+    assert events == [{"item_id": "d1", "replaced": True, "prompt_tokens": 70}]
+    assert sum(int(r.get("prompt_tokens") or 0) for r in usage_records(store)) == 50 + 90 + 70
+
+
+def test_replace_item_appends_when_the_item_has_no_row(tmp_path):
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    store = RunStore(tmp_path / "r")
+    assert store.replace_item("d0", {"item_id": "d0", "ok": True}) is None
+    assert store.replace_item("d0", {"item_id": "d0", "ok": False}) == {"item_id": "d0", "ok": True}
+    assert store.load_items() == [{"item_id": "d0", "ok": False}]

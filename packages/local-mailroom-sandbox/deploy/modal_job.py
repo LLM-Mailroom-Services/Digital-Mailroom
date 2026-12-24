@@ -61,6 +61,11 @@ _DEPLOY_ENV_KEYS = (
     "HF_TOKEN",
     "VLLM_BASE_URL",
     "VLLM_API_KEY",
+    # #308: OpenRouter-engine runs, OpenRouter judge routes and the Decisions reviewer or
+    # extraction gate call OpenRouter from the worker. Shipped in the deploy Secret (never
+    # the image) when the deploying shell has it; run_job drops it for runs that do not
+    # call OpenRouter (deploy_env.scope_openrouter_key).
+    "OPENROUTER_API_KEY",
     "SANDBOX_DEBUG",  # DMR-056: must reach the container or --debug claims are false
 )
 # NOTE (DMR-056): DEFAULT_PROVIDER deliberately NOT in _DEPLOY_ENV_KEYS — the
@@ -75,6 +80,17 @@ image = (
     .add_local_dir(
         _PKG_ROOT / "data" / "fixtures",
         remote_path=f"{SANDBOX_ROOT}/data/fixtures",
+    )
+    # SHF-013 fingerprints and applies the reviewed subclass corrections; without the file the
+    # worker's scoring-hotfix set would differ from the lock and the run would refuse to start.
+    .add_local_file(
+        _PKG_ROOT / "data" / "labels" / "review" / "subclass_corrections.jsonl",
+        remote_path=f"{SANDBOX_ROOT}/data/labels/review/subclass_corrections.jsonl",
+    )
+    # SHF-019 fingerprints and reads the reviewed original_header labels, for the same reason.
+    .add_local_file(
+        _PKG_ROOT / "data" / "labels" / "review" / "interim_reviews.jsonl",
+        remote_path=f"{SANDBOX_ROOT}/data/labels/review/interim_reviews.jsonl",
     )
     # DMR-057: the tracked family snapshots are bundled instead of pip-pinned
     # git installs — the sandbox __init__ puts them on sys.path at import.
@@ -113,6 +129,7 @@ image = (
         "pypdf>=4.0",
         "pdfplumber>=0.11",
         "pillow>=10.0",
+        "markdown-it-py>=4.0,<5",
         "langfuse>=4.0,<5",
         "opentelemetry-sdk>=1.25",
         "opentelemetry-exporter-otlp-proto-http>=1.25",
@@ -120,8 +137,10 @@ image = (
     .env(
         {
             "SANDBOX_ROOT": SANDBOX_ROOT,
-            # This worker serves vLLM only; keep the direct live-call target
-            # (LegalBench) on the vLLM family even when the deploy env is bare.
+            # The default before a run activates: keep the direct live-call target
+            # (LegalBench) on the vLLM family even when the deploy env is bare. A locked
+            # run's profile always wins, since activation sets DEFAULT_PROVIDER from it
+            # (an OpenRouter-engine slice runs on the openrouter profile, #308).
             "DEFAULT_PROVIDER": "vllm",
         }
     )
@@ -129,6 +148,13 @@ image = (
 
 runs_volume = modal.Volume.from_name(RUNS_VOLUME_NAME, create_if_missing=True)
 hf_cache = modal.Volume.from_name(HF_VOLUME_NAME, create_if_missing=True)
+
+# Bundle selected release caches and installed family distributions with their
+# metadata; worker bootstrap preserves the locked source layer and never fetches
+# latest. Default deployments still carry only the tracked vendor trees.
+from mailroom_sandbox.dependency_sources import bundle_job_snapshots
+
+image = bundle_job_snapshots(image, remote_root=SANDBOX_ROOT)
 
 app = modal.App(
     APP_NAME,
@@ -198,8 +224,8 @@ def run_job(payload: dict) -> dict:
     """
     import traceback
 
-    from mailroom_sandbox.job.checkpoint import RunStore
-    from mailroom_sandbox.job.deploy_env import durable_mailroom_env, settle_mailroom_writers
+    from mailroom_sandbox.job.checkpoint import RescoreNotExecutable, RunStore
+    from mailroom_sandbox.job.deploy_env import durable_mailroom_env, scope_openrouter_key, settle_mailroom_writers
     from mailroom_sandbox.job.remote import generation_fields
     from mailroom_sandbox.job.otel import configure_tracing, flush_tracer, resolve_sink
     from mailroom_sandbox.job.runner import run_job as run_local_job
@@ -224,6 +250,9 @@ def run_job(payload: dict) -> dict:
     store = RunStore(Path(RUNS_MOUNT) / run_path)
     lock = store.verify_generation()
     os.environ.update(durable_mailroom_env(store.dir))
+    from mailroom_sandbox.job.deploy_env import lock_uses_openrouter
+
+    has_openrouter_key = scope_openrouter_key(lock, os.environ)
     identity = generation_fields(lock)
     if expected is not None and any(payload.get(k) != v for k, v in identity.items()):
         raise RuntimeError("worker generation differs from dispatch expectation")
@@ -279,6 +308,11 @@ def run_job(payload: dict) -> dict:
 
     payload_mock = payload.get("mock")
     try:
+        if not has_openrouter_key and lock_uses_openrouter(lock):
+            # Fail before any document runs, and inside this block so the run is published
+            # as failed with this error instead of stalling at its local running checkpoint.
+            raise RuntimeError("this run calls OpenRouter but the worker has no OPENROUTER_API_KEY; "
+                               "redeploy sandbox-job from a shell that has it set")
         # Local filesystem protection only. Modal Volume flock does not
         # serialize containers; independent same-generation dispatch remains
         # an operator-serialized baseline limitation (see docs/jobs.md).
@@ -291,6 +325,21 @@ def run_job(payload: dict) -> dict:
                 tracer=tracer,
                 on_event=on_event,
             )
+    except RescoreNotExecutable as exc:
+        # The copied checkpoint is the source's, including paused or running.
+        # Publishing failed would make that partial offline score look finished.
+        refused = {
+            **identity,
+            "state": "refused",
+            "error": str(exc)[:512],
+            "heartbeat_at": _now(),
+        }
+        try:
+            state_dict.put(state_key, refused)
+        except Exception as put_exc:  # noqa: BLE001 — the checkpoint must stay unchanged either way
+            logger.warning("state Dict put failed for rescore refusal: %s", put_exc, exc_info=True)
+        flush_tracer(tracer)
+        return refused
     except Exception as exc:  # noqa: BLE001 — DMR-053: terminal diagnostics, never a silent drop
         if generation_fields(store.verify_generation()) != identity:
             raise RuntimeError("worker generation changed; refusing stale failure publication") from exc

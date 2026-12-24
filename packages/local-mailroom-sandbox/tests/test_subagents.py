@@ -21,13 +21,14 @@ def test_roster_entries_have_opencode_prompts():
 def test_meta_subagents_present():
     assert get_subagent("harness-doctor") is not None
     assert get_subagent("adversarial-reviewer") is not None
+    assert get_subagent("pr-domain-reviewer") is not None
 
 
 def test_family_package_filter():
     sandbox = load_roster(package="local-mailroom-sandbox")
     mailroom = load_roster(package="llm-mailroom")
     eval_env = load_roster(package="eval-environment")
-    assert len(sandbox) == 8
+    assert len(sandbox) == 9
     assert len(eval_env) == 8
     assert {e.id for e in eval_env} == {
         "prompt-engineer",
@@ -46,6 +47,7 @@ def test_family_package_filter():
         "legal-changelog-auditor",
         "adversarial-reviewer",
     }
+    assert "pr-domain-reviewer" in {e.id for e in sandbox}
 
 
 def test_sync_cursor_writes_agents(tmp_path):
@@ -68,6 +70,7 @@ def test_sync_cursor_writes_agents(tmp_path):
     text = cursor_file.read_text(encoding="utf-8")
     assert text.startswith("---\n")
     assert "name: harness-doctor" in text
+    assert "--harness project --root ." in text
 
 
 def test_sync_opencode_merges_roster_frontmatter(tmp_path):
@@ -110,10 +113,41 @@ def test_propagate_local_checkout_only(tmp_path, monkeypatch):
     from mailroom_sandbox.subagents.propagate import propagate_family_checkouts
 
     monkeypatch.setenv("MAILROOM_DEV_ROOT", str(tmp_path / "missing-monorepo"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     result = propagate_family_checkouts(source_root=sandbox, monorepo_root=None)
     assert len(result.packages) == 1
     assert result.packages[0].package == "local-mailroom-sandbox"
     assert result.packages[0].error is None
+    assert not (tmp_path / "home" / ".config").exists()
+
+
+def test_propagate_include_global_is_explicit(tmp_path, monkeypatch):
+    sandbox = tmp_path / "sandbox"
+    sandbox.mkdir()
+    for rel in (
+        "config/subagents/family-roster.yaml",
+        "config/subagents/checkout-map.yaml",
+        "config/subagents/roster.yaml",
+    ):
+        path = sandbox / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(repo_root() / rel, path)
+    for entry in load_roster():
+        dest = sandbox / ".opencode" / "agents"
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy(entry.opencode_path(), dest / f"{entry.id}.md")
+
+    from mailroom_sandbox.subagents.propagate import propagate_family_checkouts
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("DIGITAL_MAILROOM_ROOT", "MONOREPO_ROOT", "MAILROOM_DEV_ROOT"):
+        monkeypatch.setenv(name, str(tmp_path / "missing-monorepo"))
+    result = propagate_family_checkouts(
+        source_root=sandbox, monorepo_root=None, include_global=True
+    )
+    assert result.packages[0].error is None
+    assert (home / ".config" / "opencode" / "agents" / "harness-doctor.md").is_file()
 
 
 def test_propagate_monorepo_layout(tmp_path):

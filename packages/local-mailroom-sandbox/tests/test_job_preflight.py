@@ -36,6 +36,64 @@ def _run_spec(tmp_path, *, rows=2, limit=2, run_id="pf-1") -> RunSpec:
     )
 
 
+def test_source_changed_after_preparation_cannot_rewrite_lock_identity(tmp_path, job_data_dir, monkeypatch):
+    from mailroom_sandbox.job.checkpoint import RunStore
+    spec = _run_spec(tmp_path)
+    original_hash = spec.spec_hash()
+    original = preflight.prepare_subset
+    def changing_source(dataset, destination):
+        result = original(dataset, destination)
+        dataset.local_file().write_text(dataset.local_file().read_text().replace('t0', 'different text'))
+        return result
+    monkeypatch.setattr(preflight, "prepare_subset", changing_source)
+    report = preflight.preflight(spec, offline=True)
+    assert report["status"] == "prepared", report
+    lock = RunStore(run_dir(spec.run_id)).read_lock()
+    assert lock["spec_hash"] == report["spec_hash"] == original_hash
+    assert lock["spec_core"]["dataset"]["sha256"] == lock["dataset"]["metadata"]["sha256"]
+    assert spec.spec_hash() != original_hash
+    assert preflight.preflight(spec, offline=True)["status"] == "drift_refused"
+
+
+def test_near_gold_export_after_preparation_cannot_relabel_lock(tmp_path, job_data_dir, monkeypatch):
+    """The lock names the near-gold overlay the prepared rows used, not one exported later."""
+    from mailroom_sandbox import gold_labels as gl
+    from mailroom_sandbox.job.checkpoint import RunStore
+    spec = _run_spec(tmp_path, run_id="pf-near-gold")
+    spec.dataset.near_gold_labels = True
+    monkeypatch.setattr(gl, "near_gold_snapshot", lambda root=None: ({}, "a" * 64, []))
+    original = preflight.prepare_subset
+
+    def export_lands(dataset, destination):
+        result = original(dataset, destination)
+        monkeypatch.setattr(gl, "near_gold_fingerprint", lambda root=None: "b" * 64)
+        return result
+    monkeypatch.setattr(preflight, "prepare_subset", export_lands)
+    report = preflight.preflight(spec, offline=True)
+    assert report["status"] == "prepared", report
+    lock = RunStore(run_dir(spec.run_id)).read_lock()
+    assert lock["dataset"]["metadata"]["near_gold_labels"]["overlay_sha256"] == "a" * 64
+    assert lock["spec_core"]["dataset"]["near_gold_labels"] == "a" * 64
+    assert preflight.preflight(spec, offline=True)["status"] == "drift_refused"
+
+
+def test_legacy_filter_identity_is_not_assumed_unfiltered(tmp_path, job_data_dir):
+    """Pre-filter hashes cannot certify whether the old subset was filtered."""
+    from mailroom_sandbox.job.checkpoint import RunStore
+    from mailroom_sandbox.job.spec import spec_hash
+    spec = _run_spec(tmp_path)
+    assert preflight.preflight(spec, offline=True)["status"] == "prepared"
+    store = RunStore(run_dir(spec.run_id))
+    lock = store.read_lock()
+    lock["dataset"].pop("selection", None)
+    lock["spec_core"]["dataset"].pop("require_task_gt", None)
+    lock["spec_hash"] = spec_hash(spec)
+    store.lock_path.write_text(json.dumps(lock))
+    before = store.lock_path.read_bytes()
+    assert preflight.preflight(spec, offline=True)["status"] == "drift_refused"
+    assert store.lock_path.read_bytes() == before
+
+
 @pytest.mark.parametrize(("concurrency", "max_inputs", "mock", "ok"),
                          [(6, 0, False, False), (1, 0, False, True), (6, 6, False, True), (6, 0, True, True)])
 def test_preflight_refuses_concurrency_modal_would_serialize(tmp_path, job_data_dir, concurrency, max_inputs, mock, ok):
@@ -67,6 +125,44 @@ def test_preflight_locks_runbook_identity_without_hashing_it(tmp_path):
     assert lock["runbook_id"] == "grid-1l4"
     assert lock["report_group"] == "SAND-37"
     assert lock["spec_hash"] == expected_hash
+
+
+@pytest.mark.parametrize("initial_filter", [False, True])
+def test_task_gt_filter_drift_refuses_to_reuse_the_old_subset(tmp_path, job_data_dir, initial_filter):
+    """Changing the task-GT filter cannot silently resume with the previous rows."""
+    from pathlib import Path
+
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    source = tmp_path / "contracts.jsonl"
+    source.write_text("".join(json.dumps(row) + "\n" for row in [
+        {"id": "a", "filename": "a.txt", "expected_doc_class": "contract", "doc_text": "empty GT"},
+        {"id": "b", "filename": "b.txt", "expected_doc_class": "contract", "doc_text": "labeled",
+         "expected_fields": {"cuad_clause_labels": {"Parties": ["Acme"]}}},
+    ]), encoding="utf-8")
+    spec = RunSpec(
+        run_id="task-gt-filter", task="sorter",
+        dataset=DatasetSpec(local_path=str(source), require_task_gt=initial_filter),
+        engine={"kind": "vllm-local", "modal": None}, trace={"sink": "none"},
+    )
+    assert preflight.preflight(spec, offline=True)["status"] == "prepared"
+    store = RunStore(run_dir(spec.run_id))
+    old_lock = store.lock_path.read_bytes()
+    old_subset = store.dataset_path.read_bytes()
+    assert [r["id"] for r in store.dataset_rows()] == (["b"] if initial_filter else ["a", "b"])
+
+    spec.dataset.require_task_gt = not initial_filter
+    assert preflight.preflight(spec, offline=True)["status"] == "drift_refused"
+    assert store.lock_path.read_bytes() == old_lock
+    assert store.dataset_path.read_bytes() == old_subset
+
+    report = preflight.preflight(spec, offline=True, force=True)
+    assert report["status"] == "prepared", report
+    assert [r["id"] for r in store.dataset_rows()] == (["a", "b"] if initial_filter else ["b"])
+    assert store.read_lock()["spec_hash"] == spec.spec_hash()
+    archived = Path(report["archived"])
+    assert (archived / "spec.lock.json").read_bytes() == old_lock
+    assert (archived / "dataset.jsonl").read_bytes() == old_subset
 
 
 def test_preflight_unknown_runbook_id_fails_without_fallback(tmp_path, job_data_dir):
@@ -158,6 +254,32 @@ def test_run_load_spec_resolves_relative_config(tmp_path, monkeypatch):
     assert spec is not None
     assert config_path == Path(cfg).resolve()
     assert config_path.is_absolute()
+
+
+def test_cli_knob_keeps_a_posture_runs_other_budgets(tmp_path):
+    from argparse import Namespace
+
+    from mailroom_sandbox.cli import _run_load_spec
+
+    bare = tmp_path / "bare.yaml"
+    bare.write_text(
+        "schema: sandbox.run/v1\nrun_id: run-30-correspondence-specialist\n",
+        encoding="utf-8",
+    )
+    spec, _ = _run_load_spec(Namespace(config=str(bare), agent_knobs=["correspondence_specialist.temperature=0.2"]))
+    knobs = spec.agent_knobs["correspondence_specialist"]
+    assert knobs["temperature"] == 0.2
+    assert knobs["max_tokens"] == 2048 and knobs["max_input_chars"] > 0
+
+    explicit = tmp_path / "explicit.yaml"
+    explicit.write_text(
+        "schema: sandbox.run/v1\nrun_id: run-30-correspondence-specialist\n"
+        "agent_knobs:\n  judge:\n    max_tokens: 128\n",
+        encoding="utf-8",
+    )
+    replaced, _ = _run_load_spec(Namespace(config=str(explicit), agent_knobs=["judge.temperature=0.2"]))
+    assert set(replaced.agent_knobs) == {"judge"}
+    assert replaced.agent_knobs["judge"] == {"max_tokens": 128, "temperature": 0.2}
 
 
 class _FakeResp:
@@ -361,6 +483,43 @@ def test_preflight_prepares_and_locks(tmp_path):
     assert store.dataset_path.is_file()
     assert len(store.dataset_rows()) == 2
     assert store.spec_hash() == spec.spec_hash()
+    store.verify_generation()
+
+
+def test_checkpoint_is_written_before_the_lock(tmp_path, job_data_dir, monkeypatch):
+    """A failed lock publish leaves no commit point for the next preflight."""
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    spec = _run_spec(tmp_path, run_id="pf-commit")
+    real_checkpoint = RunStore.write_checkpoint
+    real_lock = RunStore.write_lock
+    order: list[str] = []
+
+    def checkpoint(self, **kwargs):
+        order.append("checkpoint")
+        return real_checkpoint(self, **kwargs)
+
+    def lock(self, payload):
+        order.append("lock")
+        written = self.read_checkpoint()
+        assert written["spec_hash"] == payload["spec_hash"]
+        assert written["generation_id"] == payload["generation_id"]
+        raise OSError("lock publish failed")
+
+    monkeypatch.setattr(RunStore, "write_checkpoint", checkpoint)
+    monkeypatch.setattr(RunStore, "write_lock", lock)
+    with pytest.raises(OSError, match="lock publish failed"):
+        preflight.preflight(spec, offline=True)
+    assert order == ["checkpoint", "lock"]
+    store = RunStore(run_dir(spec.run_id))
+    assert not store.lock_path.is_file()
+    assert store.read_checkpoint()["state"] == "prepared"
+
+    monkeypatch.setattr(RunStore, "write_checkpoint", real_checkpoint)
+    monkeypatch.setattr(RunStore, "write_lock", real_lock)
+    report = preflight.preflight(spec, offline=True)
+    assert report["status"] == "prepared"
+    store.verify_generation()
 
 
 def test_preflight_corrupt_lock_refuses_loud(tmp_path, job_data_dir):
@@ -662,3 +821,119 @@ def test_preflight_refuses_langfuse_sink_without_the_sdk(tmp_path, job_data_dir,
     assert report["status"] == "failed"
     check = next(c for c in report["checks"] if c["name"] == "trace_sink")
     assert check["ok"] is False and "observability" in check["detail"]
+
+
+def test_existing_lock_still_runs_engine_checks(tmp_path, job_data_dir, monkeypatch):
+    """A locked run re-checks the engine (credentials) before reuse.
+
+    ``run start`` re-runs preflight against the existing lock. Before this check,
+    a lock prepared in a shell that had OPENROUTER_API_KEY reported ``prepared``
+    in a shell without it, and every document then failed classification with
+    a ValueError while the run still finished as ``done``.
+    """
+    spec = _run_spec(tmp_path)
+    assert preflight.preflight(spec, offline=True, live=False)["status"] == "prepared"
+    monkeypatch.setattr(preflight, "_engine_errors", lambda _spec: ["judge: set OPENROUTER_API_KEY"])
+    report = preflight.preflight(spec, offline=True, live=False)
+    assert report["status"] == "failed"
+    check = next(c for c in report["checks"] if c["name"] == "engine_spec")
+    assert check["ok"] is False and "OPENROUTER_API_KEY" in check["detail"]
+
+
+@pytest.mark.parametrize("mock, key, expect_error", [
+    (False, "", True), (False, "sk-test", False), (True, "", False),
+], ids=["live-keyless", "live-keyed", "mock"])
+def test_openrouter_engine_needs_the_key_without_routes(mock, key, expect_error, tmp_path, monkeypatch):
+    """A bare openrouter engine (no agent routes, no reviewer) still needs its key."""
+    spec = _run_spec(tmp_path)
+    spec = spec.model_copy(update={
+        "engine": spec.engine.model_copy(update={"kind": "openrouter", "modal": None}),
+        "job": spec.job.model_copy(update={"mock": mock}),
+        "agent_routes": {}, "reviewer": None,
+    })
+    monkeypatch.setenv("OPENROUTER_API_KEY", key)
+    errors = preflight._engine_errors(spec)
+    assert any("OPENROUTER_API_KEY" in e for e in errors) is expect_error
+
+
+def _pipeline_spec(tmp_path, run_id, *, trace_reads):
+    spec = _run_spec(tmp_path, run_id=run_id)
+    spec.task = "pipeline"
+    spec.job.mock = True
+    spec.job.trace_reads = trace_reads
+    return spec
+
+
+def test_toggling_trace_reads_on_a_prepared_run_is_reported_not_silently_ignored(tmp_path, job_data_dir):
+    """job.trace_reads is not hashed, so the lock keeps its value; preflight must say so."""
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    first = preflight.preflight(_pipeline_spec(tmp_path, "pf-trace-reads", trace_reads=True), offline=True)
+    assert first["status"] == "prepared", first
+    assert not [c for c in first["checks"] if c["name"] == "trace_reads"]
+
+    toggled = _pipeline_spec(tmp_path, "pf-trace-reads", trace_reads=False)
+    assert toggled.spec_hash() == _pipeline_spec(tmp_path, "pf-trace-reads", trace_reads=True).spec_hash()
+    second = preflight.preflight(toggled, offline=True)
+    assert second["status"] == "prepared" and second["spec_hash"] == first["spec_hash"]
+    notes = [c for c in second["checks"] if c["name"] == "trace_reads"]
+    assert len(notes) == 1 and notes[0]["ok"] is True
+    assert "keeps true" in notes[0]["detail"] and "--force" in notes[0]["detail"]
+    assert RunStore(run_dir("pf-trace-reads")).read_lock()["job"]["trace_reads"] is True  # the lock won
+
+    # An unchanged value stays quiet, and --force really applies the new one.
+    same = preflight.preflight(_pipeline_spec(tmp_path, "pf-trace-reads", trace_reads=True), offline=True)
+    assert not [c for c in same["checks"] if c["name"] == "trace_reads"]
+    forced = preflight.preflight(toggled, offline=True, force=True)
+    assert forced["status"] == "prepared" and not [c for c in forced["checks"] if c["name"] == "trace_reads"]
+    assert RunStore(run_dir("pf-trace-reads")).read_lock()["job"]["trace_reads"] is False
+
+
+def test_a_lock_without_the_trace_reads_key_counts_as_recording(tmp_path, job_data_dir):
+    """Locks written before the switch existed record by default; only a false spec value differs."""
+    from mailroom_sandbox.job.checkpoint import RunStore
+
+    assert preflight.preflight(_pipeline_spec(tmp_path, "pf-trace-old", trace_reads=True), offline=True)["status"] == "prepared"
+    store = RunStore(run_dir("pf-trace-old"))
+    lock = json.loads(store.lock_path.read_text())
+    del lock["job"]["trace_reads"]
+    store.lock_path.write_text(json.dumps(lock, indent=2, sort_keys=True))
+    on = preflight.preflight(_pipeline_spec(tmp_path, "pf-trace-old", trace_reads=True), offline=True)
+    off = preflight.preflight(_pipeline_spec(tmp_path, "pf-trace-old", trace_reads=False), offline=True)
+    assert not [c for c in on["checks"] if c["name"] == "trace_reads"]
+    assert [c for c in off["checks"] if c["name"] == "trace_reads"]
+
+
+@pytest.mark.span_mirror_sdk
+def test_a_paid_endpoint_run_needs_the_span_mirror_sdk(tmp_path, monkeypatch):
+    """The gate audit fails without data/traces/<run_id>.spans.jsonl.gz, so refuse before spend."""
+    base = _run_spec(tmp_path)
+    paid = base.model_copy(update={"job": base.job.model_copy(update={"mock": False})})
+    monkeypatch.setattr(preflight, "find_spec", lambda name: None)
+    report = {"status": "prepared", "checks": []}
+    assert preflight._span_mirror_failure(paid, report) is report
+    assert report["status"] == "failed"
+    check = report["checks"][0]
+    assert check["name"] == "trace_sink" and not check["ok"] and "observability" in check["detail"]
+    # a mock run and a Modal-hosted run do not write the local mirror here
+    assert preflight._span_mirror_failure(base, {"status": "prepared", "checks": []}) is None
+    modal = paid.model_copy(update={"job": paid.job.model_copy(update={"mode": "modal"})})
+    assert preflight._span_mirror_failure(modal, {"status": "prepared", "checks": []}) is None
+    # a missing parent package raises from find_spec instead of returning None
+    def raising(name):
+        raise ModuleNotFoundError(name)
+    monkeypatch.setattr(preflight, "find_spec", raising)
+    assert preflight._span_mirror_failure(paid, {"status": "prepared", "checks": []}) is not None
+    monkeypatch.setattr(preflight, "find_spec", lambda name: object())
+    assert preflight._span_mirror_failure(paid, {"status": "prepared", "checks": []}) is None
+
+
+@pytest.mark.span_mirror_sdk
+def test_doctor_reports_the_span_mirror_sdk(monkeypatch):
+    from mailroom_sandbox.services import doctor
+
+    monkeypatch.setattr(preflight, "find_spec", lambda name: None)
+    row = doctor._span_mirror()
+    assert row.state == "warn" and "observability" in row.hint
+    monkeypatch.setattr(preflight, "find_spec", lambda name: object())
+    assert doctor._span_mirror().state == "ok"

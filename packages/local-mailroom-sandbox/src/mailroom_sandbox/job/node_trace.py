@@ -54,6 +54,7 @@ NODE_AGENTS: dict[str, str | None] = {
     "retry_extract": "specialist",
     "judge_verify": "judge",
     "arbiter": "arbiter",
+    "classification_arbiter": "arbiter",  # ClassificationArbiterAgent: agent_name "arbiter", the arbiter route and model
     "human_review": None,
     "boss_escalation": "boss",
     "compile_report": None,
@@ -98,23 +99,45 @@ def normalize_decision(raw: Any) -> dict[str, Any] | None:
     }
 
 
+def _extraction_confidence(node: str, out: dict[str, Any]) -> dict[str, Any] | None:
+    """The self-reported confidence the judge gate routes on (calibration evidence)."""
+    if node not in ("extract", "retry_extract") or _prob(out.get("extraction_confidence")) is None:
+        return None
+    return normalize_decision({"question": "extraction_confidence", "type": "score",
+                               "answer": None, "p": out["extraction_confidence"]})
+
+
 def decisions_for(node: str, out: dict[str, Any]) -> list[dict[str, Any]]:
     """Normalized decisions a node's state update records."""
     native = out.get("decisions")
     if isinstance(native, list):
-        return [d for d in (normalize_decision(r) for r in native[:MAX_DECISIONS]) if d]
+        found = [d for d in (normalize_decision(r) for r in native[:MAX_DECISIONS]) if d]
+        gate = _extraction_confidence(node, out)
+        if gate and not any(d["question"] == "extraction_confidence" for d in found):
+            found.append(gate)
+        return found
     raw: dict[str, Any] | None = None
     if node in ("classify", "retry_classify") and out.get("doc_type"):
         raw = {"question": "doc_type", "type": "choice", "answer": out["doc_type"],
                "p": out.get("classification_confidence")}
     elif node == "review_classify" and out.get("review_verdict"):
+        # The reviewer's own confidence; classification_confidence is only written when it sends
+        # the document on to extraction, and is the sorter's when it does not.
+        p = out.get("reviewer_confidence")
         raw = {"question": "sorter_review", "type": "choice", "answer": out["review_verdict"],
-               "p": out.get("classification_confidence")}
+               "p": p if p is not None else out.get("classification_confidence")}
+    elif node == "classification_arbiter" and out.get("classification_arbiter_decision"):
+        raw = {"question": "classification_route", "type": "choice",
+               "answer": out["classification_arbiter_decision"],
+               "p": out.get("classification_arbiter_confidence")}
     elif node == "judge_verify" and out.get("judge_verdict"):
         raw = {"question": "extraction_verdict", "type": "score", "answer": out["judge_verdict"],
                "expected": out.get("judge_score")}
     elif node == "arbiter" and out.get("arbiter_decision"):
         raw = {"question": "arbiter_route", "type": "choice", "answer": out["arbiter_decision"]}
+    elif node in ("extract", "retry_extract"):
+        gate = _extraction_confidence(node, out)
+        return [gate] if gate else []
     elif node == "boss_escalation" and out.get("review_decision"):
         raw = {"question": "conflict_ruling", "type": "choice", "answer": out["review_decision"]}
     decision = normalize_decision(raw)
@@ -128,6 +151,16 @@ def agent_for(node: str, doc_type: str | None) -> str | None:
 
         return SPECIALISTS.get(str(doc_type or "")) or "specialist"
     return agent
+
+
+def _read_ranges_call(fn: str, *args: Any) -> None:
+    """Call a ``read_ranges`` hook; the tracker must never raise because of read ranges."""
+    try:
+        from mailroom_sandbox.job import read_ranges
+
+        getattr(read_ranges, fn)(*args)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 class NodeTracker(BaseCallbackHandler):
@@ -165,6 +198,7 @@ class NodeTracker(BaseCallbackHandler):
             self._step += 1
             self._open[run_id] = (node, time.monotonic())
             step = self._step
+        _read_ranges_call("_enter_node", node)
         self._emit(node, "running", step=step)
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, **kwargs: Any) -> None:
@@ -174,6 +208,11 @@ class NodeTracker(BaseCallbackHandler):
             return
         node, t0 = opened
         out = outputs if isinstance(outputs, dict) else {}
+        if node == "intake":
+            text = out.get("doc_text")
+            if isinstance(text, str) and text:
+                _read_ranges_call("set_working_text", text)
+        _read_ranges_call("_exit_node", node)
         if out.get("doc_type"):
             self.doc_type = str(out["doc_type"])
         self._emit(node, "done", ms=round((time.monotonic() - t0) * 1000, 1),
@@ -185,6 +224,7 @@ class NodeTracker(BaseCallbackHandler):
         if opened is None:
             return
         node, t0 = opened
+        _read_ranges_call("_exit_node", node)
         ms = round((time.monotonic() - t0) * 1000, 1)
         if type(error).__name__ == "GraphInterrupt":
             # interrupt() parks the document for a human; it is a pause, not a failure.
@@ -210,6 +250,17 @@ def track_nodes(doc_id: str, sink: Callable[[dict[str, Any]], None], *,
         yield tracker
     finally:
         _TRACKER.reset(token)
+
+
+def note_node(node: str, status: str, **extra: Any) -> None:
+    """Report one node record for the document tracked in this context (a no-op outside ``track_nodes``).
+
+    For a step the graph does not run, such as L5's near-empty review, so the document still has the
+    ``nodes.jsonl`` record the gate audit requires.
+    """
+    tracker = _TRACKER.get()
+    if tracker is not None:
+        tracker._emit(node, status, **extra)
 
 
 class NodeTotals:

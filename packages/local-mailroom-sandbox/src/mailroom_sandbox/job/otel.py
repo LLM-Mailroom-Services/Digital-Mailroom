@@ -144,15 +144,23 @@ def locked_pipeline_provider(lock: dict[str, Any]) -> Iterator[str]:
     installed, and every chat call fails.
     """
     provider = pipeline_provider((lock.get("trace") or {}).get("sink"))
-    saved = os.environ.get("OBSERVABILITY_PROVIDER")
-    os.environ["OBSERVABILITY_PROVIDER"] = provider
+    # ``sink: none`` keeps traces local (the run's spans mirror under data/traces/). The vendored
+    # pipeline still builds a real Langfuse client whenever LANGFUSE_SECRET_KEY is set, and that
+    # client exports to LANGFUSE_HOST (localhost:3000 by default) and retries at exit; switching
+    # the SDK's tracing off keeps a sink-agnostic run from contacting any trace backend.
+    env = {"OBSERVABILITY_PROVIDER": provider}
+    if provider == "none":
+        env["LANGFUSE_TRACING_ENABLED"] = "false"
+    saved = {key: os.environ.get(key) for key in env}
+    os.environ.update(env)
     try:
         yield provider
     finally:
-        if saved is None:
-            os.environ.pop("OBSERVABILITY_PROVIDER", None)
-        else:
-            os.environ["OBSERVABILITY_PROVIDER"] = saved
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def resolve_sink(
@@ -278,6 +286,45 @@ def current_context(tracer: Any) -> Any:
         return otelcontext.get_current()
     except Exception:
         return None
+
+
+def record_span(
+    tracer: Any,
+    name: str,
+    *,
+    parent: Any = None,
+    start_ns: int,
+    end_ns: int,
+    attrs: dict[str, Any] | None = None,
+    error: str | None = None,
+) -> Any:
+    """Emit an already-finished span with explicit times; return a Context for its children.
+
+    Whole-run tasks learn a document's timing only after it finishes, so their
+    ``job.item`` / ``job.node`` spans are recorded after the fact. ``None`` without
+    a tracer (network-free no-op). Attributes keep their scalar type; others are
+    stringified, and ``None`` values are dropped. ``error`` marks the span ERROR.
+    """
+    if tracer is None:
+        return None
+    try:
+        from opentelemetry import trace as oteltrace
+    except Exception:
+        return None
+    span = tracer.start_span(name, context=parent, start_time=int(start_ns))
+    for key, value in (attrs or {}).items():
+        if value is None:
+            continue
+        try:
+            span.set_attribute(key, value if isinstance(value, (bool, int, float, str)) else str(value))
+        except Exception as exc:  # an unusable attribute must not drop the span
+            _log.debug("span %s: attribute %s not recorded: %s", name, key, exc)
+    if error:
+        from opentelemetry.trace import Status, StatusCode
+
+        span.set_status(Status(StatusCode.ERROR, str(error)[:512]))
+    span.end(end_time=max(int(end_ns), int(start_ns)))
+    return oteltrace.set_span_in_context(span, parent)
 
 
 @contextmanager

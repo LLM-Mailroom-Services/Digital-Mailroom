@@ -222,7 +222,10 @@ def test_score_emit_resolves_runbook_group_without_group_token(tmp_path, monkeyp
     assert emitted["record"] is record
 
 
-from mailroom_sandbox.job.spec import FAMILY_HF_REVISION as REV  # noqa: E402
+from mailroom_sandbox.job.spec import FAMILY_HF_REVISION as REV, LEGACY_FAMILY_HF_REVISIONS  # noqa: E402
+
+# The committed SAND-32 serving fixtures were measured on v9.1 and keep that revision.
+FIXTURE_REV = LEGACY_FAMILY_HF_REVISIONS["v9.1"][0]
 
 
 def _fixture_comparison():
@@ -247,7 +250,7 @@ def test_local_vs_api_scorecard_uses_run_group(tmp_path, monkeypatch):
     path = tmp_path / "reports" / "scores" / "SAND-32" / "scores.jsonl"
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert {r["run_id"] for r in rows} == {"sand32-s3-corr50:local", "sand32-s3-corr50:api"}
-    assert all(r["metadata"]["provenance"]["dataset_revision"] == REV for r in rows)
+    assert all(r["metadata"]["provenance"]["dataset_revision"] == FIXTURE_REV for r in rows)
 
 
 def test_local_vs_api_scorecard_uses_locked_metadata_when_run_id_has_no_group(tmp_path, monkeypatch):
@@ -306,17 +309,16 @@ def test_dojo_pin_matches_current_vendored_snapshot():
     from mailroom_sandbox import cli as cli_mod
 
     pins = {name: (ref, sha) for name, ref, _url, sha in cli_mod._VENDOR_PINS}
-    # Fetched by exact commit (the v0.27.2 release) until the tag is on GitHub.
     assert pins["llm-dojo-scoring"] == (
-        "1cd4aba76d82eea20c6e8dfcc0d760881bf84924",
-        "1cd4aba76d82eea20c6e8dfcc0d760881bf84924",
-    ), "dojo must consume the v0.27.2 release"
+        "7d69bbda9d1f2bfee1e3d78b5bca0a97dcb8df1e",
+        "7d69bbda9d1f2bfee1e3d78b5bca0a97dcb8df1e",
+    ), "dojo must consume 7d69bbd (main after #185, untagged; package version 0.30.1)"
     assert pins["llm-dojo-scoring"][1] in vendor_md
     # The snapshot's own version, read from its tree: DOJO_SRC may put a different
     # checkout first on sys.path, and that override is supported (source "env").
     snapshot_init = (vendor / "llm_dojo_scoring" / "__init__.py").read_text(encoding="utf-8")
     snapshot_version = re.search(r'^__version__ = "([^"]+)"', snapshot_init, re.M)
-    assert snapshot_version is not None and snapshot_version.group(1) == "0.27.2"
+    assert snapshot_version is not None and snapshot_version.group(1) == "0.30.1"
     # the new per-subclass machinery is actually IN the snapshot
     import llm_dojo_scoring.corporate_record_schema as crs
 
@@ -331,9 +333,9 @@ def test_dojo_pin_matches_current_vendored_snapshot():
     if choice.source == "vendored":
         assert str(vendor.resolve()) in sys.path, "vendored dojo must be on sys.path"
         assert str(Path(dojo.__file__).resolve()).startswith(str(vendor.resolve()))
-        assert dojo.__version__ == "0.27.2"
+        assert dojo.__version__ == "0.30.1"
     elif choice.source == "installed":
-        assert choice.version == "0.27.2" and dojo_source._origin_mismatch() is None
+        assert choice.version == "0.30.1" and dojo_source._origin_mismatch() is None
         assert not str(Path(dojo.__file__).resolve()).startswith(str(vendor.resolve()))
     version = re.match(r"(\d+)\.(\d+)", dojo.__version__)
     assert version is not None

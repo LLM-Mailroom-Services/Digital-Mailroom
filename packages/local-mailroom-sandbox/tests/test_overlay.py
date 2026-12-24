@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from mailroom_sandbox.overlay import (
     build_merged_taxonomy,
     deep_merge,
@@ -105,13 +107,12 @@ def test_agent_model_surgical_override():
 
 
 def test_parse_agent_models_rejects_bare_name():
+    import pytest
+
     from mailroom_sandbox.overlay import parse_agent_models
 
-    try:
+    with pytest.raises(ValueError):
         parse_agent_models(["sorter"])
-    except ValueError:
-        return
-    raise AssertionError("expected ValueError")
 
 
 def test_serving_family():
@@ -240,3 +241,44 @@ def test_patched_config_path_does_not_become_the_next_base(tmp_path):
         assert "Qwen/Qwen3-8B-AWQ" not in mapping.values()
     finally:
         cfg.CONFIG_PATH = original
+
+
+def test_load_yaml_cache_returns_isolated_copies_and_reparses_edits(tmp_path):
+    from mailroom_sandbox import overlay
+
+    path = tmp_path / "t.yaml"
+    path.write_text("a: {b: 1}\n", encoding="utf-8")
+    first = overlay.load_yaml(path)
+    first["a"]["b"] = 99
+    assert overlay.load_yaml(path) == {"a": {"b": 1}}  # mutation never leaks into the cache
+
+    path.write_text("a: {b: 2}\n", encoding="utf-8")
+    assert overlay.load_yaml(path) == {"a": {"b": 2}}  # keyed on content, so edits re-parse
+
+    path.write_text("- 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Expected mapping"):
+        overlay.load_yaml(path)
+    with pytest.raises(FileNotFoundError):
+        overlay.load_yaml(tmp_path / "missing.yaml")
+
+
+def test_write_runtime_taxonomy_replaces_the_file_atomically(tmp_path, monkeypatch):
+    """The file is swapped in whole (os.replace), so no reader sees a partial write; no temp is left."""
+    import os
+
+    from mailroom_sandbox import overlay
+
+    dest = tmp_path / "taxonomy.yaml"
+    dest.write_text("old: 1\n", encoding="utf-8")
+    replaced = []
+    real_replace = os.replace
+
+    def spy(src, dst):
+        assert dest.read_text(encoding="utf-8") == "old: 1\n"  # untouched until the swap
+        replaced.append((src, dst))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(overlay.os, "replace", spy)
+    assert overlay.write_runtime_taxonomy({"new": 2}, dest) == dest
+    assert overlay.load_yaml(dest) == {"new": 2}
+    assert len(replaced) == 1 and list(tmp_path.iterdir()) == [dest]

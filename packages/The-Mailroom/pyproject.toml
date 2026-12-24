@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "the-mailroom"
 version = "0.5.1"
-description = "Pixel-art visualization console for the llm-mailroom multi-agent pipeline — Langfuse is the sole source of truth."
+description = "Trace-backend-neutral visual console for the llm-mailroom pipeline — Phoenix, Langfuse and conformant adapters."
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110",
@@ -19,23 +19,23 @@ dependencies = [
 
 [project.optional-dependencies]
 # Canonical offline scoring; default display dependencies remain light.
-# v0.24.2 plus the interim zero-token fix is pinned by commit; the tag is movable.
-eval = ["llm-dojo-scoring @ git+https://github.com/Exios66/llm-dojo-scoring.git@718e326c1fe5a49b3f1cfd43a3ac10c73e7e01a4"]
+# Dojo v0.28.1, matched to the adopted producer and pinned by immutable commit.
+eval = ["llm-dojo-scoring @ git+https://github.com/Exios66/llm-dojo-scoring.git@00a2a7f7b058a4ade06b027c2afbd8b03bea6a5f"]
 # Full development tests exercise offline evaluation with the canonical engine.
-dev = ["the-mailroom[eval]", "pytest>=8.0", "httpx>=0.27", "bcrypt", "PyJWT", "watchdog"]
-# Pinned llm-mailroom (PyPI / dist name: mailroom) @ reviewed source 1a1ec3dfb4e71f615f5d34f6198f9d06fd8c26dd
-# (package 0.8.1; mailroom-dataset tag v9.1, llm-dojo-scoring v0.24.2 plus
-#  the interim post-release commit 718e326c1fe5a49b3f1cfd43a3ac10c73e7e01a4). Pulls
+dev = ["the-mailroom[eval]", "pytest>=8.0", "pytest-asyncio>=0.23", "httpx>=0.27", "bcrypt", "PyJWT", "watchdog"]
+# Pinned llm-mailroom (PyPI / dist name: mailroom) @ reviewed source 41581508f5a29c6a5eee1ed0909fa24b526801ea
+# (package 0.9.3; mailroom-dataset tag v9.1, llm-dojo-scoring v0.28.1
+#  at 00a2a7f7b058a4ade06b027c2afbd8b03bea6a5f). Pulls
 # langgraph, Phoenix, and llm-dojo-scoring — the visualizer display path never imports
 # those. Contract helpers live in mailroom_ui/producer.py
 # (pipeline.review_resolve, schemas.manifest). Install with:
 #   pip install -e ".[pipeline]"
 pipeline = [
-    "mailroom @ git+https://github.com/Exios66/llm-mailroom.git@1a1ec3dfb4e71f615f5d34f6198f9d06fd8c26dd",
+    "mailroom @ git+https://github.com/Exios66/llm-mailroom.git@41581508f5a29c6a5eee1ed0909fa24b526801ea",
     "structlog>=24.0",
     "pyyaml>=6.0",
 ]
-# Operator desk (auth / archive / bin observer). Display path stays Langfuse.
+# Operator desk (auth / archive / bin observer). Display stays trace-backed.
 # bcrypt + PyJWT preferred; stdlib pbkdf2/HMAC fallbacks exist without them.
 operator = [
     "bcrypt",
@@ -56,6 +56,9 @@ mailroom-observer = "operator_desk.observer:run"
 
 [tool.setuptools.packages.find]
 include = ["mailroom_ui*", "server*", "tui*", "operator_desk*"]
+
+[tool.setuptools.package-data]
+mailroom_ui = ["contract/*.json"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

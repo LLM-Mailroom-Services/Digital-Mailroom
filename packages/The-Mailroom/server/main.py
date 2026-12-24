@@ -30,7 +30,6 @@ from mailroom_ui.langfuse_source import (
 )
 from mailroom_ui.metrics import compute_metrics
 from mailroom_ui.models import PipelineRun, SessionSummary
-from mailroom_ui.multi_source import MultiSource
 from mailroom_ui.pipeline_ops import fetch_pipeline_ops
 from mailroom_ui.review_actions import (
     ReviewActionError,
@@ -44,16 +43,13 @@ from mailroom_ui.review_actions import (
     review_context,
 )
 from mailroom_ui.trace_cache import (
-    CACHE_SOURCE,
     cache_status,
-    load_run,
-    load_traces,
     persist_metrics,
     persist_run,
     snapshot_bundle,
 )
 from mailroom_ui.pipeline_schema import DOC_CLASSES, DOC_SUBCLASS_BY_CLASS
-from mailroom_ui.phoenix_source import PhoenixSource
+from mailroom_ui.source_registry import available_sources, build_source, selector_key
 from mailroom_ui.producer import producer_status
 from mailroom_ui.sources import TraceSourceUnavailable
 from mailroom_ui.env import env_float, env_int
@@ -83,8 +79,6 @@ def _edition() -> str:
 
 def _platform() -> str:
     """Deploy host tag for /health + /api/meta (deploy verification)."""
-    if os.environ.get("RAILWAY_SERVICE_NAME") or os.environ.get("RAILWAY_DEPLOY_ID"):
-        return "railway"
     if os.environ.get("RENDER_INSTANCE_ID"):
         return "render"
     if os.environ.get("FLY_APP_NAME"):
@@ -101,7 +95,7 @@ def _build_sha() -> str:
 
 API_ENDPOINTS = [
     {"method": "GET", "path": "/api/health", "desc": "source reachability (Langfuse / cache)"},
-    {"method": "GET", "path": "/health", "desc": "platform liveness (Railway / Fly / Docker; no Langfuse call)"},
+    {"method": "GET", "path": "/health", "desc": "platform liveness (HF Space / Fly / Docker; no Langfuse call)"},
     {"method": "GET", "path": "/api/traces", "desc": "recent runs (light); ?since=&limit=&stage=&environment="},
     {"method": "GET", "path": "/api/traces/{trace_id}", "desc": "full run detail (spans/generations/scores)"},
     {"method": "GET", "path": "/api/metrics", "desc": "window aggregates; ?since="},
@@ -115,7 +109,7 @@ API_ENDPOINTS = [
     {"method": "POST", "path": "/api/debug/client", "desc": "store a browser debug dump for the next agent pull"},
     {"method": "GET", "path": "/api/pipeline", "desc": "producer watcher/inbox liveness (MAILROOM_PIPELINE_URL)"},
     {"method": "GET", "path": "/api/review/context", "desc": "producer catalog+audit for a review item; ?trace_id=&filename=&doc_id="},
-    {"method": "POST", "path": "/api/review/resolve", "desc": "proxy approve/reject/record/requeue/complete (+ doc_type mapped to override_doc_type) to llm-mailroom /v1"},
+    {"method": "POST", "path": "/api/review/resolve", "desc": "proxy resolution=approve_as_is|correct|reclassify|reject or legacy approve/reject/record/requeue/complete (+ doc_type mapped to override_doc_type) to llm-mailroom /v1"},
     {"method": "GET", "path": "/api/review/source", "desc": "parked document text from producer (lookup fallback if no /documents/{id}/source); ?trace_id=&filename=&doc_id=&download=1"},
     {"method": "GET", "path": "/api/review/audit", "desc": "hash-chained producer audit; ?doc_id="},
     {"method": "POST", "path": "/api/inbox/enqueue", "desc": "proxy multipart file to producer POST /v1/upload (503 until MAILROOM_PIPELINE_URL)"},
@@ -127,19 +121,12 @@ API_ENDPOINTS = API_ENDPOINTS + list(OPERATOR_ENDPOINTS)
 
 
 def _build_default_source() -> object:
-    """MAILROOM_SOURCE selector: langfuse (default) | phoenix | both."""
-    which = os.environ.get("MAILROOM_SOURCE", "langfuse").strip().lower()
+    """MAILROOM_SOURCE: one registered adapter name or a comma-separated list
+    (``langfuse`` default; ``both`` = ``langfuse,phoenix``). See
+    mailroom_ui/source_registry.py."""
     # List/obs TTL follows the poll interval so a just-created trace is
     # visible on the next snapshot instead of sitting behind a longer cache.
-    ttl = max(0.0, POLL_INTERVAL)
-    if which == "phoenix":
-        return PhoenixSource(cache_ttl=ttl)
-    if which in ("both", "multi", "all"):
-        return MultiSource([
-            LangfuseSource(cache_ttl=ttl, poll_cache_ttl=ttl),
-            PhoenixSource(cache_ttl=ttl),
-        ])
-    return LangfuseSource(cache_ttl=ttl, poll_cache_ttl=ttl)
+    return build_source(cache_ttl=max(0.0, POLL_INTERVAL))
 
 
 def create_app(source: Optional[object] = None) -> FastAPI:
@@ -218,10 +205,10 @@ def create_app(source: Optional[object] = None) -> FastAPI:
     app.add_middleware(DebugLogMiddleware, recorder=debug_log)
 
     @app.exception_handler(TraceSourceUnavailable)
-    async def langfuse_down_handler(request, exc):
+    async def trace_source_down_handler(request, exc):
         return JSONResponse(
             status_code=503,
-            content={"error": "langfuse unavailable", "detail": str(exc)},
+            content={"error": "trace source unavailable", "detail": str(exc)},
         )
 
     # V-18: any other server error must come back as JSON with a detail the
@@ -240,6 +227,10 @@ def create_app(source: Optional[object] = None) -> FastAPI:
         )
 
     def _health_payload():
+        """Return source health with cache and operator diagnostics when available.
+
+        A saved snapshot does not change the source's health status.
+        """
         payload = src.health()
         cache = cache_status()
         if isinstance(payload, dict):
@@ -248,23 +239,13 @@ def create_app(source: Optional[object] = None) -> FastAPI:
             payload["mailroom"] = producer_status()
             payload["operator"] = operator_status()
             payload["cache"] = cache
-            if not payload.get("ok") and cache.get("has_snapshot"):
-                # The lamp stays lit so the floor keeps its last snapshot, but
-                # the payload says plainly that the live source is down.
-                payload["ok"] = True
-                payload["stale"] = True
-                payload["degraded"] = True
-                payload["live_ok"] = False
-                payload["source"] = CACHE_SOURCE
-                payload["cached_at"] = cache.get("cached_at")
-                payload["cached_trace_count"] = cache.get("cached_trace_count")
         return payload
 
     @app.get("/api/health")
     def health():
         return _health_payload()
 
-    # Platform probes (Railway / Fly / Render / Docker HEALTHCHECK) expect a
+    # Platform probes (HF Space / Fly / Render / Docker HEALTHCHECK) expect a
     # fast 2xx without depending on Langfuse. MAILROOM CLOSED is a valid UI
     # state — the process is still alive. Use /api/health for source status.
     @app.get("/health")
@@ -284,23 +265,12 @@ def create_app(source: Optional[object] = None) -> FastAPI:
         stage: Optional[str] = None,
         environment: Optional[str] = None,
     ):
-        try:
-            runs = _recent(src, since, limit)
-        except TraceSourceUnavailable:
-            cached = load_traces()
-            if cached:
-                rows = list(cached.get("runs") or [])
-                if stage:
-                    rows = [r for r in rows if r.get("stage") == stage]
-                if environment:
-                    rows = [r for r in rows if r.get("environment") == environment]
-                return {
-                    "count": len(rows),
-                    "source": CACHE_SOURCE,
-                    "cached_at": cached.get("cached_at"),
-                    "runs": rows[:limit],
-                }
-            raise
+        """Return recent live runs, optionally filtered by stage and environment.
+
+        ``since`` is a lookback in seconds. Source unavailability propagates
+        to the app's 503 handler; cached snapshots are not used for this read.
+        """
+        runs = _recent(src, since, limit)
         if stage:
             runs = [r for r in runs if r.stage.value == stage]
         if environment:
@@ -316,17 +286,16 @@ def create_app(source: Optional[object] = None) -> FastAPI:
 
     @app.get("/api/traces/{trace_id}")
     def trace_detail(trace_id: str):
-        # Live source first: the disk snapshot used to win whenever it held
-        # spans, so late scores (offline judge, eval_pipeline) never reached
-        # the inspector — even across restarts. The snapshot is only the
-        # outage fallback, and says so.
+        """Return live trace detail and attempt to save it for snapshot export.
+
+        Return 404 when the trace is absent. Source unavailability propagates
+        to the app's 503 handler rather than returning cached detail.
+        """
         try:
+            # Skip the source's run cache: it would answer 200 during an outage.
+            run = src.get_run(trace_id, force_refresh=True)
+        except TypeError:  # an adapter whose get_run takes only the trace id
             run = src.get_run(trace_id)
-        except TraceSourceUnavailable:
-            cached = load_run(trace_id)
-            if cached:
-                return {**cached, "source": CACHE_SOURCE, "stale": True}
-            raise
         if run is None:
             return JSONResponse(status_code=404, content={"error": "trace not found"})
         detail = _serialize(run, full=True)
@@ -390,7 +359,7 @@ def create_app(source: Optional[object] = None) -> FastAPI:
         # Prefer the poller's already-enriched window. A 50-doc pilot used to
         # N+1 get_session_traces × get_run and time out against Langfuse.
         desk = [
-            r for r in (hub.runs or [])
+            r for r in (hub.runs if not hub.stale else [])
             if (r.session_id or r.matter_id) == session_id
         ]
         if not desk:
@@ -447,8 +416,14 @@ def create_app(source: Optional[object] = None) -> FastAPI:
         return review_context(trace_id=trace_id, filename=filename, doc_id=doc_id, timeout=4.0)
 
     @app.post("/api/review/resolve")
-    def review_resolve_ep(payload: dict[str, Any], _operator=Depends(write_guard)):
+    def review_resolve_ep(payload: dict[str, Any], operator=Depends(write_guard)):
         """Proxy a human review decision to llm-mailroom. Browser never holds the token."""
+        # llm-mailroom PR #203: the human decision is data. ``resolution`` is
+        # preferred; ``decision`` + ``disposition`` stay for older producers.
+        # The authenticated operator login names the reviewer on the producer
+        # audit chain; an unauthenticated loopback desk falls back to the
+        # request's own label, then to the producer default.
+        reviewer = str(getattr(operator, "username", "") or payload.get("reviewer") or "")
         try:
             return resolve_review(
                 decision=str(payload.get("decision") or ""),
@@ -461,6 +436,10 @@ def create_app(source: Optional[object] = None) -> FastAPI:
                 doc_subclass=str(payload.get("doc_subclass") or ""),
                 override_doc_type=str(payload.get("override_doc_type") or ""),
                 extracted_data=payload.get("extracted_data"),
+                resolution=str(payload.get("resolution") or ""),
+                field_corrections=payload.get("field_corrections"),
+                reviewer=reviewer,
+                reject_reason=str(payload.get("reject_reason") or ""),
             )
         except ReviewActionError as exc:
             return JSONResponse(
@@ -622,7 +601,8 @@ def create_app(source: Optional[object] = None) -> FastAPI:
 
     def _debug_source_payload() -> dict:
         info: dict = {
-            "selector": os.environ.get("MAILROOM_SOURCE", "langfuse"),
+            "selector": selector_key(),
+            "registered_sources": sorted(available_sources()),
             "sources": _source_names(src).split("+"),
             "debug_stdout": debug_log.verbose,
             "poll_interval_s": POLL_INTERVAL,
@@ -709,7 +689,7 @@ def create_app(source: Optional[object] = None) -> FastAPI:
             hub.disconnect(ws)
 
     def _operator_runs():
-        if hub.runs:
+        if hub.runs and not hub.stale:
             return list(hub.runs)
         return list_recent_runs(
             src, since=_utcnow() - timedelta(seconds=RECENT_WINDOW), limit=TRACE_LIMIT
@@ -775,19 +755,20 @@ def _recent(src: LangfuseSource, since: int, limit: int) -> list[PipelineRun]:
 
 
 def _desk_runs(src, hub: PollHub, *, since_seconds: int, limit: int) -> list[PipelineRun]:
-    """Enriched runs for METRICS / SESSIONS / REVIEW.
+    """Runs for METRICS / SESSIONS / REVIEW.
 
-    The poller already called get_run() for the live window. Reusing that
-    list keeps those desks instant and leaves the inspector able to fetch
-    /api/traces/{id} instead of waiting behind a sequential Langfuse walk.
-    Fall back to the cheap trace-list (light runs) when the poller has not
-    produced a snapshot yet — never enriched_recent_runs, which N+1s get_run
-    and hung a 50-doc SESSIONS load.
+    The poller's live window may contain enriched runs. Reusing that list
+    leaves the inspector able to fetch /api/traces/{id} instead of waiting
+    behind a sequential Langfuse walk.
+    Use the cheap trace-list (light runs) when the poller is stale or has no
+    runs in the requested window. ``since_seconds`` is a lookback in seconds;
+    source errors from the list read propagate to the caller. This avoids
+    enriched_recent_runs, which N+1s get_run and hung a 50-doc SESSIONS load.
     """
     cutoff = _utcnow() - timedelta(seconds=since_seconds)
     cached = [r for r in (hub.runs or [])
               if (r.updated_at or r.created_at or cutoff) >= cutoff]
-    if cached:
+    if cached and not hub.stale:
         return cached[:limit]
     # Never N+1 Langfuse here. A 50-doc window used to hang SESSIONS/REVIEW
     # for minutes while the poller was still filling hub.runs. Light list
@@ -844,10 +825,10 @@ def _dt(value) -> Optional[datetime]:
 
 
 def listen_port(default: int = 8001) -> int:
-    """Prefer platform ``PORT`` (Railway / Fly / Render) over ``MAILROOM_PORT``.
+    """Prefer platform ``PORT`` (Fly / Render / any container host) over ``MAILROOM_PORT``.
 
     Hugging Face Spaces and the Observatory image bake ``MAILROOM_PORT=7860``.
-    Listening on that while the edge proxies ``$PORT`` is the usual Railway
+    Listening on that while the edge proxies ``$PORT`` is the usual container-host
     crash-loop failure mode — same contract as llm-mailroom's API.
     """
     platform = (os.environ.get("PORT") or "").strip()

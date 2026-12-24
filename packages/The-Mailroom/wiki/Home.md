@@ -15,8 +15,8 @@ These five source repositories are integrated by
 [Digital-Mailroom](https://github.com/LLM-Mailroom-Services/Digital-Mailroom).
 The visualizer reads their Langfuse traces.
 
-Optional `[eval]` and `[pipeline]` installs share published Dojo `v0.24.2` at immutable commit `4740d768`.
-The producer code pin is dist `mailroom` at `1a1ec3dfb4e71f615f5d34f6198f9d06fd8c26dd` (0.8.1).
+Optional `[eval]` and `[pipeline]` installs share published Dojo `v0.28.1` at immutable commit `00a2a7f7b058a4ade06b027c2afbd8b03bea6a5f`.
+The producer code pin is dist `mailroom` at `41581508f5a29c6a5eee1ed0909fa24b526801ea` (0.9.3).
 Enron and claims remain external data feeders, with their historical hub copies
 on dedicated preservation branches; they are not active core workspace packages.
 The standalone extraction and LegalBench repositories retain their own workflows.
@@ -29,9 +29,8 @@ Full source map: [pipeline sister repositories](https://github.com/Exios66/llm-m
 - **Observatory** (`/live`, `mailroom-hosted`) — public modern accessible desk
   (Pipeline · Review · History · Matters · Metrics · Debug;
   `GET /api/debug/bundle`). Hugging Face Space: Docker + port 7860
-  (`scripts/publish_space.py`, `hosted/SPACE_README.md`). Railway /
-  Fly / Render: see [Deployment](Deployment) (`.railway/railway.py` IaC,
-  platform `PORT` preferred over image `MAILROOM_PORT`)
+  (`scripts/publish_space.py`, `hosted/SPACE_README.md`). Other
+  container hosts: see [Deployment](Deployment) (platform `PORT` preferred over image `MAILROOM_PORT`)
 - **TUI** (`mailroom-tui`) — terminal (floor · review · sessions · metrics ·
   inspect · debug)
 - **GitHub Pages** — static snapshot of the pixel SPA (not the Observatory)

@@ -29,7 +29,6 @@ const ALLOWED_ORIGINS = new Set([
   "https://digital-mailroom-theta-lucius-projects-54efe0bb.vercel.app",
   "http://localhost:3000",
   "http://localhost:8787",
-  "null",
 ]);
 const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",

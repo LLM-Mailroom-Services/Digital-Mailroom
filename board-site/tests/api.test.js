@@ -97,7 +97,7 @@ function makeReq(method, url, body, headers = {}) {
   const req = {
     method,
     url,
-    headers: { origin: "null", "content-type": "application/json", "x-mailroom-actor": "test", "x-board-key": "test-write-key" },
+    headers: { origin: "http://localhost:8787", "content-type": "application/json", "x-mailroom-actor": "test", "x-board-key": "test-write-key" },
     on(ev, cb) {
       if (ev === "data" && payload) cb(payload);
       if (ev === "end") cb();
@@ -422,6 +422,13 @@ function reset() {
       assert.strictEqual(data.canWrite, want, `key=${key}`);
       assert.ok(!res._body.includes("test-write-key"), "the key must never be echoed");
     }
+  });
+
+  await check("a sandboxed page (Origin: null) gets no CORS grant", async () => {
+    reset();
+    const res = await runHandler(boardHandler, makeReq("GET", "/api/board", undefined, { origin: "null" }));
+    assert.strictEqual(res.statusCode, 200, res._body);
+    assert.strictEqual(res._headers["Access-Control-Allow-Origin"], undefined);
   });
 
   await check("CORS preflight allows the write-key header", async () => {

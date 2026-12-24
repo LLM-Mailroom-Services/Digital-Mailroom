@@ -21,7 +21,7 @@ are reconciled by the `board_state.py` legs (see below).
   the **Unassigned** triage column.
 - A **LIVE / OFFLINE badge** reflecting whether the board API is reachable.
 - A **cross-board switcher** (`board-tabs`, DMR-005): the `DMR Board` chip is
-  active and `HUB Board ↗` links to the predecessor's served board
+  active and `Earlier board ↗` links to the predecessor's served board
   (https://mailroom-dev.vercel.app) — the HUB board carries the mirrored
   `DMR Board ↗` link back.
 - **Read-only by default.** Visitors can search, filter and open cards. Press

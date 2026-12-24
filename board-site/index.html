@@ -1461,7 +1461,7 @@
         </a>
         <nav class="board-tabs" aria-label="Board switcher">
             <span class="board-tab active" aria-current="page" title="This board — Digital-Mailroom (DMR cards)">DMR Board</span>
-            <a class="board-tab" href="https://mailroom-dev.vercel.app" title="Original mailroom-dev monorepo board (HUB cards)">HUB Board ↗</a>
+            <a class="board-tab" href="https://mailroom-dev.vercel.app" title="The board of the original mailroom-dev repository">Earlier board ↗</a>
         </nav>
         <span class="sync-badge" id="syncBadge">● loading…</span>
         <span class="sync-badge" id="freshBadge" title="When the board last read the live GitHub issues">…</span>
@@ -1497,7 +1497,7 @@
         <span class="stat-chip"><span class="dot" style="background:var(--orange)"></span> Needs Attention: <span class="count" id="statNeedsAttention">0</span></span>
         <span class="stat-chip"><span class="dot" style="background:var(--green)"></span> Done: <span class="count" id="statDone">0</span></span>
         <span class="stat-chip">📦 Total: <span class="count" id="statTotal">0</span></span>
-        <span class="stat-chip">📁 Archived: <span class="count" id="statArchived">0</span></span>
+        <span class="stat-chip">✅ Completed: <span class="count" id="statArchived">0</span></span>
         <span class="stat-chip">🔥 Critical: <span class="count" id="statCritical">0</span></span>
         <span class="stat-chip">👤 Agents: <span class="count" id="statAgents">5</span></span>
     </div>
@@ -1782,6 +1782,7 @@
             function applyWriteMode() {
                 document.body.classList.toggle('read-only', !state.canWrite);
                 btnNewCard.style.display = state.canWrite ? '' : 'none';
+                btnImport.style.display = state.canWrite ? '' : 'none';
                 btnWriteMode.textContent = state.canWrite ? '🔓 Editing' : '🔒 Read-only';
                 btnWriteMode.title = state.canWrite
                     ? 'Editing is on. Click to lock the board again'
@@ -1912,8 +1913,9 @@
                 };
             }
 
-            async function writeThrough(cardId, patch) {
-                const prev = snapshotCard(state.cards.find((c) => c.id === cardId));
+            async function writeThrough(cardId, patch, before) {
+                // `before` is the card as it was before the optimistic edit.
+                const prev = snapshotCard(before || state.cards.find((c) => c.id === cardId));
                 try {
                     const fresh = await apiFetch('PATCH', '/api/board/' + encodeURIComponent(cardId), patch);
                     if (fresh && fresh.id) {
@@ -1934,6 +1936,9 @@
                         if (idx >= 0) state.cards[idx] = prev;
                     }
                     renderBoard();
+                    renderArchive();
+                    updateStats();
+                    updateTabTitle();
                     showToast(`❌ ${cardId} save failed: ${err.message}`, 'error');
                 }
             }
@@ -2275,7 +2280,7 @@
                 const staleClass = (ageDays !== null && ageDays > 7 && card.lane !== 'done') ? ' stale' : '';
                 const ageHtml = ageLabel(card.date) ? `<span class="card-age${staleClass}">${ageLabel(card.date)}</span>` : '';
                 const ghLink = card.htmlUrl
-                    ? `<a class="card-gh-link" href="${escapeAttr(card.htmlUrl)}" target="_blank" rel="noopener noreferrer" title="Open issue #${card.issueNumber} on GitHub" data-gh-link>↗</a>`
+                    ? `<a class="card-gh-link" href="${escapeAttr(card.htmlUrl)}" target="_blank" rel="noopener noreferrer" title="Open issue #${escapeAttr(card.issueNumber)} on GitHub" data-gh-link>↗</a>`
                     : '';
 
                 el.innerHTML = `
@@ -2497,6 +2502,7 @@
                 if (!card) return;
                 const oldLane = card.lane;
                 if (oldLane === newLane) return;
+                const before = snapshotCard(card);
 
                 card.lane = newLane;
                 renderBoard();
@@ -2505,8 +2511,8 @@
                 updateTabTitle();
                 ensureAgent();
                 const patch = { lane: newLane, priority: card.priority };
-                writeThrough(cardId, patch).then(() => {
-                    showToast(`✅ ${card.id} moved to ${LANES.find(l => l.id === newLane)?.title}`, 'success');
+                writeThrough(cardId, patch, before).then((fresh) => {
+                    if (fresh) showToast(`✅ ${card.id} moved to ${LANES.find(l => l.id === newLane)?.title}`, 'success');
                 }).catch(() => {});
             }
 
@@ -2514,6 +2520,7 @@
                 if (!state.canWrite) return;
                 const card = getCardById(cardId);
                 if (!card) return;
+                const before = snapshotCard(card);
                 card.archived = true;
                 card.lane = 'done';
                 renderBoard();
@@ -2521,13 +2528,14 @@
                 updateStats();
                 updateTabTitle();
                 ensureAgent();
-                writeThrough(cardId, { archived: true, lane: 'done' }).catch(() => {});
+                writeThrough(cardId, { archived: true, lane: 'done' }, before).catch(() => {});
             }
 
             function unarchiveCard(cardId) {
                 if (!state.canWrite) return;
                 const card = getCardById(cardId);
                 if (!card) return;
+                const before = snapshotCard(card);
                 card.archived = false;
                 card.lane = 'unassigned';
                 renderBoard();
@@ -2535,7 +2543,7 @@
                 updateStats();
                 updateTabTitle();
                 ensureAgent();
-                writeThrough(cardId, { archived: false, lane: 'unassigned' }).catch(() => {});
+                writeThrough(cardId, { archived: false, lane: 'unassigned' }, before).catch(() => {});
             }
 
             function deleteCard(cardId) {
@@ -2556,6 +2564,7 @@
                 const existing = getCardById(cardData.id);
                 ensureAgent();
                 if (existing) {
+                    const before = snapshotCard(existing);
                     Object.assign(existing, cardData);
                     renderBoard();
                     renderArchive();
@@ -2569,7 +2578,7 @@
                         priority: cardData.priority,
                         agents: cardData.agents,
                         evidence: cardData.evidence,
-                    }).catch(() => {});
+                    }, before).catch(() => {});
                 } else {
                     // New card -> create a GitHub issue; server assigns DMR-0NN.
                     const tmp = tmpNewCardId || cardData.id;
@@ -2660,7 +2669,7 @@
                 formEvidence.value = card.evidence || '';
                 formDate.value = card.date || new Date().toISOString().split('T')[0];
                 const meta = [];
-                if (card.htmlUrl) meta.push(`<a href="${escapeAttr(card.htmlUrl)}" target="_blank" rel="noopener noreferrer">#${card.issueNumber} ↗</a>`);
+                if (card.htmlUrl) meta.push(`<a href="${escapeAttr(card.htmlUrl)}" target="_blank" rel="noopener noreferrer">#${escapeAttr(card.issueNumber)} ↗</a>`);
                 if (card.createdAt || card.updatedAt) {
                     const fmt = (t) => (t ? new Date(t).toISOString().slice(0, 16).replace('T', ' ') : '?');
                     meta.push(`created ${fmt(card.createdAt)} · updated ${fmt(card.updatedAt)}`);

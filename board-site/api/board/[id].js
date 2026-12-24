@@ -10,7 +10,7 @@
 //   priority   -> swap priority/* label
 //   title/desc/evidence -> PATCH issue title + body sections (Card ID/Lane/Priority
 //                 kept; Task/Evidence plan rewritten)
-//   agents     -> set issue assignees
+//   agents     -> rewrite the ### Owner body section (GitHub assignees are never set)
 //   archived:true  -> close the issue (done lane, auto appears in archive)
 //   archived:false -> reopen it
 //

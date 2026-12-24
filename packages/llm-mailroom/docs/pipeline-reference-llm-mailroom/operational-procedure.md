@@ -4,7 +4,7 @@
 
 ## 1. Pipeline at a glance
 
-The Mailroom is a **13-node LangGraph state machine executed once per document**. Two auxiliary flows operate outside the graph: the Gmail triage lane (free model swarm for single-document emails) and the relations clerk (post-archive association scanning). Operationally, the graph nodes collapse into six phases:
+The Mailroom is a **14-node LangGraph state machine executed once per document**. Two auxiliary flows operate outside the graph: the Gmail triage lane (free model swarm for single-document emails) and the relations clerk (post-archive association scanning). Operationally, the graph nodes collapse into six phases:
 
 ```mermaid
 flowchart TD
@@ -37,7 +37,7 @@ flowchart TD
 | Phase           | Graph nodes                                                              | Operator meaning                                                                                                                                    | Primary artifact             |
 | --------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
 | **1. Intake**   | `intake`                                                                 | Claim file, ingest specialist transcribes PDFs/images, deterministic intake clerk normalizes text, gated LLM triage/clean/prepare, create manifest. | Manifest                     |
-| **2. Classify** | `classify`, `retry_classify`, `review_classify`                          | Determine a live class and confidence; ambiguous/unknown results are not silently remapped.                                                         | Classification state + trace |
+| **2. Classify** | `classify`, `retry_classify`, `review_classify`, `classification_arbiter` | Determine a live class and confidence; ambiguous/unknown results are not silently remapped.                                                         | Classification state + trace |
 | **3. Extract**  | `extract`, `retry_extract`, `judge_verify`, `arbiter`, `boss_escalation` | Dispatch specialist, validate output, resolve ambiguity, adjudicate conflicts.                                                                      | Structured extraction        |
 | **4. Compile**  | `compile_report`                                                         | Deterministically assemble the matter record. **No reporter LLM call.**                                                                             | Matter record                |
 | **5. Catalog**  | `catalog_write`                                                          | Persist document/matter metadata and extracted data.                                                                                                | SQLite/Postgres rows         |
@@ -63,13 +63,15 @@ The current design has two happy-path LLM generations: classification and extrac
 
 ### Current class-specific thresholds
 
-| Class              | High |  Low | Judge-band high |
-| ------------------ | ---: | ---: | --------------: |
-| `contract`         | 0.98 | 0.90 |            0.97 |
-| `merger_agreement` | 0.98 | 0.90 |            0.97 |
-| `insurance_claim`  | 0.98 | 0.90 |            0.97 |
-| `corporate_record` | 0.96 | 0.86 |            0.94 |
-| `correspondence`   | 0.95 | 0.85 |            0.92 |
+Profile `calibrated_v1` (2026-11-17; `MAILROOM_CONFIDENCE_PROFILE=legacy_v0` restores the previous values for A/B). Evidence: `docs/reports/evaluations/2026-11-17-confidence-calibration.md`.
+
+| Class              | High |  Low | Judge-band high | Notes |
+| ------------------ | ---: | ---: | --------------: | :---- |
+| `contract`         | 0.98 | 0.90 |            0.97 | |
+| `merger_agreement` | 0.98 | 0.90 |            0.90 | empty judge band; `arbiter_retry_max` 1, `judge_max_passes` 2; `auto_archive: false` (every merger goes to a person) |
+| `insurance_claim`  | 0.95 | 0.90 |            0.97 | |
+| `corporate_record` | 0.95 | 0.86 |            0.94 | |
+| `correspondence`   | 0.95 | 0.85 |            0.92 | |
 
 These values live in `src/config/taxonomy.yaml`; operators should change configuration rather than embed routing constants in code. fileciteturn9file0L2-L6
 

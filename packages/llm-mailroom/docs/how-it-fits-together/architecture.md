@@ -19,7 +19,7 @@ flowchart TD
         ML["mailroom-ml<br/>ModernBERT fast-path classifier"]
     end
 
-    PIPE["llm-mailroom<br/>13-node LangGraph pipeline + FastAPI"]
+    PIPE["llm-mailroom<br/>14-node LangGraph pipeline + FastAPI"]
     LF[("Langfuse<br/>traces, prompts, scores")]
 
     subgraph SURF["Surfaces"]
@@ -56,7 +56,7 @@ the hub integrates them afterward.
 
 1. **Corpus feeds build class-specific samples.** Enron-Evaluation-Environment turns 517K Enron emails into a stratified, de-duplicated `correspondence` sample. claims-data-eda renders CMS Medicare claim events into plain-text EOB documents with ground truth for `insurance_claim`. Contracts (CUAD), merger agreements (MAUD) and corporate records (EDGAR S-1 exhibits) come from public legal corpora.
 2. **Everything is published to one dataset.** The canonical corpus is [`Lucius-Morningstar/mailroom-dataset`](https://huggingface.co/datasets/Lucius-Morningstar/mailroom-dataset): 3,302 documents, five classes, 55 class-by-subclass strata. Mailroom-Corpus-EDA profiles it (phases P0 to P6) and owns the upload helpers. GitBook embeds those figures on [Mailroom dataset](../mailroom-dataset/mailroom-dataset.md) ([visualizations](../mailroom-dataset/visualizations.md)).
-3. **Consumers pin a revision, never a live tip.** The pipeline, eval-environment and mailroom-ml all pin the same Hub revision (`ed7576b6`, tag v9.1 at time of writing). The labels sit in a separate `ground_truth` config joined to the blind `default` config on `filename`, so a model under test never sees its answers.
+3. **Consumers pin a revision, never a live tip.** The pipeline pins commit `ccd040f6` (Hub tag v9.3, as of 2026-11-10); eval-environment and mailroom-ml pin their own revision, which their guides record. The labels sit in a separate `ground_truth` config, joined to the `default` config on `filename`. That join does not make all of `default` blind: filenames and some metadata fields can reveal the class or subclass, so a blind evaluation shows the model only `doc_text` and the prompt.
 
 Details: [Data and corpora](data-and-corpora.md). Full dataset section: [Mailroom dataset](../mailroom-dataset/mailroom-dataset.md).
 
@@ -65,7 +65,7 @@ Details: [Data and corpora](data-and-corpora.md). Full dataset section: [Mailroo
 1. Prompt versions are tested one at a time across models and every run is logged to an append-only experiment log (historically in the standalone `llm-entity-extraction` repo, which left the core constellation in DMR-079).
 2. When a prompt wins, it is **vendored** into llm-mailroom (`langchain_agents/`) along with its full version lineage, so evaluations can pin the exact version.
 3. **eval-environment** holds the frozen v1 prompt lineage (`mailroom-evals-v1`) and the GEPA mutation loop that proposes new candidates; mailroom-issues keeps the frozen v1 reference copies.
-4. In production, each agent's prompt is managed in Langfuse as `mailroom-<agent_name>` with a `production` label, and every LLM call links the prompt version it used.
+4. In production, each agent serves the prompt shipped in llm-mailroom (`src/llm/prompt_sets/`, default set `deploy_v1`); runs record the prompt set and per-agent prompt ids. Langfuse prompt management (`mailroom-<agent_name>`, `production` label, with per-call prompt linking) is an explicit opt-in (`MAILROOM_PROMPT_SOURCE=langfuse`).
 
 ### Scoring: one definition of "correct"
 
@@ -105,7 +105,7 @@ flowchart LR
     UP["Standalone package<br/>author, test, commit"] -- "sync_packages.py pull" --> HUB["Digital-Mailroom<br/>integrate committed source"]
     HUB -- "sync_vendor.py" --> VENDOR["Integration vendor snapshots"]
     UP -- "committed source snapshots" --> SAND["local-mailroom-sandbox<br/>local/offline + Modal/vLLM tests"]
-    UP -- "pip install @tag" --> DEPLOY["Docker / Railway / HF Spaces"]
+    UP -- "build from tag checkout" --> DEPLOY["Docker / HF Spaces"]
 ```
 
 * Develop pipeline changes in llm-mailroom and scoring changes in dojo. Commit source-owned work before hub imports or vendor refreshes.
@@ -117,7 +117,7 @@ flowchart LR
 
 | Consumer               | Depends on                                | How                                                                          |
 | ---------------------- | ----------------------------------------- | ---------------------------------------------------------------------------- |
-| llm-mailroom           | llm-dojo-scoring                          | git pin `@a82843e808336e0078c7d5b27dcdb3ff8b698170`; changed through explicit release adoption                                              |
+| llm-mailroom           | llm-dojo-scoring                          | git pin `@025400f3d703531c5e1a76093e4b803ccc6fb576`; changed through explicit release adoption                                              |
 | llm-mailroom           | mailroom-ml                               | optional, lazily imported at intake                                          |
 | eval-environment       | llm-mailroom (and dojo through it)        | editable path source to a sibling checkout, set in `[tool.uv.sources]`       |
 | local-mailroom-sandbox | llm-mailroom, llm-dojo-scoring            | tracked snapshots under `vendor/`                                            |

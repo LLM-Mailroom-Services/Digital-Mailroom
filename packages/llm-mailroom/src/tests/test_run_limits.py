@@ -79,6 +79,90 @@ class TestLimitsUnit:
         assert usage_summary()["calls"] == 0
         assert usage_summary()["total"] == 0
 
+    def test_record_usage_accepts_integral_floats(self):
+        """#188: JSON usage often decodes counts as floats (128.0); they are
+        real counts and must not vanish from the run's token accounting."""
+        from pipeline.limits import record_usage, reset_run_usage, usage_summary
+        reset_run_usage()
+        record_usage({"prompt_tokens": 128.0, "completion_tokens": 64.0}, model="m")
+        record_usage({"input_tokens": 10.0, "output_tokens": 5}, model="m")
+        record_usage(MagicMock(prompt_tokens=7.0, completion_tokens=3.0), model="m")
+        summary = usage_summary()
+        assert summary["calls"] == 3
+        assert summary["prompt_tokens"] == 145
+        assert summary["completion_tokens"] == 72
+        # stored as real ints, not floats, so downstream sums and JSON stay integral
+        from pipeline.limits import _run_usage
+        assert all(type(i["prompt_tokens"]) is int and type(i["completion_tokens"]) is int
+                   for i in _run_usage.get())
+
+    def test_record_usage_keeps_a_zero_input_count_with_positive_output(self):
+        """A cached or empty-prompt call can report ``input_tokens=0``; ``or``
+        treated that as missing, so the valid completion count was dropped."""
+        from pipeline.limits import record_usage, reset_run_usage, usage_summary
+        reset_run_usage()
+        record_usage({"input_tokens": 0, "output_tokens": 50}, model="m")
+        record_usage({"prompt_tokens": 0, "completion_tokens": 7}, model="m")
+        summary = usage_summary()
+        assert summary["calls"] == 2
+        assert summary["prompt_tokens"] == 0
+        assert summary["completion_tokens"] == 57
+
+    def test_zero_counts_preserve_audit_prompt_and_completion(self):
+        from pipeline.limits import _run_usage, record_usage, reset_run_usage
+
+        reset_run_usage()
+        record_usage(
+            {"input_tokens": 0, "output_tokens": 0, "prompt_tokens": 99, "completion_tokens": 99},
+            model="m", prompt="audit prompt", completion="audit response",
+        )
+        [call] = _run_usage.get()
+        assert (call["prompt_tokens"], call["completion_tokens"]) == (0, 0)
+        assert (call["prompt"], call["completion"]) == ("audit prompt", "audit response")
+
+    @pytest.mark.parametrize(
+        "prompt,completion",
+        [
+            (1.5, 10),
+            (10, 2.25),
+            (float("nan"), 10),
+            (10, float("inf")),
+            (-1, 10),
+            (10, -3.0),
+            (True, 10),
+            (10, False),
+            ("128", 10),
+        ],
+    )
+    def test_record_usage_drops_invalid_counts(self, prompt, completion):
+        from pipeline.limits import record_usage, reset_run_usage, usage_summary
+        reset_run_usage()
+        record_usage({"prompt_tokens": prompt, "completion_tokens": completion})
+        record_usage(MagicMock(prompt_tokens=prompt, completion_tokens=completion))
+        assert usage_summary()["calls"] == 0
+
+    def test_record_usage_logs_dropped_numeric_counts(self, monkeypatch):
+        from pipeline import limits
+        from pipeline.limits import record_usage, reset_run_usage
+
+        # Record on a stub logger, not structlog.testing.capture_logs: once
+        # another test has run setup_logging(), the configured level filter and
+        # the logger cached on first use hide the event, so the old form
+        # depended on collection order.
+        calls: list[tuple[str, tuple, dict]] = []
+
+        class _Recorder:
+            def __getattr__(self, level):
+                return lambda *a, **kw: calls.append((level, a, kw))
+
+        monkeypatch.setattr(limits, "logger", _Recorder())
+        reset_run_usage()
+        record_usage({"prompt_tokens": 1.5, "completion_tokens": 10}, model="m", agent="sorter")
+        dropped = [c for c in calls if c[1] and c[1][0] == "usage_dropped_invalid_counts"]
+        assert len(dropped) == 1
+        assert dropped[0][0] == "warning"
+        assert dropped[0][2]["agent"] == "sorter"
+
     def test_usage_summary_aggregates(self):
         from pipeline.limits import record_usage, reset_run_usage, usage_summary
         reset_run_usage()
@@ -258,3 +342,64 @@ def test_base_agent_records_served_model(mock_openai_client):
     agent = _A()
     agent._call_llm("hello")
     assert usage_summary()["by_agent"]["sorter"]["served_models"] == ["served/model-x"]
+
+
+class TestNoUsageRetainedOutsideARun:
+    """#239 review: a call outside an active run (Gmail triage, relations-scan threads) must not
+    pile prompts into a shared module-level list that nothing ever resets."""
+
+    def test_threads_outside_a_run_retain_nothing(self):
+        import contextvars
+        import threading
+
+        from pipeline import limits
+
+        errors: list[BaseException] = []
+
+        def worker():
+            try:
+                for _ in range(3):
+                    limits.record_usage(
+                        {"prompt_tokens": 5, "completion_tokens": 5}, model="m", agent="relations",
+                        prompt="X" * 10**6, completion="Y" * 10**6,
+                    )
+                assert limits.run_calls() == []
+                assert limits.usage_summary()["calls"] == 0
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=contextvars.Context().run, args=(worker,)) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert errors == []
+
+        def later_run_view():
+            # Nothing leaked into the (default) context a later thread would see.
+            assert limits._run_usage.get() is None
+            assert limits.run_calls() == []
+            assert limits.estimate_cost() == 0.0
+
+        contextvars.Context().run(later_run_view)
+
+    def test_default_context_has_no_shared_list(self):
+        import contextvars
+
+        from pipeline import limits
+
+        def body():
+            before = limits._run_usage.get()
+            limits.record_usage({"prompt_tokens": 1, "completion_tokens": 1}, prompt="p", completion="c")
+            assert limits._run_usage.get() is before
+            assert not before  # None (or empty): never a list that grew
+
+        contextvars.Context().run(body)
+
+    def test_a_run_still_records_after_reset(self):
+        from pipeline import limits
+
+        limits.reset_run_usage()
+        limits.record_usage({"prompt_tokens": 1, "completion_tokens": 2}, agent="a", prompt="p", completion="c")
+        [call] = limits.run_calls()
+        assert (call["prompt"], call["completion"]) == ("p", "c")

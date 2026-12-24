@@ -138,8 +138,10 @@ class TestJudgeGate:
 
 class TestLaneBRouting:
     def test_complete_and_skipped_proceed(self):
-        for verdict in ("complete", "skipped", None, ""):
+        for verdict in ("skipped", None, ""):
             assert after_judge({"judge_verdict": verdict, "extraction_confidence": 0.97}) == "compile_report"
+        # A judge "complete" alone does not archive (taxonomy confidence.judge_complete_archives).
+        assert after_judge({"judge_verdict": "complete", "extraction_confidence": 0.97}) == "human_review"
 
     def test_partial_and_incomplete_go_to_arbiter(self):
         for verdict in ("partial", "incomplete"):
@@ -152,7 +154,10 @@ class TestLaneBRouting:
         assert after_judge({"transient_error": True, "transient_retries_judge_verify": 1}) == "judge_verify"
         assert after_judge({"transient_error": True, "transient_retries_judge_verify": 3}) == "human_review"
 
-    def test_arbiter_accept_proceeds(self):
+    def test_arbiter_accept_parks_by_default(self):
+        assert after_arbiter({"arbiter_decision": "accept_with_caveats", "extraction_confidence": 0.97}) == "human_review"
+
+    def test_arbiter_accept_proceeds_with_the_old_route(self, approvals_archive):
         assert after_arbiter({"arbiter_decision": "accept_with_caveats", "extraction_confidence": 0.97}) == "compile_report"
 
     def test_arbiter_retry_bounded_to_two(self):
@@ -180,7 +185,7 @@ class TestLaneBRouting:
 
 
 class TestTopology:
-    def test_all_thirteen_nodes_registered(self):
+    def test_all_fourteen_nodes_registered(self):
         from graph.build_graph import build_graph
 
         g = build_graph()
@@ -190,6 +195,11 @@ class TestTopology:
             "extract", "retry_extract", "judge_verify", "arbiter", "classification_arbiter",
             "human_review", "boss_escalation", "compile_report",
             "catalog_write", "archive",
+            # Scoring node family (unified audit row M6): one per dojo registry entry + generic.
+            "score_common", "score_contract", "score_corporate_record", "score_correspondence",
+            "score_insurance_claim", "score_merger_agreement", "score_generic",
+            # Terminal audit row for a failed tray decision (M7).
+            "audit_failed",
         }
         assert nodes == expected
 
@@ -216,7 +226,9 @@ class TestTopology:
             ("arbiter", "arbiter"),
             ("human_review", "extract"),
             ("boss_escalation", "boss_escalation"),
-            ("compile_report", "catalog_write"),
+            ("compile_report", "score_common"),
+            ("score_common", "score_contract"),
+            ("score_contract", "catalog_write"),
             ("compile_report", "human_review"),
         }
         missing = required - edges

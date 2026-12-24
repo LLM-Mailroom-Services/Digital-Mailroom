@@ -1,4 +1,4 @@
-"""llm-dojo-scoring v0.24.2 pin — registry, prompt catalog, serving suite."""
+"""llm-dojo-scoring v0.28.0 pin — registry, prompt catalog, serving suite."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from observability.scores import SCORE_CONFIGS, registry_score_meta
 from observability.suite_scoring import SUITE_EXTRA_SCORE_NAMES
 
 
-def test_installed_dojo_is_v0242():
+def test_pyproject_pins_the_expected_dojo_commit_and_installed_version_floor():
     # Release contract = the git pin in pyproject.toml. Monorepo dev resolves
     # the pin to the workspace member via [tool.uv.sources], so the installed
     # version may be newer than the pin (>= 0.12 required; the floor stays at
@@ -23,7 +23,7 @@ def test_installed_dojo_is_v0242():
     pin = (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(
         encoding="utf-8"
     )
-    assert "llm-dojo-scoring.git@a82843e808336e0078c7d5b27dcdb3ff8b698170" in pin
+    assert "llm-dojo-scoring.git@025400f3d703531c5e1a76093e4b803ccc6fb576" in pin
     version = re.match(r"(\d+)\.(\d+)", llm_dojo_scoring.__version__)
     assert version is not None
     assert tuple(map(int, version.groups())) >= (0, 12)
@@ -110,7 +110,7 @@ def test_prompt_catalog_honest_non_llm_roles():
     assert serving.text == ""
     sorter = get_prompt("sorter")
     assert sorter.family == "production"
-    assert sorter.version == "sorter_v14"
+    assert sorter.version == "sorter_condensed_v5"
     assert sorter.text.strip()
     docclass = get_prompt("sorter", family="docclass")
     assert docclass.family == "docclass"
@@ -140,7 +140,8 @@ def test_live_prompts_omit_t0_t1_registry_ids():
     for agent, text in templates.items():
         priming = ()
         try:
-            priming = get_prompt(agent).priming
+            # A prompt-set file ("<agent>--<set>") carries its agent's allowed priming.
+            priming = get_prompt(agent.split("--", 1)[0]).priming
         except KeyError:
             pass
         for name in denylist:

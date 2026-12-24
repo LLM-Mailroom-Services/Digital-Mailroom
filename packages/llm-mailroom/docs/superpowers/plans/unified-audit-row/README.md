@@ -35,7 +35,72 @@ the merged PR in the step text (`- [x] **Step 3: ...** (Exios66/llm-dojo-scoring
 - After every task, the matching steps are ticked here (with the PR and commit) and
   pushed, so #150 shows the checkpoint. Before this folder is on `main`, ticks ride on
   PR #151; after that, they go in a small PR per checkpoint.
-- Open checkpoint PRs: stage 0 → Exios66/llm-mailroom#151; stage 1 → Exios66/llm-dojo-scoring#116.
+- Open checkpoint PRs: stage 2 → Exios66/llm-mailroom#160 (draft; M2 and M3 so far).
+  Closed out: stage 0 → #151 (merged), stage 1 → Exios66/llm-dojo-scoring#116 and #118 (merged),
+  M1 → #157 (merged), S0 → Exios66/local-mailroom-sandbox#240.
+
+- **Per-repo trackers.** Every repository in the roadmap has an issue that mirrors its slice,
+  so an agent working there sees current progress without opening llm-mailroom:
+
+  | Repo | Tracker | Tasks | llm-mailroom brief |
+  |---|---|---|---|
+  | llm-dojo-scoring | Exios66/llm-dojo-scoring#120 | R0, D1–D8 (done) | — |
+  | local-mailroom-sandbox | Exios66/local-mailroom-sandbox#241 | S0 (done), S1, S2 | #152 |
+  | Digital-Mailroom (hub) | LLM-Mailroom-Services/Digital-Mailroom#222 | H1, H2 | #153 |
+  | The-Mailroom | Exios66/The-Mailroom#60 | F1 | #154 |
+  | eval-environment | LLM-Mailroom-Services/eval-environment#105 | F2 | #155 |
+  | mailroom-issues | LLM-Mailroom-Services/mailroom-issues#249 | F3 | #156 |
+
+  At every checkpoint, update #150 **and** the tracker of each repo whose tasks moved (its
+  checklist and its "Current state" line). When a stage merges, refresh the "Current state"
+  line on every tracker it unblocks.
+
+## Current state (handoff, 2026-11-03)
+
+Read this first if you are picking the work up.
+
+- **Merged to `main`:** the spec and plans (#151), dojo pin v0.27.1 `a82843e` (#157, M1),
+  the release tool `src/scripts/release.py` (#158), CircleCI fixes (#159, #161), the
+  release cut 0.9.1 (#162) and the removal of the Roadmap sync Actions workflow (#163, R1 done).
+- **Draft PR #160** (`claude/unified-audit-row-wip`, based on `main`): M2 (audit tables and
+  migration, `ba73947`) and M3 (row and addendum writers, `3b6e5b9`, full suite 2632 passed). Steps are ticked on
+  this branch; they reach `main` when #160 merges. Rulings for both are in the notes under
+  each task in [stage-2-mailroom.md](stage-2-mailroom.md).
+- **Released:** llm-mailroom v0.9.1 (tag `v0.9.1` at `2284832`, the #162 merge).
+- **Next task: M4 (verification)** on the #160 branch, then M5 onward in order. Commit
+  and push after every task, tick the steps here, and refresh #150.
+- **Working notes:** the full mailroom suite takes about 5 minutes. `ruff` is not a gate in
+  this repo. `docs/changelog/` is generated: after a CHANGELOG merge conflict, run
+  `PYTHONPATH=src python src/scripts/sync_gitbook_changelog.py`. Never hand-edit versions; use
+  `src/scripts/release.py cut`.
+
+## Foundation refresh (stackable branch, 2026-11-09)
+
+`feat/unified-audit-foundation-refresh` starts from current `origin/main` `81a39b5` (the
+`1b9477c` recorded when this branch was opened is historical: PR #203 and PR #215 both
+merged before `81a39b5`) and adds only the M2/M3 audit storage delta plus a
+storage-scope-limited M4 verifier. It is a foundation, not the stage:
+
+- **Delivered:** audit tables/migration (opt-in), row/addendum writers (unwired), legacy
+  bridge, and `verify_audit_db` (main chain, sub-rows, addenda, legacy, stored trace I/O).
+- **Default behavior is unchanged:** default startup migrates nothing without
+  `MAILROOM_AUDIT_MIGRATE=1` (SQLite and Postgres); the explicit
+  `python -m storage.audit_migrate` needs no knob on SQLite, while Postgres always requires
+  it. The per-event writer/readers stay on `audit_log`. See `src/storage/README.md`.
+- **"Bounded M4" means storage-scope-limited, not memory-bounded.** The offline verifier
+  covers only this layer's storage surface and it materializes the audit tables in memory
+  for one consistent snapshot; memory cost grows with the rows it checks.
+- **Later delivered by merging PR #160 (M4–M12)** into this stack: the full M4 gate,
+  trace collection, the scoring node family, the terminal row writers, review paths,
+  trace sinks, write-failure fallback/`audit-reconcile`, the unified-row readers with
+  `audit_row_metrics`, and the warehouse/report/Langfuse scoring block. **Still not
+  delivered:** M13 (docs and branch gate), M14 (rescore CLI) and M15 (one scoring path).
+
+**Integration status.** PR #203's storage changes are already in `main`; this branch keeps
+their `run_write_with_retry` wrapper with the `event_log_model()`/legacy-bridge selection
+inside `_write_audit_entry_once`, and retains both `db.py` retry/busy-timeout code and the
+new opt-in migration helpers. PR #215 is merged in `main` at `1b9477c` too. PR #204 remains
+a held, independent delta: integrate only its reviewed delta, not its raw head.
 
 ## Stages
 
@@ -52,7 +117,7 @@ The roadmap task R1 and Stage 0 live in [stage-0-roadmap.md](stage-0-roadmap.md)
 ## Status
 
 <!-- roadmap:status:begin -->
-**12/33 tasks done.**
+**23/33 tasks done.**
 
 | Stage | Task | Name | Repo | Steps | State |
 |---|---|---|---|---|---|
@@ -67,19 +132,19 @@ The roadmap task R1 and Stage 0 live in [stage-0-roadmap.md](stage-0-roadmap.md)
 | 1 | D7 | `score_document` dispatcher and wider `score_archive_block` | llm-dojo-scoring | 5/5 | done |
 | 1 | D8 | Release 0.27.0 | llm-dojo-scoring | 4/4 | done |
 | 2 | M1 | Adopt dojo 0.27.0 | llm-mailroom | 4/4 | done |
-| 2 | M2 | Audit tables and migration | llm-mailroom | 0/5 | ready |
-| 2 | M3 | Row and addendum writers | llm-mailroom | 0/5 | blocked |
-| 2 | M4 | Verification | llm-mailroom | 0/5 | blocked |
-| 2 | M5 | Trace collection in state | llm-mailroom | 0/5 | ready |
-| 2 | M6 | Scoring node family | llm-mailroom | 0/5 | blocked |
-| 2 | M7 | Row builder and terminal nodes | llm-mailroom | 0/5 | blocked |
-| 2 | M8 | Human review paths and pre-row events | llm-mailroom | 0/5 | blocked |
-| 2 | M9 | Trace sinks | llm-mailroom | 0/5 | blocked |
-| 2 | M10 | Write-failure fallback and `audit-reconcile` | llm-mailroom | 0/5 | blocked |
-| 2 | M11 | Readers and `audit_row_metrics` | llm-mailroom | 0/5 | blocked |
-| 2 | M12 | Warehouse, `audit-report` and Langfuse scores | llm-mailroom | 0/5 | blocked |
-| 2 | M14 | Rescore CLI | llm-mailroom | 0/5 | blocked |
-| 2 | M15 | One scoring path (retire the legacy scorers) | llm-mailroom | 0/5 | blocked |
+| 2 | M2 | Audit tables and migration | llm-mailroom | 5/5 | done |
+| 2 | M3 | Row and addendum writers | llm-mailroom | 5/5 | done |
+| 2 | M4 | Verification | llm-mailroom | 5/5 | done |
+| 2 | M5 | Trace collection in state | llm-mailroom | 5/5 | done |
+| 2 | M6 | Scoring node family | llm-mailroom | 5/5 | done |
+| 2 | M7 | Row builder and terminal nodes | llm-mailroom | 5/5 | done |
+| 2 | M8 | Human review paths and pre-row events | llm-mailroom | 5/5 | done |
+| 2 | M9 | Trace sinks | llm-mailroom | 5/5 | done |
+| 2 | M10 | Write-failure fallback and `audit-reconcile` | llm-mailroom | 5/5 | done |
+| 2 | M11 | Readers and `audit_row_metrics` | llm-mailroom | 5/5 | done |
+| 2 | M12 | Warehouse, `audit-report` and Langfuse scores | llm-mailroom | 5/5 | done |
+| 2 | M14 | Rescore CLI | llm-mailroom | 0/5 | ready |
+| 2 | M15 | One scoring path (retire the legacy scorers) | llm-mailroom | 0/5 | ready |
 | 2 | M13 | Docs and branch gate | llm-mailroom | 0/3 | blocked |
 | 3 | S0 | Capture sandbox output goldens | local-mailroom-sandbox | 3/3 | done |
 | 3 | S1 | Vendor refresh and thin wrapper | local-mailroom-sandbox | 0/5 | blocked |
@@ -126,7 +191,7 @@ and where it now lives. Fixes that changed the design were also written back int
 | A3 | Documents parked before the upgrade resume from an old LangGraph checkpoint with no `audit_trace` and old node names. | Row builder tolerates a missing or partial trace and sets `trace_incomplete: true`; test resumes a recorded pre-upgrade checkpoint. | spec §5.2, M5, M7 |
 | A4 | Migration said "back up the DB file", which only exists on SQLite; `DATABASE_URL` can be Postgres, and several workers may start at once. | SQLite: file backup. Postgres: migration runs only with `MAILROOM_AUDIT_MIGRATE=1`, in one transaction, after the operator's `pg_dump`. Both run under the `audit_log:chain` lock and check `audit_meta` first, so a second worker is a no-op. | spec §6, M2 |
 | A5 | No rollback: after migration, the previous mailroom release would write per-stage rows into a table with a unique `doc_id` and fail. | `audit_migrate.py --rollback` moves new tables to `*_v2_<timestamp>` and restores `audit_log` from `audit_log_legacy`; documented in the deploy notes. | spec §6, M2 |
-| A6 | The pending spool (`audit_spool.db`) sits on ephemeral disk on Railway and is lost on redeploy. | `MAILROOM_AUDIT_SPOOL_PATH` (default next to the DB file); startup logs `audit_spool_ephemeral` when the path is not under `MAILROOM_DATA_DIR`; Phoenix (when enabled) is the durable copy. | spec §5.6, M10 |
+| A6 | The pending spool (`audit_spool.db`) sits on ephemeral disk on Railway and is lost on redeploy. | `MAILROOM_AUDIT_SPOOL_PATH` (default next to the DB file); startup logs `audit_spool_ephemeral` when the path is not under `MAILROOM_DATA_DIR`. Phoenix and the other external sinks are write-only: they receive a copy, but `audit-reconcile` cannot read it back, so a row held only there is `pending_partial` and an operator fetches the copy by hand (the manifest names the refs). Point the spool at a persistent volume. | spec §5.6, M10 |
 | A7 | Golden parity needs recorded sandbox outputs, but tests are network-free and the dataset is remote. | D1 commits synthetic input rows covering every type, every subclass surface, MAUD/CUAD labels, no ground truth and prose payloads, and captures goldens with the current sandbox before any code moves. S0 captures sandbox output goldens before the vendor refresh. | D1, S0 |
 | A8 | Ordering: goldens must be captured from the sandbox before the dojo code moves, or parity proves nothing. | D1 is a dependency of every other dojo task; S0 runs before S1. | D1, S0 |
 | A9 | The dojo release fires `repository_dispatch` and `bump-dojo-scoring.yml` opens its own pin PR; hand-editing the pin would race it. | M1 adopts the workflow's PR rather than editing the pin. | M1 |

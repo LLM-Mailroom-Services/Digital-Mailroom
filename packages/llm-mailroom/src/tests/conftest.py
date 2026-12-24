@@ -20,7 +20,12 @@ def _set_test_env():
 
     _load_env()
     os.environ.setdefault("OPENROUTER_API_KEY", "test-key-not-real")
-    os.environ.setdefault("MAILROOM_BASE_DIR", os.environ.get("MAILROOM_BASE_DIR", "/tmp/mailroom-test"))
+    # One base dir per pytest-xdist worker (CI runs -n 4): concurrent workers must
+    # not share a SQLite catalog, heartbeat or JSONL files. Assigned, not
+    # setdefault: a developer's .env (MAILROOM_BASE_DIR=./data, loaded just above)
+    # would otherwise point every worker at the real runtime data directory.
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "")
+    os.environ["MAILROOM_BASE_DIR"] = f"/tmp/mailroom-test-{worker}" if worker else "/tmp/mailroom-test"
     # Keep tests hermetic: never pick up the real .env Langfuse/Braintrust keys
     # (llm/client.py now loads .env at import time).
     os.environ["OBSERVABILITY_PROVIDER"] = "none"
@@ -33,6 +38,11 @@ def _set_test_env():
     # LLM-assisted intake (HUB-038) is also opt-in-able; tests stay on the
     # deterministic clerk unless a case opts in (patched gate + mock client).
     os.environ["MAILROOM_LLM_INTAKE"] = "0"
+    # Unified-audit migration is an explicit operator step; a developer's .env
+    # may have MAILROOM_AUDIT_MIGRATE=1, which would migrate every test database
+    # under the suite. Force it off here; the deliberate migration tests
+    # (test_audit_migrate.py, test_audit_log.py, ...) override it themselves.
+    os.environ["MAILROOM_AUDIT_MIGRATE"] = "0"
     # Passive provider health (pager input) writes <base_dir>/provider_health.json
     # on every LLM attempt; test_provider_health.py opts back in.
     os.environ["MAILROOM_PROVIDER_HEALTH"] = "0"
@@ -44,6 +54,10 @@ def _set_test_env():
               "BERT_INTAKE_MIN_CONFIDENCE"):
         os.environ.pop(k, None)
     for k in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD"):
+        os.environ.pop(k, None)
+    # The staged interim GT overlay (observability.interim_gt) is opt-in; a .env
+    # that opts in must not turn Hub-only gold into overlay gold under the suite.
+    for k in ("MAILROOM_INTERIM_GT_DIR", "MAILROOM_INTERIM_GT_SHA256"):
         os.environ.pop(k, None)
     os.environ.pop("MAILROOM_VISION_ENABLED", None)
     os.environ.pop("DEFAULT_PROVIDER", None)
@@ -63,6 +77,8 @@ def _set_test_env():
     # HUB-050 status channel OFF: no 🟢/🔴/🟠 status emails and no heartbeat
     # enrichment threads unless a case opts in explicitly (test_status_notify).
     os.environ["MAILROOM_WATCHER_STATUS"] = "0"
+    # #207: routing never reads ground_truth unless a test opts in (fixture below).
+    os.environ.pop("MAILROOM_ORACLE_ROUTING", None)
     os.environ["MAILROOM_WATCHDOG"] = "0"
     os.environ.pop("MAILROOM_STATUS_EMAIL", None)
     for k in ("LANGFUSE_SECRET_KEY", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_HOST",
@@ -78,7 +94,43 @@ def _set_test_env():
 
 
 @pytest.fixture
+def oracle_routing():
+    """Opt a test into oracle routing: the six GT-aware routing arms read ``ground_truth`` (#207).
+
+    Routing ignores ``ground_truth`` by default; a test that asserts GT-driven routing
+    must say so explicitly instead of inheriting it.
+    """
+    from pipeline.config import oracle_routing_override
+
+    with oracle_routing_override(True):
+        yield
+
+
+# The archive checks taxonomy ``confidence`` ships off (graph/routing.py): a judge ``complete``,
+# an arbiter ``accept_with_caveats`` and a judge that saw the whole source all archive again.
+LEGACY_APPROVAL_ROUTE = {
+    "judge_complete_archives": True,
+    "arbiter_accept_archives": True,
+    "judge_clears_low_confidence": True,
+}
+
+
+@pytest.fixture
+def approvals_archive(monkeypatch):
+    """Route as before the archive checks, for tests of a mechanism that sits behind an approval."""
+    import copy
+
+    import pipeline.config as config
+
+    cfg = copy.deepcopy(config.load_config())
+    cfg.setdefault("confidence", {}).update(LEGACY_APPROVAL_ROUTE)
+    monkeypatch.setattr(config, "load_config", lambda: cfg)
+    return cfg
+
+
+@pytest.fixture
 def temp_base_dir():
+    previous_base_dir = os.environ.get("MAILROOM_BASE_DIR")
     with tempfile.TemporaryDirectory() as tmpdir:
         os.environ["MAILROOM_BASE_DIR"] = tmpdir
         from pipeline.bins import (
@@ -101,7 +153,65 @@ def temp_base_dir():
         except Exception:
             pass
         yield Path(tmpdir)
-        os.environ.pop("MAILROOM_BASE_DIR", None)
+        if previous_base_dir is None:
+            os.environ.pop("MAILROOM_BASE_DIR", None)
+        else:
+            os.environ["MAILROOM_BASE_DIR"] = previous_base_dir
+
+
+@pytest.fixture
+def broken_specialist_pin():
+    """Point one specialist's ``lineage.json`` sha256 at bytes no catalog record has.
+
+    ``load_specialist_v1`` is ``lru_cache``d, so the cache is cleared on the way in
+    (the broken pin is read) and on the way out (later tests resolve the real pin
+    again). Uses its own ``MonkeyPatch`` so the undo runs before the final clear.
+    """
+    import copy
+
+    import llm.frozen_v1 as frozen
+
+    mp = pytest.MonkeyPatch()
+    broken = copy.deepcopy(frozen.lineage())
+    broken["specialists"]["corporate_records_specialist"]["sha256"] = "0" * 64
+    mp.setattr(frozen, "lineage", lambda: broken)
+    frozen.load_specialist_v1.cache_clear()
+    try:
+        yield frozen
+    finally:
+        mp.undo()
+        frozen.load_specialist_v1.cache_clear()
+
+
+@pytest.fixture
+def migrated_audit_db(temp_base_dir, monkeypatch):
+    """Take the explicit unified-audit migration on the default test database.
+
+    The migration is an operator step in this storage layer (startup never runs
+    it without ``MAILROOM_AUDIT_MIGRATE=1``), so a test that exercises the
+    unified row takes it exactly like a deployment does. Depends on
+    ``temp_base_dir`` so the database URL is already pointed at the test's base
+    directory when the migration creates/migrates the file. ``DATABASE_URL`` is
+    pinned to that SQLite file so a developer's real ``DATABASE_URL`` can never
+    be migrated by a test.
+    """
+    import asyncio
+
+    from storage import audit_migrate
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{temp_base_dir / 'mailroom.db'}")
+
+    return asyncio.run(audit_migrate.migrate_audit_log())
+
+
+@pytest.fixture(autouse=True)
+def _reopen_watcher_claim_gate():
+    """A test that calls ``Watcher.stop()`` closes the module-level claim gate;
+    reopen it so later tests that drive the inbox handler directly can claim."""
+    yield
+    mod = sys.modules.get("pipeline.watcher")
+    if mod is not None and hasattr(mod, "_set_claims_open"):
+        mod._set_claims_open(True)
 
 
 @pytest.fixture(autouse=True)

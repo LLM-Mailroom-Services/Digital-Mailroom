@@ -6,7 +6,8 @@ Mailroom exposes a FastAPI server on port 8000 by default.
 
 ```bash
 PYTHONPATH=src python -m api.main
-# or
+# or direct uvicorn (no startup bind guard; without MAILROOM_API_TOKEN every
+# token-protected route answers 503 to requests that arrive off loopback):
 PYTHONPATH=src uvicorn api.main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -68,6 +69,8 @@ Checks the API plus best-effort dependency health: LLM provider connectivity (re
 
 `status` is `"ok"` when all checks pass, `"degraded"` when any dependency is unreachable (e.g. provider resolution fails, missing API key, the models endpoint is down, ingestion is paused, the watcher lamp is `stale`/`missing`, or the tracing backend is unhealthy). Dependency checks are best-effort and never block the response.
 
+`checks.llm_provider.detail` also reports a sorter model that the free-only spend guardrail (`MAILROOM_LLM_FREE_ONLY`) blocks, as `<provider>:<model> — blocked by spend guardrail: <ExceptionType>` with `status` `degraded`. It is read from configuration without a network call, so a blocked model is not probed. This is the same check the upload gate applies.
+
 `checks.watcher` is the producer lamp The-Mailroom reads (`live` / `stale` / `missing`; stale after 15s without a heartbeat). `watcher_heartbeat_seconds_ago` is the age of the watcher's liveness beacon. `inbox_pending` counts processable inbox documents (not `.meta` upload sidecars). `checks.gmail_intake` reports the optional Gmail intake channel (`enabled` / `running` / `last_poll_at` / counters; never credentials). `producer` / `review_resolve` / `inbox_upload` advertise the The-Mailroom contract (`GET /lookup`, `POST /review/{doc_id}/resolve`, `GET /documents/{doc_id}/source`, `POST /upload`). The API embeds the inbox watcher by default (`MAILROOM_EMBED_WATCHER=1`) so uploads drain without a second process; set `0` when a dedicated `python -m pipeline.watcher` already holds `watcher.lock`.
 
 ***
@@ -102,6 +105,8 @@ The uploaded file is written to the inbox and a small `<file>.meta` sidecar pers
     "message": "File queued for processing — watcher will pick it up."
 }
 ```
+
+`503` while ingestion is paused, or, with `MAILROOM_UPLOAD_REQUIRE_PROVIDER` on (the Compose producer's default), while no LLM provider resolves or the free-only spend guardrail blocks the sorter model; `checks.llm_provider` in `GET /health` names which one.
 
 `upload_id` is the tracking id for this upload — it appears in the `GET /queue` listing until the file is claimed. The pipeline's `doc_id` (for `GET /status/{doc_id}`) is minted when the watcher starts processing, so poll `GET /queue` or watch the watcher logs for it.
 
@@ -213,13 +218,30 @@ Resolve a document on the REVIEW / RECONSIDER siding. Accepts **JSON** (The-Mail
 
 | Field                               | Type   | Required                      | Description                                                                              |
 | ----------------------------------- | ------ | ----------------------------- | ---------------------------------------------------------------------------------------- |
-| `decision`                          | string | Yes                           | `approved` or `rejected`                                                                 |
+| `decision`                          | string | Yes, unless `resolution` is sent | `approved` or `rejected`; inferred from a `resolution` (see below)                    |
 | `notes`                             | string | No                            | Reviewer notes                                                                           |
 | `disposition`                       | string | No                            | `resume` (default), `record`, `requeue`, or `complete`                                   |
 | `doc_type`                          | string | No                            | Reroute classification (The-Mailroom REVIEW desk). Alias of `override_doc_type`          |
 | `override_doc_type`                 | string | No                            | Legacy alias for `doc_type`                                                              |
 | `contract_subtype` / `doc_subclass` | string | No                            | Optional subtype overrides (stamped on inbox sidecar for `requeue`)                      |
-| `extracted_data`                    | object | For `complete` if none parked | Human-finished extraction payload. Optional when the parked manifest already has fields. |
+| `extracted_data`                    | object | For `complete` if none parked | Human-finished extraction payload. **Legacy `disposition=complete` with NO `resolution` only** — there it replaces the parked fields. With any `resolution` it is refused with `400`: post edits as `field_corrections` instead. |
+| `resolution`                        | string | No                            | The reviewer's decision stated directly: `approve_as_is`, `correct`, `reclassify` or `reject`. Only with `disposition=resume` (default) or `complete`; see [Explicit resolutions](#explicit-resolutions). |
+| `field_corrections`                 | object | For `resolution=correct`      | Field edits merged over the parked fields (a JSON object, or a JSON string in a form field). Refused with every other resolution. |
+| `reject_reason`                     | string | For `resolution=reject`       | One of `not_a_legal_document`, `duplicate`, `unreadable`, `out_of_scope`, `wrong_matter`, `spam`, `other`. Free text goes in `notes`. |
+| `reviewer`                          | string | No                            | Who decided. Falls back to the `X-Reviewer` header, then `human_reviewer`; control characters are stripped and the value is cut at 120 characters. Recorded in `human_label` and as the audit actor. |
+
+#### Explicit resolutions
+
+A request with a `resolution` is checked before anything moves. Any violation below returns `400` with the reason. Without a `resolution` the legacy `decision` + `disposition` mapping applies (`approved` + `complete` is `correct` or `approve_as_is`, `approved` + `resume` re-extracts, `rejected` rejects). A class with `auto_archive: false` (`merger_agreement`) refuses `approved` + `resume` once it has parked fields, because the re-extraction would park it again: use `resolution=approve_as_is`, `correct`, `disposition=complete`, or `disposition=requeue` to re-run from intake.
+
+| `resolution`    | Required                                                        | Refused                                                                                   | Effect |
+| --------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------ |
+| `approve_as_is` | Nothing; parked fields pick the archive route                   | `field_corrections`; `reject_reason`; a changed `doc_type` (use `reclassify`); a changed subtype/subclass when fields are parked | Parked fields are validated against the class schema and archived, no specialist LLM call. With no parked fields (a sorter-stage park) it only confirms the class and re-extracts. |
+| `correct`       | Non-empty `field_corrections`                                   | `reject_reason`; a changed `doc_type` or, with parked fields, a changed subtype/subclass (use `reclassify`) | `field_corrections` are merged over the parked fields, validated, and archived with no specialist LLM call. |
+| `reclassify`    | `doc_type` (or `override_doc_type`), `doc_subclass` or `contract_subtype` that changes the class | `field_corrections`; `reject_reason`                                                      | Class override written to the manifest, then fresh extraction under the new class. |
+| `reject`        | `reject_reason`                                                 | `field_corrections`                                                                       | Manifest `FAILED`, file to the failed bin. |
+
+**Decision inference:** `decision` may be left out with a `resolution`: it becomes `rejected` for `reject` and `approved` for the others. An explicit `decision` that contradicts the resolution (`reject` with `approved`, or any other resolution with `rejected`) returns `400`. `extracted_data` is refused with any `resolution` (see the field table). Every accepted resolution is returned and stored as `human_label` (with a snapshot of the model's output taken before the override); `record` and `requeue` write only an audit entry and create no label.
 
 **Dispositions → bins:**
 
@@ -248,7 +270,7 @@ Resolve a document on the REVIEW / RECONSIDER siding. Accepts **JSON** (The-Mail
 
 * `400`: Invalid decision/disposition, or resume/complete on non-review stage
 * `404`: Manifest or source file not found
-* `409`: Approve/resume without classification (set `doc_type` / `override_doc_type` or requeue)
+* `409`: Another resolve for this document is already in flight, or approve/resume without classification (set `doc_type` / `override_doc_type` or requeue)
 
 Use the visualizer REVIEW desk buttons (Approve / Reject / Requeue + type/subtype selects) rather than hand-typed curls. The visualizer proxies through `MAILROOM_PIPELINE_URL` → this endpoint. Producer try-it-out: `http://localhost:8000/docs`.
 
@@ -290,7 +312,9 @@ GET /audit?verify=true&recent=20
 
 Summarize every row in the local audit log: event/actor histograms, per-doc hash-chain health, review-related event counts, and recent entries. CLI twin: `PYTHONPATH=src python src/scripts/analyze_audit_db.py`.
 
-Per-document chain (unchanged): `GET /audit/{doc_id}`.
+Add `unified=true` to get a `unified` key as well: the unified audit rows by event and outcome, addenda by kind, attempts per stage, retry and rescue rates, pending and recovered counts and, with `verify=true`, the full verifier's checks. It is off by default because it reads every unified row (a fixed number of queries, not one per document) and runs the full verifier. Every other key is unchanged.
+
+Per-document chain (keys unchanged, `unified` added): `GET /audit/{doc_id}`.
 
 ***
 
@@ -408,6 +432,25 @@ Retrieve the full hash-chained audit trail for a document, including a validity 
 ```
 
 The `chain_valid` field is `true` if all hash links are intact. `false` indicates tampering or corruption.
+
+`entries`, `chain_length` and `chain_valid` are the document's per-event chain, exactly as before. The unified audit row sits beside them under additive keys:
+
+```json
+{
+    "unified": {
+        "migrated": true,
+        "chain_length": 2,
+        "chain_valid": true,
+        "entries": [{"kind": "row", "parent_id": null, "event": "archived", "...": "..."},
+                    {"kind": "attempt", "parent_id": "row-...", "stage": "extraction", "...": "..."},
+                    {"kind": "addendum", "addendum_kind": "rescore", "parent_id": "row-...", "...": "..."}]
+    },
+    "pending": null,
+    "warehouse": null
+}
+```
+
+`unified.migrated` is `false` before the opt-in audit migration (then `unified` is empty and valid). `unified.chain_valid` applies the full verifier's own main, sub-row and addendum rules to this one document, so it is `false` for whatever those unified rules reject. It reflects only the unified checks: a break in the per-event chain shows in the top-level `chain_valid`, and `scripts/verify_audit_chains.py --doc <id>` also exits 1 for it. `pending` names a parked-but-unwritten audit record (`{"audit_written": "unavailable", "unavailable": true, ...}` when the manifest cannot be read); `warehouse` names the Parquet files the document was exported to.
 
 ***
 
@@ -559,7 +602,7 @@ All errors follow a consistent format:
 | `413`  | Upload exceeds `MAILROOM_MAX_UPLOAD_BYTES`                          |
 | `429`  | Upload rate limit exceeded (`MAILROOM_UPLOAD_RATE` per 60 s window) |
 | `500`  | Internal server error / database unavailable                        |
-| `503`  | Ingestion paused / dependency unavailable                           |
+| `503`  | Ingestion paused / dependency unavailable / no live API token and the request arrived off loopback / `/upload` with `MAILROOM_UPLOAD_REQUIRE_PROVIDER` on while no LLM provider resolves or the free-only spend guardrail blocks the sorter model |
 
 ***
 
@@ -592,7 +635,7 @@ The Mailroom API is versioned under `/v1`. Unversioned routes remain as aliases 
 * Prefer `/v1/...` for all new integrations. Unversioned routes will be removed after the deprecation window (see `CHANGELOG.md`).
 * Do not depend on undocumented response fields — only fields documented in this reference are stable.
 * Breaking changes are announced in `CHANGELOG.md` under the "Breaking changes" section of the release.
-* Every management endpoint except `GET /health` and `GET /v1/health` requires `Authorization: Bearer $MAILROOM_API_TOKEN` (or a token from `MAILROOM_API_TOKENS`), including `GET /matters/{matter_id}` and `GET /v1/matters/{matter_id}`. `MAILROOM_API_TOKEN_REVOKED` subtracts retired keys.
+* Every management endpoint except `GET /health` and `GET /v1/health` requires `Authorization: Bearer $MAILROOM_API_TOKEN` (or a token from `MAILROOM_API_TOKENS`), including `GET /matters/{matter_id}` and `GET /v1/matters/{matter_id}`. `MAILROOM_API_TOKEN_REVOKED` subtracts retired keys. With no live token, those endpoints answer only requests that arrive on a loopback address (`127.0.0.0/8`, `::1`, `localhost`); anything else gets `503`, however the server was started. A request carrying `Forwarded`, `Via`, `X-Forwarded-*`, `X-Real-IP`, `True-Client-IP` or `CF-Connecting-IP` also gets `503`, because a reverse proxy on the same host reaches the API over loopback. So does one whose `Host` or `Origin` is not loopback, or that carries `Sec-Fetch-Site: cross-site` (DNS rebinding, a page on another site). A proxy that rewrites `Host` to loopback and adds none of those headers still looks local, so always set a token behind a proxy.
 
 ### `/v1` layout
 

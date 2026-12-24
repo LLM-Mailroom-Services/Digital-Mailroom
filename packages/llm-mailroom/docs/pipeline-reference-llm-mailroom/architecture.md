@@ -51,20 +51,23 @@ flowchart TD
     EXTRACT -- "still low confidence" --> REVIEW
     EXTRACT -. "transient error, per-node budget left" .-> EXTRACT
     RETRY_EXTRACT -- "confidence >= low, judge gate off/skip" --> REPORT
+    RETRY_EXTRACT -- "judge doubted, no re-judge due (retry_unjudged)" --> REVIEW
     RETRY_EXTRACT -- "conflict detected" --> BOSS
     RETRY_EXTRACT -- "judge gate fires (ambiguous band)" --> JUDGE
     RETRY_EXTRACT -- "still failing, attempts <= retry_max" --> RETRY_EXTRACT
     RETRY_EXTRACT -- "retry budget spent" --> REVIEW
     RETRY_EXTRACT -. "transient error, per-node budget left" .-> RETRY_EXTRACT
 
-    JUDGE -- "complete or skipped" --> REPORT
+    JUDGE -- "skipped" --> REPORT
+    JUDGE -- "complete (judge_complete_archives false)" --> REVIEW
     JUDGE -- "partial / incomplete" --> ARBITER
-    ARBITER -- "verdict stands" --> REPORT
+    ARBITER -- "accept_with_caveats (arbiter_accept_archives false)" --> REVIEW
     ARBITER -- "re-extraction ordered" --> RETRY_EXTRACT
     ARBITER -- "unresolvable" --> REVIEW
-    BOSS -- "approved" --> REPORT
-    BOSS -- "review" --> REVIEW
+    BOSS -- "approved (grounded, not a doubted retry)" --> REPORT
+    BOSS -- "review, a blind approval (boss_ungrounded)<br/>or a doubted retry (retry_unjudged)" --> REVIEW
     REVIEW -- "approved (fresh extraction)" --> EXTRACT
+    REVIEW -- "approve_as_is / correct (fields)" --> REPORT
     REVIEW -- "rejected" --> FAILED --> ENDX
 
     REPORT -- "ok" --> CATALOG --> ARCHIVE --> ENDX
@@ -108,7 +111,7 @@ flowchart LR
     subgraph LLM["LLM layer (llm/)"]
         CLI["get_llm() — provider-agnostic client"]
         RETRY["retry + max_tokens caps"]
-        PROMPTS["Langfuse-managed prompts<br/>mailroom-* (with local fallback)"]
+        PROMPTS["Repo prompt sets<br/>llm/prompt_sets (Langfuse override opt-in)"]
         P["OpenRouter / Ollama / vLLM / generic"]
     end
 
@@ -147,9 +150,9 @@ flowchart LR
 ### LangGraph Engine (`graph/build_graph.py`)
 
 * One graph execution per document
-* **13 nodes** forming a directed state machine: `intake` (ingest specialist), `classify`, `retry_classify`, `review_classify` (agent second opinion on exhausted medium-band classifications — KANBAN-062 Lane A), `extract`, `retry_extract`, `judge_verify` + `arbiter` (gated completeness verification + arbitration — KANBAN-063 Lane B), `human_review`, `boss_escalation`, `compile_report`, `catalog_write`, `archive`
+* **14 nodes** forming a directed state machine: `intake` (ingest specialist), `classify`, `retry_classify`, `review_classify` (agent second opinion on exhausted medium-band classifications — KANBAN-062 Lane A), `classification_arbiter` (arbitrates a parked or failed decision review before a person sees it; a document with no readable text bypasses it and goes straight to `human_review`, and an accepted class routes to `extract`, or to `human_review` on a known ground-truth class miss), `extract`, `retry_extract`, `judge_verify` + `arbiter` (gated completeness verification + arbitration — KANBAN-063 Lane B), `human_review`, `boss_escalation`, `compile_report`, `catalog_write`, `archive`
 * Two auxiliary flows operate **outside** the graph: the Gmail triage lane (free model swarm for single-document emails, run by `pipeline/watcher.py:_run_triage_lane`, which archives or parks for review itself and never enters `classify`) and the relations clerk (association scanning, dispatched on a daemon thread from `archive`, `human_review`, `_finalize_aborted` and the triage lane). The full chart, with every edge, is in [Pipeline flowchart](../the-pipeline-in-depth/flowchart.md)
-* MemorySaver by default, held on a **process-level compiled graph** so `interrupt()` HITL can `Command(resume=...)` in the same process (the API embeds the watcher). The filesystem review bin remains the durable park across process restart; `resume_from_review` falls back to a fresh extract invoke when the checkpoint is gone. Opt into on-disk `SqliteSaver` (`data/checkpoints.db`) via `MAILROOM_CHECKPOINTER=sqlite`.
+* MemorySaver by default, held on a **process-level compiled graph** so `interrupt()` HITL can `Command(resume=...)` in the same process (the API embeds the watcher). The filesystem review bin remains the durable park across process restart; `resume_from_review` falls back to a fresh invoke when the checkpoint is gone: from extract to re-extract, or straight to `compile_report` when the reviewer approved or corrected the fields (the `compile_report` tail makes no LLM call; the post-archive relations scan can still judge when `relations.llm` is on). A rejection does not invoke the graph: `_resolve_rejection` finalizes the manifest and moves the file to the failed bin directly, discarding any stale checkpoint thread. Opt into on-disk `SqliteSaver` (`data/checkpoints.db`) via `MAILROOM_CHECKPOINTER=sqlite`.
 
 ### LLM Client (`llm/client.py`, `llm/providers.py`, `llm/retry.py`, `llm/prompts.py`)
 
@@ -159,7 +162,7 @@ flowchart LR
 * Global provider override via `DEFAULT_PROVIDER` env var
 * Every chat completion goes through `retry_chat_completion` (`llm/retry.py`): transient failures (connection errors, timeouts, 429, 5xx) are retried with exponential backoff + jitter from the `llm_retry:` config; 4xx client errors are never retried
 * Output generation is capped per agent by `max_tokens` in `taxonomy.yaml` (bounds runaway reasoning-token output)
-* Agent system prompts are **Langfuse-managed** (`llm/prompts.py`, `mailroom-<agent_name>`), fetched at runtime with the identical template shipped in code as fallback; `scripts/sync_prompts.py` pushes templates up
+* Agent system prompts **ship in the repo** (`llm/prompt_sets/`, default `deploy_v1`) and are served as is; a Langfuse `mailroom-<agent_name>` `production` prompt overrides them only under the opt-in `MAILROOM_PROMPT_SOURCE=langfuse`; `scripts/sync_prompts.py` pushes templates up
 * Structured calls (`_call_structured`) always send `response_format={"type": "json_object"}` and guarantee the literal token `json` in the messages — some providers (Qwen via Alibaba) reject requests without it
 
 ### SQLite (`storage/db.py`, `storage/catalog.py`, `storage/audit_log.py`)
@@ -201,8 +204,8 @@ LLM call: reads document text, determines `doc_type` and confidence. Live extrac
 Conditional edge routing (`graph/routing.py`, thresholds from `confidence:` in `taxonomy.yaml`):
 
 * **Unknown / retired / empty `doc_type`**: human review immediately (never extract)
-* **Confidence >= `high` (0.97 global; per-class `by_class` overrides — e.g. contract/merger/insurance 0.98, correspondence 0.95)** on a live class: straight to extraction
-* **Ground-truth class miss** (pilot runs with labels): Lane A (`review_classify`) even at high stated confidence
+* **Confidence >= `high` (0.97 global; per-class `by_class` overrides, profile `calibrated_v1`: insurance, corporate and correspondence 0.95, contract and merger 0.98)** on a live class: straight to extraction
+* **Ground-truth class miss** (oracle routing only: pilot runs with labels **and** `routing.use_ground_truth` / `MAILROOM_ORACLE_ROUTING=1`; off by default, so a run that carries `ground_truth` for scoring routes like production, #207): Lane A (`review_classify`) even at high stated confidence
 * **`low` (0.88 global) <= Confidence < `high`**: `retry_classify` (while `attempts <= retry_max`), then Lane A (`review_classify`) if still medium
 * **Confidence < `low`**: retry (`retry_classify`) while `attempts <= retry_max`, then human review
 * **Lane A reviewer** may also emit `unknown`; `after_review_classify` only extracts a live taxonomy class at high confidence
@@ -220,6 +223,7 @@ Same three-way branch as classification, plus:
 * **Schema invalid**: retry (`retry_extract`) while `attempts <= retry_max` (2), then human review
 * **Low confidence**: retry → still low → human review
 * **High confidence**: proceed to report compilation (via `judge_verify` when the judge gate fires)
+* **Archive checks** (taxonomy `confidence`; the knobs default to `false`, which keeps the checks on): a judge `complete` and an arbiter `accept_with_caveats` go to a person instead of archiving (`judge_complete_archives`, `arbiter_accept_archives`), so does an arbiter-ordered retry of an extraction the judge doubted when no re-judge is due (`retry_unjudged`), a judge never clears an extraction below `low` (`judge_clears_low_confidence`), and a Boss approval made without any archived matter record (`boss_context_records` 0) parks with cause `boss_ungrounded`
 * `retry_extract` uses the same router: it can loop on itself (transient errors or another quality retry), or go to `judge_verify`, `boss_escalation`, `compile_report` or human review
 
 ### 6. Compile Report (Reporter)
@@ -283,19 +287,23 @@ extract ─┬─ unsupported / non-taxonomy type ─▶ human_review (no retry)
          └─ otherwise ─────────────────────────▶ human_review
 
 retry_extract ─┬─ transient (budget left) ──▶ retry_extract
+               ├─ a retry the judge doubted, no re-judge due ─▶ human_review (retry_unjudged; compile_report if judge_complete_archives)
                └─ otherwise: same branches as extract (incl. another retry_extract)
 
-judge_verify ─┬─ complete or skipped ────▶ compile_report
+judge_verify ─┬─ skipped ────────────────▶ compile_report
+              ├─ complete ───────────────▶ human_review (compile_report if judge_complete_archives)
               ├─ partial / incomplete ───▶ arbiter
               └─ hard failure ───────────▶ human_review
 
 arbiter ─┬─ transient (budget left) ─▶ arbiter
-         ├─ verdict stands ─────────▶ compile_report
+         ├─ accept_with_caveats ────▶ human_review (compile_report if arbiter_accept_archives)
          ├─ re-extraction ordered ──▶ retry_extract
          └─ unresolvable ───────────▶ human_review
 
 boss_escalation ─┬─ transient (budget left) ─▶ boss_escalation
                  ├─ approved ─▶ compile_report
+                 ├─ approved blind (0 matter records) ─▶ human_review (boss_ungrounded)
+                 ├─ approved a retry the judge doubted ─▶ human_review (retry_unjudged)
                  └─ review ───▶ human_review
 
 human_review ─┬─ interrupt() pause (file parked in review/)
@@ -305,7 +313,7 @@ human_review ─┬─ interrupt() pause (file parked in review/)
 
 ## Checkpointing
 
-LangGraph checkpoints the full state after each node. The checkpointer is **MemorySaver by default**, held on a process-level compiled graph so `human_review_node` can pause with LangGraph `interrupt()` and resume with `Command(resume={"decision": "approved"})` without losing the thread. The filesystem review bin is still the durable park: after a process restart the MemorySaver is empty and `resume_from_review` re-invokes from extract using the manifest (this also keeps per-doc checkpoint growth bounded). Set `MAILROOM_CHECKPOINTER=sqlite` to opt into the on-disk SqliteSaver at `data/checkpoints.db` for debugging/resume-across-restart experiments.
+LangGraph checkpoints the full state after each node. The checkpointer is **MemorySaver by default**, held on a process-level compiled graph so `human_review_node` can pause with LangGraph `interrupt()` and resume with `Command(resume={"decision": "approved"})` without losing the thread. The filesystem review bin is still the durable park: after a process restart the MemorySaver is empty and `resume_from_review` re-invokes from the manifest: from extract for a re-extraction, or from `compile_report` with the reviewer's fields for `approve_as_is` / `correct` (approve_as_is with no parked fields is only a class confirmation and re-enters extraction) — this also keeps per-doc checkpoint growth bounded. The `compile_report` tail makes no LLM call; the post-archive relations scan can still judge when `relations.llm` is on. A rejection does not invoke the graph: `_resolve_rejection` finalizes the manifest and moves the file to the failed bin directly, discarding any stale checkpoint thread. Set `MAILROOM_CHECKPOINTER=sqlite` to opt into the on-disk SqliteSaver at `data/checkpoints.db` for debugging/resume-across-restart experiments.
 
 ## Audit Trail
 
@@ -321,9 +329,9 @@ Every state transition writes an `AuditLogEntry` to the database. Each entry:
 
 ### Deterministic field scoring (issues #4/#5)
 
-Before any LLM judge runs, grounded extractions are scored deterministically by the `field_scoring` module of the pinned [llm-dojo-scoring](https://github.com/Exios66/llm-dojo-scoring) library (v0.18.0, wired in through `observability/suite_scoring.py` and `observability/langfuse_field_scoring.py`) — a field-type-aware scorer that is cheap, reproducible, and costs no API calls. Each field is compared according to its type (`doc_classes[].field_types` in `taxonomy.yaml`): `id`/`money` are parsed and normalized then exact-matched (money within one cent); `date` gives partial credit (same date 1.0, same year and month or within 45 days 0.67, same year or month only 0.33, so a one-day-off date scores 0.67); `name` uses Jaro-Winkler + token-set ratio over normalized text (uppercase, punctuation/suffix-stripped); `free_text` uses SQuAD-style token F1; `entity_list` fields use optimal bipartite matching (scipy Hungarian) with precision/recall/F1, so reordered lists score correctly. An optional sentence-transformers embedding cosine similarity rescues lexically-distant-but-semantically-equal name/free-text fields below `embedding_rescue_below`.
+Before any LLM judge runs, grounded extractions are scored deterministically by the `field_scoring` module of the pinned [llm-dojo-scoring](https://github.com/Exios66/llm-dojo-scoring) library (025400f, wired in through `observability/suite_scoring.py` and `observability/langfuse_field_scoring.py`) — a field-type-aware scorer that is cheap, reproducible, and costs no API calls. Each field is compared according to its type (`doc_classes[].field_types` in `taxonomy.yaml`): `id`/`money` are parsed and normalized then exact-matched (money within one cent); `date` gives partial credit (same date 1.0, same year and month or within 45 days 0.67, same year or month only 0.33, so a one-day-off fully dated value scores 0.67; a partial date without a year, such as August 18 against August 19, scores 0.33); `name` uses Jaro-Winkler + token-set ratio over normalized text (uppercase, punctuation/suffix-stripped); `free_text` uses SQuAD-style token F1; `entity_list` fields use optimal bipartite matching (scipy Hungarian) with precision/recall/F1, so reordered lists score correctly. An optional sentence-transformers embedding cosine similarity rescues lexically-distant-but-semantically-equal name/free-text fields below `embedding_rescue_below`.
 
-`taxonomy.yaml` defines **per-field-type bands** (`field_scoring.type_bands`), calibrated by `scripts/calibrate_field_scoring.py` against labeled ground truth: date/id are `never` (decisive both ways), money/free\_text have calibrated numeric cutoffs, and name/entity-list trust only perfect scores (`[0.5, 1.0]`). In the pinned a82843e808336e0078c7d5b27dcdb3ff8b698170, however, `score_extraction` flags fields with the global `ambiguous_band` only; the type bands are read only by the library's `field_is_ambiguous`, which the pipeline does not call. Full rules: [Scoring and performance](../the-pipeline-in-depth/scoring-and-metrics.md). `observability/langfuse_field_scoring.py` attaches `extraction_field_score`, `extraction_overall_score`, `extraction_needs_judge_review`, `entity_list_precision`, `entity_list_recall`, and — when CUAD presence ground truth is available on the run — `extraction_category_presence` to the document trace. Presence expectations are derived from Hub `cuad_clause_labels` or flattened `expected_fields.cuad_clauses`; the score is omitted (not emitted as 0.0) when there is no CUAD presence GT. On grounded runs `graph/build_graph.py` suppresses the `pipeline-result` generation entirely when the verdict is unambiguous — saving both LLM-as-judge evaluator calls.
+`taxonomy.yaml` defines **per-field-type bands** (`field_scoring.type_bands`), calibrated by `scripts/calibrate_field_scoring.py` against labeled ground truth: date/id are `never` (decisive both ways), money/free\_text have calibrated numeric cutoffs, and name/entity-list trust only perfect scores (`[0.5, 1.0]`). In the pinned 025400f3d703531c5e1a76093e4b803ccc6fb576, `score_extraction` decides each field's ambiguity with the library's `field_is_ambiguous`, using the configured type before any containment override: the field's `type_bands` entry applies first (exact type, then its `namespace:` prefix), and the global `ambiguous_band` is the fallback only for types with no band. Any ambiguous field sets `needs_judge_review`. Full rules: [Scoring and performance](../the-pipeline-in-depth/scoring-and-metrics.md). `observability/langfuse_field_scoring.py` attaches `extraction_field_score`, `extraction_overall_score`, `extraction_needs_judge_review`, `entity_list_precision`, `entity_list_recall`, and — when CUAD presence ground truth is available on the run — `extraction_category_presence` to the document trace. Presence expectations are derived from Hub `cuad_clause_labels` or flattened `expected_fields.cuad_clauses`; the score is omitted (not emitted as 0.0) when there is no CUAD presence GT. On grounded runs `graph/build_graph.py` suppresses the `pipeline-result` generation entirely when the verdict is unambiguous — saving both LLM-as-judge evaluator calls.
 
 ### LLM-as-judge
 

@@ -164,3 +164,230 @@ def test_routine_export_from_running_loop_does_not_deadlock(warehouse_env, temp_
     t0 = time.monotonic()
     assert asyncio.run(handler()) is True
     assert time.monotonic() - t0 < 10
+
+
+# SQLite defaults to 32,766 bound variables per statement and asyncpg allows 32,767.
+_DRIVER_BIND_LIMIT = 32_766
+# SQLite before 3.32 defaults to 999; statements must fit there too.
+_OLD_SQLITE_BIND_LIMIT = 999
+
+
+def _ids_spanning_bind_limit(first: str, last: str) -> list[str]:
+    """Doc ids over the bind limit, in reverse sort order, with ``first``/``last`` repeated."""
+    missing = [f"missing-{n:06d}" for n in range(_DRIVER_BIND_LIMIT + 1)]
+    return [last, *reversed(missing), first, last, first]
+
+
+@pytest.fixture
+def statement_bind_counts():
+    """Record how many values each SQL statement binds, on any engine."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    counts: list[int] = []
+
+    def record(_conn, _cursor, _statement, parameters, _context, _executemany):
+        counts.append(len(parameters))
+
+    # On the class: storage.db builds a new async engine for each event loop.
+    event.listen(Engine, "before_cursor_execute", record)
+    yield counts
+    event.remove(Engine, "before_cursor_execute", record)
+
+
+def test_audit_fetch_splits_ids_over_the_driver_bind_limit(
+    warehouse_env, temp_base_dir, statement_bind_counts
+):
+    import asyncio
+
+    from storage.warehouse import fetch_audit_rows_for_doc_ids
+
+    _seed_terminal_doc(temp_base_dir, doc_id="wh-aaa")
+    statement_bind_counts.clear()
+
+    asyncio.run(fetch_audit_rows_for_doc_ids(_ids_spanning_bind_limit("wh-aaa", "wh-aaa")))
+
+    assert max(statement_bind_counts) <= _OLD_SQLITE_BIND_LIMIT
+
+
+def test_audit_fetch_over_the_limit_orders_by_doc_then_seq_without_duplicates(
+    warehouse_env, temp_base_dir
+):
+    import asyncio
+
+    from schemas.audit import build_audit_entry
+    from storage.audit_log import write_audit_entry
+    from storage.warehouse import fetch_audit_rows_for_doc_ids
+
+    _seed_terminal_doc(temp_base_dir, doc_id="a-doc")
+    _seed_terminal_doc(temp_base_dir, doc_id="z-doc")
+    asyncio.run(
+        write_audit_entry(
+            build_audit_entry(
+                doc_id="z-doc",
+                matter_id="M-WH",
+                event="reviewed",
+                actor="pipeline",
+                detail={},
+                prev_hash="",
+            )
+        )
+    )
+
+    rows = asyncio.run(fetch_audit_rows_for_doc_ids(_ids_spanning_bind_limit("a-doc", "z-doc")))
+
+    assert [(row["doc_id"], row["seq"]) for row in rows] == [
+        ("a-doc", 1),
+        ("z-doc", 1),
+        ("z-doc", 2),
+    ]
+
+
+def test_audit_fetch_over_the_limit_tolerates_null_seq_from_pre_seq_rows(
+    warehouse_env, temp_base_dir
+):
+    """Rows written before ``seq`` existed hold NULL; mixed with integer ``seq`` they must still sort."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    from schemas.audit import build_audit_entry
+    from storage import audit_migrate
+    from storage.audit_log import write_audit_entry
+    from storage.db import async_session
+    from storage.warehouse import fetch_audit_rows_for_doc_ids
+
+    _seed_terminal_doc(temp_base_dir, doc_id="z-doc")
+    asyncio.run(
+        write_audit_entry(
+            build_audit_entry(
+                doc_id="z-doc",
+                matter_id="M-WH",
+                event="reviewed",
+                actor="pipeline",
+                detail={},
+                prev_hash="",
+            )
+        )
+    )
+
+    async def _null_first_seq() -> None:
+        # The migrated history lives in ``audit_log_legacy``, whose ``seq`` is nullable.
+        await audit_migrate.migrate_audit_log(backup_dir=temp_base_dir / "backups")
+        async with async_session() as session:
+            await session.execute(text("UPDATE audit_log_legacy SET seq = NULL WHERE seq = 1"))
+            await session.commit()
+
+    asyncio.run(_null_first_seq())
+
+    rows = asyncio.run(fetch_audit_rows_for_doc_ids(_ids_spanning_bind_limit("z-doc", "z-doc")))
+
+    assert [(row["doc_id"], row["seq"]) for row in rows] == [("z-doc", None), ("z-doc", 2)]
+
+
+def test_terminal_fetch_splits_ids_over_the_driver_bind_limit(
+    warehouse_env, temp_base_dir, statement_bind_counts
+):
+    import asyncio
+
+    from storage.warehouse import fetch_terminal_documents
+
+    _seed_terminal_doc(temp_base_dir, doc_id="wh-aaa")
+    statement_bind_counts.clear()
+
+    asyncio.run(fetch_terminal_documents(doc_ids=_ids_spanning_bind_limit("wh-aaa", "wh-aaa")))
+
+    assert max(statement_bind_counts) <= _OLD_SQLITE_BIND_LIMIT
+
+
+def test_terminal_fetch_over_the_limit_returns_each_document_once(warehouse_env, temp_base_dir):
+    import asyncio
+
+    from storage.warehouse import fetch_terminal_documents
+
+    _seed_terminal_doc(temp_base_dir, doc_id="a-doc")
+    _seed_terminal_doc(temp_base_dir, doc_id="z-doc")
+
+    records = asyncio.run(
+        fetch_terminal_documents(doc_ids=_ids_spanning_bind_limit("a-doc", "z-doc"))
+    )
+
+    assert sorted(record.doc_id for record in records) == ["a-doc", "z-doc"]
+
+
+def _set_updated_at(doc_id_to_ts: dict) -> None:
+    import asyncio
+
+    from sqlalchemy import update
+
+    from storage.catalog import DocumentRecord
+    from storage.db import async_session
+
+    async def _run() -> None:
+        async with async_session() as session:
+            for doc_id, ts in doc_id_to_ts.items():
+                await session.execute(
+                    update(DocumentRecord)
+                    .where(DocumentRecord.doc_id == doc_id)
+                    .values(updated_at=ts)
+                )
+            await session.commit()
+
+    asyncio.run(_run())
+
+
+def test_terminal_fetch_by_doc_ids_applies_since_and_orders_by_updated_at(
+    warehouse_env, temp_base_dir
+):
+    """#185: the ``doc_ids`` branch used to ignore ``since`` and return rows
+    in arbitrary order; it must match the unfiltered branch's contract."""
+    import asyncio
+
+    from storage.warehouse import fetch_terminal_documents
+
+    for doc_id in ("a-doc", "b-doc", "c-doc", "d-doc"):
+        _seed_terminal_doc(temp_base_dir, doc_id=doc_id)
+    t = [datetime(2026, 1, day, 12, 0, tzinfo=timezone.utc) for day in (1, 2, 3, 4)]
+    # id order (a, b, c, d) deliberately differs from updated_at order (b, d, c, a)
+    _set_updated_at({"a-doc": t[3], "b-doc": t[0], "c-doc": t[2], "d-doc": t[1]})
+    ids = ["a-doc", "b-doc", "c-doc", "d-doc"]
+
+    ordered = asyncio.run(fetch_terminal_documents(doc_ids=ids))
+    assert [r.doc_id for r in ordered] == ["b-doc", "d-doc", "c-doc", "a-doc"]
+
+    # ``since`` is exclusive (``updated_at > since``): b-doc sits exactly on it.
+    after = asyncio.run(fetch_terminal_documents(doc_ids=ids, since=t[0]))
+    assert [r.doc_id for r in after] == ["d-doc", "c-doc", "a-doc"]
+
+    # the same holds when the ids span several driver-limit chunks
+    chunked = asyncio.run(
+        fetch_terminal_documents(
+            doc_ids=_ids_spanning_bind_limit("a-doc", "b-doc") + ["c-doc", "d-doc"],
+            since=t[0],
+        )
+    )
+    assert [r.doc_id for r in chunked] == ["d-doc", "c-doc", "a-doc"]
+
+
+
+def test_terminal_fetch_orders_legacy_null_timestamps_last(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from storage import db
+    from storage.warehouse import fetch_terminal_documents
+
+    records = [SimpleNamespace(doc_id="old-null", updated_at=None),
+               SimpleNamespace(doc_id="recent", updated_at=datetime(2026, 1, 1))]
+
+    async def execute(query):
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: records))
+
+    @asynccontextmanager
+    async def session():
+        yield SimpleNamespace(execute=execute)
+
+    monkeypatch.setattr(db, "ensure_schema", lambda: None)
+    monkeypatch.setattr(db, "async_session", session)
+    rows = asyncio.run(fetch_terminal_documents(doc_ids=["old-null", "recent"]))
+    assert [r.doc_id for r in rows] == ["recent", "old-null"]

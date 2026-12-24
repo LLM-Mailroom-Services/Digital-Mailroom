@@ -114,7 +114,17 @@ def test_gate_is_advisory_routing_unchanged(monkeypatch):
     register_extraction_gate(Spy({"verdict": "human_review", "key_field_score": 0.0}))
     gated = bg.extract_node(_state())
     assert gated["extraction_gate"]["verdict"] == "human_review"
-    assert {k: v for k, v in gated.items() if k != "extraction_gate"} == base
+    # #254: the attempt history keeps a per-attempt copy of the advisory answer; nothing else differs.
+    def routing_inputs(update):
+        out = {k: v for k, v in update.items() if k != "extraction_gate"}
+        out["extraction_attempt_history"] = [
+            {k: v for k, v in entry.items() if k != "extraction_gate"}
+            for entry in update["extraction_attempt_history"]
+        ]
+        return out
+
+    assert gated["extraction_attempt_history"][0]["extraction_gate"]["verdict"] == "human_review"
+    assert routing_inputs(gated) == routing_inputs(base)
 
 
 def test_gate_failure_is_recorded_not_raised(monkeypatch):
@@ -139,7 +149,7 @@ def test_parse_error_is_not_sent(monkeypatch):
     spy = Spy()
     register_extraction_gate(spy)
     assert bg.extract_node(_state())["extraction_gate"] == {"doc_subclass": "service_agreement",
-                                                            "skipped": "parse_error"}
+                                                            "attempt": 1, "skipped": "parse_error"}
     assert spy.calls == []
 
 
@@ -152,7 +162,8 @@ def test_all_empty_extraction_is_not_sent(monkeypatch):
     # No subclass, so contract enrichment derives no CUAD family: every field stays empty.
     updates = bg.extract_node(_state(doc_subclass=None))
     assert not any(v not in (None, [], {}, "") for v in updates["extracted_data"].values())
-    assert updates["extraction_gate"] == {"doc_subclass": None, "skipped": "empty_extraction"}
+    assert updates["extraction_gate"] == {"doc_subclass": None, "attempt": 1,
+                                          "skipped": "empty_extraction"}
     assert spy.calls == []
 
 

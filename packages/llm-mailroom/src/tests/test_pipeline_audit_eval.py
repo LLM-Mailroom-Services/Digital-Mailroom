@@ -137,7 +137,7 @@ class TestPromptRegistryImageExtractor:
         templates = prompt_templates()
         assert "image_extractor" in templates
         assert templates["image_extractor"].strip()
-        assert len(templates) == 18  # 16 agents + judge-classification/correctness + relations (HUB-040)
+        assert len(templates) == 25  # 16 agents + judge-classification/correctness + relations (HUB-040) + 7 prompt-set files
 
     def test_image_extractor_uses_managed_prompt(self, mock_openai_client):
         from agents.image_extractor import ImageExtractor, SYSTEM_PROMPT
@@ -210,6 +210,17 @@ class TestAgentEvalHarness:
         assert any("insurance_01" in i for i in ids)
         assert any("insurance_02" in i for i in ids)
         assert any("insurance_03" in i for i in ids)
+
+    def test_missing_manifest_needs_no_checkout_scripts(self, monkeypatch, tmp_path):
+        """A wheel has no manifest and no ``scripts`` package: no cases, no crash."""
+        import sys
+
+        from observability import agent_eval
+
+        monkeypatch.setattr(agent_eval, "MANIFEST", tmp_path / "absent.csv")
+        # A None entry makes `from scripts.prepare_samples import ...` raise ImportError.
+        monkeypatch.setitem(sys.modules, "scripts.prepare_samples", None)
+        assert agent_eval.load_manifest_cases(mock=True) == []
 
     def test_token_overlap(self):
         from observability.agent_eval import token_overlap

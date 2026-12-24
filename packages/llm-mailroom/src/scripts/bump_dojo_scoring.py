@@ -32,6 +32,7 @@ Examples::
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -343,7 +344,86 @@ def release_commit(tag: str, repo: str = DOJO_REPO) -> str:
     return sha
 
 
-def _rewrite_text(text: str, tag: str) -> str:
+def _semver(ref: str) -> tuple[int, int, int] | None:
+    """Return a release's version tuple, or None unless it is a plain X.Y.Z tag."""
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(ref or "").strip())
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
+#: Rows naming the newest Dojo release next to the consumer pin. They move only
+#: forward, and only when the pin itself is a newer release. A row may carry a
+#: ", X.Y.Z staged and untagged" note for a release that is merged but not yet
+#: tagged; the note is dropped once the pin reaches that release.
+_STAGED_NOTE = r"(?P<staged>, (?P<staged_version>" + _TAG + r") staged and untagged)?"
+_LATEST_ROW_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?P<pre>\| Latest \| )(?P<ver>" + _TAG + r")(?P<mid> as of )(?P<date>\d{4}-\d{2}-\d{2})"
+        + _STAGED_NOTE + r"(?P<post> \(llm-mailroom pins )"
+    ),
+    re.compile(
+        r"(?P<pre>\| llm-dojo-scoring \| )(?P<ver>" + _TAG + r")(?P<mid> latest as of )"
+        r"(?P<date>\d{4}-\d{2}-\d{2})" + _STAGED_NOTE + r"(?P<post>; llm-mailroom pins )"
+    ),
+)
+
+
+#: The pyproject comment that describes an interim commit pin: ``Interim pin 93eedd8 (<what
+#: it carries>; untagged, not released)`` (the "untagged, not released" sentence may wrap onto
+#: the next comment line, and older blocks end ", unreleased"). Once a release is tagged on the
+#: pinned commit this claim is false, so the bump rewrites it (#240). Any ``untagged …`` tail
+#: counts (``untagged, package 0.30.1`` included), so a reworded note is still retired.
+_INTERIM_NOTE_RE = re.compile(
+    r"Interim pin (?P<sha>[0-9a-f]{7}) \((?P<body>[^()]*?)[;,]\s+(?:#\s+)?"
+    r"(?:untagged\b[^()]*?|unreleased)\)"
+)
+
+
+def _retire_interim_note(text: str, sha: str, release: str) -> str:
+    """Rewrite the interim-pin comment of commit ``sha`` once ``release`` is tagged on it.
+
+    ``Interim pin 93eedd8 (<body>; untagged, not released)`` becomes
+    ``v0.30.0 release commit 93eedd8 (<body>)``. Only the note for ``sha`` changes: other
+    interim blocks describe other commits and are history.
+    """
+
+    def repl(m: re.Match[str]) -> str:
+        if m.group("sha") != sha[:7]:
+            return m.group(0)
+        return f"{release} release commit {m.group('sha')} ({m.group('body')})"
+
+    return _INTERIM_NOTE_RE.sub(repl, text)
+
+
+def _advance_latest(text: str, tag: str, today: str) -> str:
+    """Update recognized latest-release rows with ``tag`` and the supplied date.
+
+    A plain release tag replaces an older version or a non-plain version in
+    a matching row. Equal or newer plain versions stay unchanged; a SHA or
+    non-plain target leaves all rows unchanged. ``today`` is inserted as given.
+    A "staged and untagged" note stays while its release is newer than ``tag``
+    and is dropped once ``tag`` reaches it.
+    """
+    new = _semver(tag)
+    if new is None:
+        return text
+
+    def repl(m: re.Match[str]) -> str:
+        """Replace a row's version and date unless its plain version is current or newer."""
+        old = _semver(m.group("ver"))
+        if old is not None and old >= new:
+            return m.group(0)
+        staged = m.group("staged") or ""
+        staged_version = _semver(m.group("staged_version") or "")
+        if staged_version is not None and staged_version <= new:
+            staged = ""
+        return f"{m.group('pre')}{tag}{m.group('mid')}{today}{staged}{m.group('post')}"
+
+    for pattern in _LATEST_ROW_RES:
+        text = pattern.sub(repl, text)
+    return text
+
+
+def _rewrite_text(text: str, tag: str, *, today: str | None = None, release: str | None = None) -> str:
     """Return text with recognized dojo pins, badges, and test references updated.
 
     ``tag`` accepts a version tag or full commit SHA. Strip surrounding
@@ -351,6 +431,12 @@ def _rewrite_text(text: str, tag: str) -> str:
     raise ValueError for an empty or invalid ref. SHA pins use seven-character
     badge labels and commit links, leaving version assertions and test names
     unchanged; release tags also update those version references.
+    ``release`` supplies a version label for release prose and latest-release
+    rows, including when ``tag`` is a commit. When ``tag`` is a commit and
+    ``release`` is given, the ``pyproject.toml`` "Interim pin <sha> (... untagged,
+    not released)" comment for that commit is rewritten to a release-commit note.
+    An invalid nonempty ``release`` raises ValueError. ``today`` supplies the date for advanced latest-release
+    rows; if omitted or empty, the current UTC date is used.
     Text without recognized patterns is returned unchanged. No files are written.
     """
     tag = _normalize_tag(tag)
@@ -401,14 +487,34 @@ def _rewrite_text(text: str, tag: str) -> str:
         rf"\g<1>{tag}\g<3>", out
     )
     # Documented invocation of this script in docs/sister-repos.md.
-    out = _c(r"(bump_dojo_scoring\.py --apply --tag )(__REF__)").sub(
-        rf"\g<1>{tag}", out
+    # The flag skips release verification, which only a commit target can use
+    # (main() rejects a tag target with it), so a tag target drops it.
+    out = _c(r"(bump_dojo_scoring\.py --apply )((?:--allow-missing-release )?)(--tag )(__REF__)").sub(
+        lambda m: f"{m.group(1)}{m.group(2) if is_sha(tag) else ''}{m.group(3)}{tag}", out
     )
     # A SHA is an interim commit, never a published release label.
     if is_sha(tag):
         out = out.replace("pinned release `", "pinned commit `")
     else:
         out = out.replace("pinned commit `", "pinned release `")
+    # ``release`` names the release a commit pin belongs to (``v0.28.0`` for its
+    # commit); prose that states a version shows it instead of a bare SHA.
+    version_label = _normalize_tag(release) if release else label
+    if is_sha(tag) and release:
+        out = _retire_interim_note(out, tag, version_label)
+    note = f" (the Dojo {version_label} release commit)" if is_sha(tag) and release else ""
+    # README: "Dojo pin, **1cd4aba** (the Dojo v0.27.2 release commit)." The short
+    # SHA form and its parenthetical go stale on every bump; rewrite both.
+    out = _c(r"(Dojo pin, \*\*)(?:__LABEL__|__REF__)(\*\*)(?: \(the Dojo v[0-9][^)]*\))?").sub(
+        lambda m: f"{m.group(1)}{label}{m.group(2)}{note}", out
+    )
+    # architecture: "the pinned [llm-dojo-scoring](https://...) library (v0.27.2, wired in"
+    out = _c(
+        r"(\[llm-dojo-scoring\]\(https://github\.com/Exios66/llm-dojo-scoring\) library \()(__LABEL__)(,)"
+    ).sub(rf"\g<1>{version_label}\g<3>", out)
+    out = _advance_latest(
+        out, version_label, today or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    )
     for pattern, repl in DOC_PIN_PATTERNS:
         out = pattern.sub(
             repl.format(tag=tag, label=label, release_path=release_path), out
@@ -422,7 +528,16 @@ def _rewrite_text(text: str, tag: str) -> str:
     return out
 
 
-def apply_pin(tag: str, *, root: Path = REPO_ROOT, dry_run: bool = False) -> list[Path]:
+def apply_pin(
+    tag: str, *, root: Path = REPO_ROOT, dry_run: bool = False, release: str | None = None
+) -> list[Path]:
+    """Rewrite recognized pins in existing pin files under ``root``.
+
+    ``release`` supplies a release label for the pin's version prose. Return
+    paths whose contents differ, including in a dry run, which writes nothing.
+    An invalid ``tag`` raises ValueError; an invalid nonempty ``release``
+    raises it when an existing pin file is processed. File I/O errors propagate.
+    """
     tag = _normalize_tag(tag)
     changed: list[Path] = []
     for rel in PIN_FILES:
@@ -430,7 +545,7 @@ def apply_pin(tag: str, *, root: Path = REPO_ROOT, dry_run: bool = False) -> lis
         if not path.is_file():
             continue
         before = path.read_text(encoding="utf-8")
-        after = _rewrite_text(before, tag)
+        after = _rewrite_text(before, tag, release=release)
         if after == before:
             continue
         changed.append(path)
@@ -443,13 +558,23 @@ def main(argv: list[str] | None = None) -> int:
     """Check or apply a scoring pin using CLI arguments (default: sys.argv).
 
     Print the current and desired refs and check results or updated paths.
-    ``--check`` returns 0 for a matching pin or an interim SHA not contained
-    in the target release, and 2 when an update is needed. ``--apply`` writes
-    recognized pin files unless ``--dry-run`` is set. Return 1 for a missing
+    ``--check`` returns 0 for a matching pin, a SHA at the target release's
+    commit, or an interim SHA not contained in the target release, and 2 when
+    an update is needed. It writes nothing. When the pin is already the target
+    release's commit, ``--check`` also returns 2 (``release_metadata_stale=true``,
+    one ``stale=<path>`` line per file) while a read-only preview of the
+    release-metadata rewrite (latest-release rows, staged note, release label
+    prose) would still change files. ``--apply`` resolves release tags to commit
+    pins and writes recognized pin files unless ``--dry-run`` is set; at the
+    release's commit it keeps the SHA and only rewrites that metadata, returning
+    0. Return 1 for a missing release, a target SHA absent from the latest
     release, a refused SHA downgrade, or no changes when the pins differ;
-    otherwise return 0. ``--allow-missing-release`` skips the release-existence
+    otherwise return 0.
+    ``--allow-missing-release`` skips the release-existence
     check and the SHA ancestry guard, but refuses to replace an immutable SHA
-    pin with a movable tag because it cannot verify the tag's commit offline.
+    pin with a movable tag, and refuses any tag target on --apply, because it
+    cannot resolve or verify the tag's commit offline. Omitting ``--tag``
+    still looks up the latest release on GitHub.
 
     Argument parsing may raise SystemExit. Invalid refs raise ValueError;
     file I/O and GitHub lookup errors propagate.
@@ -459,7 +584,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument(
         "--check",
         action="store_true",
-        help="exit 0 if current pin equals desired tag; else exit 2 and print both",
+        help="exit 0 if the pin is up to date; exit 2 if it is behind the desired tag, or is the release commit with stale release rows",
     )
     mode.add_argument(
         "--apply",
@@ -516,8 +641,29 @@ def main(argv: list[str] | None = None) -> int:
         if release_commit(desired) == current:
             # The pin already IS the release's exact commit. Rewriting it to
             # the tag name would trade an immutable install contract for a
-            # movable ref, so both --check and --apply leave it alone.
+            # movable ref, so the pin stays the SHA in both modes. The release
+            # metadata (latest rows, staged note, "release commit" prose) still
+            # has to catch up when the release is tagged on the pinned commit:
+            # --apply rewrites it; --check previews the same rewrite read-only
+            # and exits 2 while it is stale, so the daily workflow runs --apply.
             print("immutable_pin=true")
+            changed = apply_pin(current, dry_run=args.dry_run or args.check, release=desired)
+            if args.check:
+                if changed:
+                    for path in changed:
+                        print(f"stale={path.relative_to(REPO_ROOT)}")
+                    print("release_metadata_stale=true")
+                    print("up_to_date=false")
+                    return 2
+            else:
+                for path in changed:
+                    print(f"updated={path.relative_to(REPO_ROOT)}")
+                print(f"changed={len(changed)} dry_run={args.dry_run}")
+                if changed and args.dry_run:
+                    # Nothing was written, so the metadata is still stale.
+                    print("release_metadata_stale=true")
+                    print("up_to_date=false")
+                    return 0
             print("up_to_date=true")
             return 0
         if not tag_contains_commit(current, desired):
@@ -538,7 +684,27 @@ def main(argv: list[str] | None = None) -> int:
         print("up_to_date=false")
         return 2
 
-    changed = apply_pin(desired, dry_run=args.dry_run)
+    # The pin is an immutable commit (test_dojo_source, vendor/VENDOR.md): a release
+    # tag resolves to its commit, and the tag stays as the label docs show.
+    release: str | None = None
+    if not is_sha(desired):
+        if args.allow_missing_release:
+            # Resolving the tag needs GitHub, which --allow-missing-release
+            # (offline / pre-publish) promises not to need.
+            print(
+                f"error: cannot resolve tag {desired} to its commit while "
+                "--allow-missing-release skips GitHub; pass the release "
+                "commit SHA instead",
+                file=sys.stderr,
+            )
+            return 1
+        release = desired
+        desired = release_commit(release)
+        print(f"release={release} commit={desired}")
+        if current == desired:
+            print("changed=0 (already at the release's commit)")
+            return 0
+    changed = apply_pin(desired, dry_run=args.dry_run, release=release)
     if not changed:
         print("changed=0 (already at desired pin or no matching text)")
         return 0 if current == desired else 1

@@ -37,13 +37,12 @@ by the relations agent, and confidence-gated ``llm_asserted`` edges are
 recorded with the deterministic ones. Nothing unvalidated ever reaches the
 ledger (the validator refuses unproposed pairs and invented types).
 
-Sync surface for daemon threads wraps the async storage with ``asyncio.run``
+Sync surface for daemon threads wraps the async storage with ``storage.loop_bridge.run_sync``
 (house pattern — the Gmail echo's audit read).
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import threading
@@ -240,7 +239,9 @@ def _embed(texts: list[str]) -> list[list[float]] | None:
 
 
 def _run(coro):
-    return asyncio.run(coro)
+    from storage.loop_bridge import run_sync
+
+    return run_sync(coro)
 
 
 def verify_ledger() -> tuple[bool, int]:
@@ -755,7 +756,11 @@ def _llm_judgment_edges(
 
 def _write_doc_audit_event(doc_id: str, matter_id: str, edges: list[dict], run_id: str) -> None:
     """Append a ``relations_linked`` event to the DOCUMENT's own audit chain —
-    best-effort; a failure never disturbs the relations path."""
+    best-effort; a failure never disturbs the relations path.
+
+    After the chained entry is written, also record the event on the unified
+    audit row or the parked trace.
+    """
     try:
         from schemas.audit import build_audit_entry
         from storage.audit_log import get_latest_audit_hash, write_audit_entry
@@ -781,6 +786,11 @@ def _write_doc_audit_event(doc_id: str, matter_id: str, edges: list[dict], run_i
                 prev_hash=prev,
             )
             await write_audit_entry(entry)
+            # The unified row (roadmap M8): an addendum once the row exists,
+            # else a ``relations`` visit on the parked trace.
+            from audit.events import record_document_event
+
+            await record_document_event(doc_id, "relations_linked", entry.detail, actor="relations")
 
         _run(_write())
     except Exception:

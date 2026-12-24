@@ -20,17 +20,44 @@ Two integration points:
 - `instrument_openai_client` wraps the OpenAI client built in
   `llm/client.py:get_llm`, so every LLM call becomes a traced generation.
 - `pipeline_trace` / `traced_node` add structured, nested observations around
-  document runs and graph nodes (Langfuse-only structured spans; the
-  Phoenix/Braintrust backends still trace LLM calls). All helpers no-op safely
-  when tracing is disabled.
+  document runs and graph nodes on every available backend. Local audit visits
+  are independent of tracing and remain available when tracing is disabled.
 """
 
+import contextvars
 import functools
 import os
+import sys
+from datetime import datetime, timezone
 import structlog
 from contextlib import contextmanager
+from mailroom_contract import OBSERVATION_BINDINGS, TRACE_NAME, validate_observation
 
 logger = structlog.get_logger(__name__)
+
+# Visits of node calls that never returned an update: a node that raised, or one
+# that paused in ``interrupt()``. LangGraph drops such a node's update, so its
+# visit cannot travel through the ``audit_trace`` reducer; ``_execute_run`` opens
+# this collector around the invoke and applies what it holds itself.
+_unapplied_visits: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "audit_unapplied_visits", default=None
+)
+
+
+@contextmanager
+def collect_unapplied_visits():
+    """Collect the audit visits of node calls that raised or paused instead of returning.
+
+    Yields the list the visits are appended to, in call order. Outside this
+    block such visits are dropped. LangGraph runs nodes in copies of the calling
+    context, so the list (a shared object) is what carries them out.
+    """
+    bucket: list[dict] = []
+    token = _unapplied_visits.set(bucket)
+    try:
+        yield bucket
+    finally:
+        _unapplied_visits.reset(token)
 
 
 def resolve_provider_name() -> str:
@@ -50,15 +77,14 @@ def resolve_provider_name() -> str:
     if os.environ.get("PHOENIX_TRACING", "enabled").strip().lower() in (
         "1", "true", "enabled", "yes", "on"
     ):
-        # Railway (and similar) has no local `phoenix serve`. Defaulting auto →
-        # phoenix there only burns memory against localhost:6006; skip unless
-        # the operator pointed PHOENIX_ENDPOINT at a real collector.
-        on_railway = bool(
-            os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_PROJECT_ID")
-        )
+        # A hosted container (Hugging Face Space) has no local `phoenix serve`.
+        # Defaulting auto → phoenix there only burns memory against
+        # localhost:6006; skip unless the operator pointed PHOENIX_ENDPOINT at
+        # a real collector.
+        on_hosted = bool(os.environ.get("SPACE_ID") or os.environ.get("HF_SPACE_ID"))
         endpoint = os.environ.get("PHOENIX_ENDPOINT", "http://localhost:6006/v1/traces")
-        local_only = ("localhost" in endpoint) or ("127.0.0.1" in endpoint)
-        if on_railway and local_only:
+        local_only = any(h in endpoint for h in ("localhost", "127.0.0.1", "[::1]"))
+        if on_hosted and local_only:
             return "none"
         return "phoenix"
     return "none"
@@ -93,44 +119,77 @@ def instrument_openai_client(client):
 def pipeline_trace(*args, **kwargs):
     """Root chain observation for one document run (one trace per document).
 
-    See `observability/langfuse_setup.pipeline_trace` for parameters. No-ops
-    (yields None) unless Langfuse or Braintrust is the active backend.
+    See `observability/langfuse_setup.pipeline_trace` for parameters. Yields
+    None when tracing is disabled or unavailable.
     Default ``as_type`` is ``chain``.
     """
+    name = kwargs.get("name", TRACE_NAME)
+    kwargs["as_type"] = validate_observation(name, kwargs.get("as_type", "chain"))
     provider = resolve_provider_name()
-    if provider == "langfuse":
-        from .langfuse_setup import pipeline_trace as _langfuse_pipeline_trace
-
-        with _langfuse_pipeline_trace(*args, **kwargs) as root:
-            yield root
-    elif provider == "braintrust":
-        from .braintrust_setup import braintrust_pipeline_trace as _braintrust_pipeline_trace
-
-        with _braintrust_pipeline_trace(*args, **kwargs) as root:
-            yield root
-    else:
-        yield None
-        return
+    try:
+        if provider == "langfuse":
+            from .langfuse_setup import pipeline_trace as factory
+        elif provider == "braintrust":
+            from .braintrust_setup import braintrust_pipeline_trace as factory
+        elif provider == "phoenix":
+            from .phoenix_setup import pipeline_trace as factory
+        else:
+            factory = None
+        cm = factory(*args, **kwargs) if factory else None
+    except Exception:
+        logger.warning("pipeline_trace_setup_failed", provider=provider, exc_info=True)
+        cm = None
+    with _safe_backend_context(cm, provider) as root:
+        yield root
 
 
 @contextmanager
 def observation(name, **kwargs):
-    """Child observation under the active span. No-ops when Langfuse or
-    Braintrust is inactive."""
+    """Child observation under the active span on the selected backend."""
+    kwargs["as_type"] = validate_observation(name, kwargs.get("as_type"))
     provider = resolve_provider_name()
-    if provider == "langfuse":
-        from .langfuse_setup import observation as _langfuse_observation
+    try:
+        if provider == "langfuse":
+            from .langfuse_setup import observation as factory
+        elif provider == "braintrust":
+            from .braintrust_setup import braintrust_observation as factory
+        elif provider == "phoenix":
+            from .phoenix_setup import observation as factory
+        else:
+            factory = None
+        cm = factory(name, **kwargs) if factory else None
+    except Exception:
+        logger.warning("observation_setup_failed", provider=provider, name=name, exc_info=True)
+        cm = None
+    with _safe_backend_context(cm, provider) as span:
+        yield span
 
-        with _langfuse_observation(name, **kwargs) as span:
-            yield span
-    elif provider == "braintrust":
-        from .braintrust_setup import braintrust_observation as _braintrust_observation
 
-        with _braintrust_observation(name, **kwargs) as span:
-            yield span
+@contextmanager
+def _safe_backend_context(cm, provider):
+    """Only backend entry/exit may fail soft; the caller body runs exactly once."""
+    span = None
+    if cm is not None:
+        try:
+            span = cm.__enter__()
+        except Exception:
+            logger.warning("observation_enter_failed", provider=provider, exc_info=True)
+            cm = None
+    try:
+        yield span
+    except BaseException:
+        if cm is not None:
+            try:
+                cm.__exit__(*sys.exc_info())
+            except Exception:
+                logger.warning("observation_exit_failed", provider=provider, exc_info=True)
+        raise
     else:
-        yield None
-        return
+        if cm is not None:
+            try:
+                cm.__exit__(None, None, None)
+            except Exception:
+                logger.warning("observation_exit_failed", provider=provider, exc_info=True)
 
 
 def _state_summary(state: dict) -> dict:
@@ -177,29 +236,25 @@ def _result_summary(result: dict, state: dict | None = None):
 # generations = LLM calls (auto via langfuse.openai); agents = specialist
 # orchestration; evaluators = quality judges; retrievers = document reads;
 # chain = the pipeline as a whole; span = remaining units of work.
-NODE_OBSERVATION_TYPES = {
-    "document-pipeline": "chain",
-    "intake-document": "span",
-    "normalize-intake": "span",
-    "extract-image-text": "retriever",
-    "transcribe-pdf": "retriever",
-    "classify-document": "agent",
-    "extract-fields": "agent",
-    "judge-verify": "evaluator",
-    "arbitrate-verdict": "agent",
-    "arbitrate-classification": "agent",
-    "route-for-review": "span",
-    "adjudicate-conflict": "agent",
-    "compile-report": "agent",
-    "write-catalog": "span",
-    "archive-document": "span",
-    "pipeline-result": "generation",
-    "answer-question": "generation",
-}
+NODE_OBSERVATION_TYPES = OBSERVATION_BINDINGS
 
 
 def observation_type_for(name: str, default: str = "span") -> str:
-    return NODE_OBSERVATION_TYPES.get(name, default)
+    return NODE_OBSERVATION_TYPES[name] if name in NODE_OBSERVATION_TYPES else validate_observation(name, default)
+
+
+def _unapplied_status(exc: BaseException) -> str | None:
+    """Visit status for a node that raised ``exc``: ``paused`` for ``interrupt()``, ``error`` for a failure.
+
+    Other LangGraph control-flow signals are not failures and leave no visit.
+    """
+    from langgraph.errors import GraphBubbleUp, GraphInterrupt
+
+    if isinstance(exc, GraphInterrupt):
+        return "paused"
+    if isinstance(exc, GraphBubbleUp):
+        return None
+    return "error"
 
 
 def traced_node(name, *, summarize_input=None, summarize_output=None, as_type=None):
@@ -213,37 +268,128 @@ def traced_node(name, *, summarize_input=None, summarize_output=None, as_type=No
     backend is ``flush()``ed so The-Mailroom's live floor can move the
     envelope on the next poll tick instead of waiting for
     ``LANGFUSE_FLUSH_INTERVAL`` or process exit.
+
+    For dict results, appends an audit visit with timing, LLM usage, and any
+    event recorded by the node. Visit construction failures are logged without
+    changing the node result; exceptions from the node still propagate. A node
+    that raises or pauses in ``interrupt()`` returns no update, so its visit
+    (``status`` ``error`` or ``paused``) goes to the open
+    :func:`collect_unapplied_visits` block instead.
     """
 
+    obs_type = validate_observation(name, as_type)
+
     def deco(fn):
+        """Wrap ``fn`` with the observation and audit-visit capture."""
+
+        from audit.trace import node_name
+
+        node = node_name(fn)
+
+        def keep_unapplied(node, state, started, calls_before, scope, event, status):
+            """Hand the visit of a node that raised or paused to the run's collector, if one is open."""
+            from audit import trace
+
+            bucket = _unapplied_visits.get()
+            if bucket is None:
+                return
+            try:
+                bucket.append(trace.visit(
+                    node, state, {}, started_at=started, ended_at=datetime.now(timezone.utc),
+                    status=status, llm=trace.llm_info_since(calls_before, scope), event=event,
+                ))
+            except Exception:
+                logger.warning("audit_visit_failed", node=node, exc_info=True)
+
+        def run(state):
+            """Call ``fn`` and return its result and visit, if one can be built."""
+            from audit import trace
+
+            started = datetime.now(timezone.utc)
+            calls_before = trace.run_calls_count()
+            token = trace.begin_visit()
+            scope = trace.current_visit_scope()
+            unapplied_status = None
+            try:
+                result = fn(state)
+            except Exception as exc:
+                unapplied_status = _unapplied_status(exc)
+                raise
+            finally:
+                event = trace.end_visit(token)
+                if unapplied_status:
+                    keep_unapplied(node, state, started, calls_before, scope, event, unapplied_status)
+                if unapplied_status == "paused" and event:
+                    # A node that parks (``human_review`` -> ``interrupt()``) never returns, so
+                    # its stage event goes to the per-event log here while the audit migration
+                    # is pending (no-op once migrated); emit_stage_event never raises.
+                    from audit.legacy_events import emit_stage_event
+
+                    emit_stage_event(dict(state), event.get("event"), actor=event.get("actor") or "pipeline",
+                                     detail=event.get("detail"))
+            if not isinstance(result, dict):
+                return result, None
+            if event:
+                # While the audit migration is pending the unified row cannot be written, so the
+                # stage event also goes to the per-event log (no-op once migrated).
+                from audit.legacy_events import emit_stage_event
+
+                emit_stage_event({**state, **result}, event.get("event"), actor=event.get("actor") or "pipeline",
+                                 detail=event.get("detail"))
+            try:
+                visit = trace.visit(
+                    node, state, result, started_at=started, ended_at=datetime.now(timezone.utc),
+                    llm=trace.llm_info_since(calls_before, scope), event=event,
+                )
+            except Exception:
+                logger.warning("audit_visit_failed", node=node, exc_info=True)
+                return result, None
+            return result, visit
+
+        def with_visit(state, result, visit, span=None):
+            """Add the visit to a dict update, flagging a non-intake run with no prior trace."""
+            if visit is None:
+                return result
+            if span is not None and visit.get("span_id") is None:
+                span_id = getattr(span, "id", None)
+                visit["span_id"] = span_id if isinstance(span_id, str) else None
+            extra = {"audit_trace": [visit]}
+            if not (state or {}).get("audit_trace") and node != "intake":
+                # The run did not start at intake under this code: a checkpoint written
+                # before the trace existed (spec §5.2). The row records the gap.
+                extra["trace_incomplete"] = True
+            return {**result, **extra}
+
         @functools.wraps(fn)
         def wrapper(state):
-            provider = resolve_provider_name()
-            if provider != "langfuse":
-                result = fn(state)
-                if provider != "none":
-                    flush()
-                return result
-
-            from .langfuse_setup import observation
-
-            obs_type = as_type or observation_type_for(name)
-            inp = summarize_input(state) if summarize_input else _state_summary(state)
+            """Run the node inside its span, append its audit visit, then flush for the live floor."""
+            try:
+                inp = summarize_input(state) if summarize_input else _state_summary(state)
+            except Exception:
+                logger.warning("observation_summary_failed", name=name, exc_info=True)
+                inp = None
             with observation(name, as_type=obs_type, input=inp) as span:
-                result = fn(state)
+                result, visit = run(state)
                 if span is not None:
-                    if summarize_output:
-                        out = summarize_output(result)
-                        if isinstance(out, dict) and "stage" not in out:
-                            filled = _result_summary(result, state)
-                            if filled and filled.get("stage"):
-                                out = {**out, "stage": filled["stage"]}
-                    else:
-                        out = _result_summary(result, state)
-                    span.update(output=out)
+                    try:
+                        if summarize_output:
+                            out = summarize_output(result)
+                            if isinstance(out, dict) and "stage" not in out:
+                                filled = _result_summary(result, state)
+                                if filled and filled.get("stage"):
+                                    out = {**out, "stage": filled["stage"]}
+                        else:
+                            out = _result_summary(result, state)
+                        span.update(output=out)
+                    except Exception:
+                        logger.warning("observation_update_failed", name=name, exc_info=True)
                 flush()
-                return result
+                return with_visit(state, result, visit, span)
 
+        # Read by src/scripts/export_contract.py to map graph nodes to spans,
+        # with the type the span is actually opened as (``as_type`` wins).
+        wrapper.mailroom_span_name = name
+        wrapper.mailroom_observation_type = obs_type
         return wrapper
 
     return deco
@@ -321,6 +467,22 @@ def install_on_dropped() -> None:
         _install()
     except Exception:
         logger.warning("on_dropped_install_failed")
+
+
+def set_trace_metadata(metadata: dict) -> None:
+    """Add key/value metadata to the active trace (Langfuse only; a no-op elsewhere).
+
+    Called from inside a node, so it lands on that node's observation and the trace it
+    belongs to. Never raises: tracing must not change what a document run does.
+    """
+    if resolve_provider_name() != "langfuse":
+        return
+    try:
+        from .langfuse_setup import set_current_trace_metadata
+
+        set_current_trace_metadata(metadata)
+    except Exception:
+        logger.warning("trace_metadata_failed", exc_info=True)
 
 
 def get_trace_id():

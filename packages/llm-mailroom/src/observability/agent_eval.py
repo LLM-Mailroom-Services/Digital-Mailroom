@@ -2,7 +2,7 @@
 
 Live Langfuse evaluators remain pipeline-level (``pipeline-result``) by
 design. This module is the local methodology for scoring a single agent
-without running the 13-node graph.
+without running the 14-node graph.
 
 Cases come from test fixtures, local eval packs, and the live manifest.
 ``--real`` is gated by ``prepare_samples.is_real_sample`` the same way
@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any, Callable
+
+import observability.scoring_wiring  # noqa: F401 — import-time taxonomy→dojo wiring (field types, bands, embedding); without it score_extraction_case scores on Dojo package defaults (#256)
 
 SRC_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = SRC_DIR.parent
@@ -110,10 +112,11 @@ def load_local_pack_cases(doc_class: str | None = None) -> list[dict[str, Any]]:
 def load_manifest_cases(*, mock: bool, doc_class: str | None = None) -> list[dict[str, Any]]:
     import csv
 
-    from scripts.prepare_samples import is_real_sample
-
     if not MANIFEST.exists():
         return []
+    # Checkout-only import: `scripts` is not in the wheel, and neither is the manifest.
+    from scripts.prepare_samples import is_real_sample
+
     cases: list[dict[str, Any]] = []
     with MANIFEST.open() as fh:
         for row in csv.DictReader(fh):

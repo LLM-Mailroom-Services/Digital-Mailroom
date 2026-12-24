@@ -1,9 +1,9 @@
-"""Network-free smoke coverage for every node in the 13-node pipeline graph.
+"""Network-free smoke coverage for every node in the 14-node pipeline graph.
 
 The plan (test-coverage audit) found two nodes with zero direct tests —
 ``human_review_node`` and ``catalog_write_node`` — and several others only
 covered indirectly (compile_report, entry_route). This file exercises each
-of the 13 nodes' happy path AND its primary error path using the established
+of the 14 nodes' happy path AND its primary error path using the established
 house fixtures:
 
 - ``temp_base_dir`` — fresh MAILROOM_BASE_DIR + bins + reset_compiled_graph()
@@ -177,6 +177,44 @@ class TestReviewClassifyNode:
         assert updates["transient_error"] is False
 
 
+# --- classification_arbiter (node 14) ---------------------------------------
+
+
+class TestClassificationArbiterNode:
+    @staticmethod
+    def _state():
+        return _base_state(
+            doc_subclass="nda",
+            classification_confidence=0.6,
+            reviewer_doc_type="correspondence",
+            reviewer_confidence=0.5,
+            reviewer_causes=["reviewer_low_confidence"],
+            escalation_reason="decision review: below cutoff",
+        )
+
+    def test_happy_path_accepts_the_sorter_class(self, monkeypatch):
+        class FakeArbiter:
+            def arbitrate_classification(self, **kwargs):
+                return {"decision": "accept_sorter", "confidence": 0.99, "reasoning": "NDA"}
+
+        monkeypatch.setattr("agents.arbiter.ClassificationArbiterAgent", FakeArbiter)
+        updates = bg.classification_arbiter_node(self._state())
+        assert updates["classification_arbiter_decision"] == "accept_sorter"
+        assert updates["doc_type"] == "contract"
+        assert updates["transient_error"] is False
+
+    def test_hard_fail_arbiter_error_goes_to_human_review(self, monkeypatch):
+        class BoomArbiter:
+            def arbitrate_classification(self, **kwargs):
+                raise RuntimeError("arbiter exploded")
+
+        monkeypatch.setattr("agents.arbiter.ClassificationArbiterAgent", BoomArbiter)
+        updates = bg.classification_arbiter_node(self._state())
+        assert updates["classification_arbiter_decision"] == "human_review"
+        assert "classification arbiter failed (RuntimeError)" in updates["escalation_reason"]
+        assert updates["transient_error"] is False
+
+
 # --- extract (node 5) --------------------------------------------------------
 
 
@@ -242,8 +280,9 @@ class TestRetryExtractNode:
 
     def test_transient_error_preserves_previous_extraction(self, monkeypatch):
         """A transient failure on RE-extraction must not erase the prior
-        extraction: the self-looped retry prompts with it ("Previous attempt
-        found: ..."), and an exhausted budget hands it to the human reviewer.
+        extraction: the self-looped retry still reads it from state (its empty
+        field names and findings reach the prompt, #253: never its values), and
+        an exhausted budget hands it to the human reviewer.
         Mirrors the classify-side transient paths, which never clear doc_type."""
         seen = []
 
@@ -254,14 +293,19 @@ class TestRetryExtractNode:
             return {"parties": ["Acme"], "governing_law": "NY", "confidence": 0.93}
 
         monkeypatch.setattr(bg, "_extract_contracts", _flaky)
-        state = _base_state()
+        state = _base_state(
+            extracted_data={"parties": ["Acme"], "governing_law": "NY", "effective_date": None}
+        )
         updates = bg.retry_extract_node(state)
         assert updates["transient_error"] is True
         merged = {**state, **updates}
-        assert merged["extracted_data"] == {"parties": ["Acme"], "governing_law": "NY"}
+        assert merged["extracted_data"] == {
+            "parties": ["Acme"], "governing_law": "NY", "effective_date": None,
+        }
 
         bg.retry_extract_node(merged)
-        assert "governing_law" in seen[1]
+        assert "effective_date" in seen[1]
+        assert "Acme" not in seen[1].split("RE-EXTRACTION REQUESTED")[1]
 
 
 # --- judge_verify (node 7) ---------------------------------------------------
@@ -507,11 +551,11 @@ class TestArchiveNode:
         assert updates["stage"] == "failed" or updates.get("run_aborted") is not None
 
 
-# --- topology (all 13 registered) --------------------------------------------
+# --- topology (all 14 registered) --------------------------------------------
 
 
-def test_all_thirteen_nodes_registered():
-    """The graph registers exactly the 13 nodes; a rename here fails loudly
+def test_all_fourteen_nodes_registered():
+    """The graph registers exactly the 14 nodes; a rename here fails loudly
     instead of silently dropping a node from the pipeline."""
     graph = bg.build_graph()
     node_names = {node for node in graph.nodes}

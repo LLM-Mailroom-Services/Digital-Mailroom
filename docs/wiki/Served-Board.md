@@ -24,7 +24,10 @@ are reconciled by the `board_state.py` legs (see below).
   active and `HUB Board ↗` links to the predecessor's served board
   (https://mailroom-dev.vercel.app) — the HUB board carries the mirrored
   `DMR Board ↗` link back.
-- **Drag/move + edit + new-card + archive UI**, filters and stats, and a
+- **Read-only by default.** Visitors can search, filter and open cards. Press
+  **🔒 Read-only** and enter the write key to edit; the key stays in that
+  browser and pressing the button again forgets it.
+- With the key: **drag/move + edit + new-card + archive UI**, statistics, and a
   delete → close (archive) interaction.
 - Local storage is demoted to **preferences + operator identity** — the
   card data always comes from GitHub.
@@ -71,6 +74,19 @@ board card:
   blanket GitHub profile
 - `archived` — true when the issue is closed
 - Plus issue number, timestamps, and the issue's HTML URL.
+
+### Write key — `X-Board-Key`
+
+`POST` and `PATCH` need the `X-Board-Key` header to match the
+`BOARD_WRITE_KEY` secret. The check runs before any GitHub call:
+
+- key missing or wrong → `401 {"error":"write key required"}`
+- `BOARD_WRITE_KEY` not set on the deployment → `403` and the board is
+  read-only for everyone
+
+`GET /api/board` never needs a key. Its `canWrite` field says whether the
+request carried a valid one. `board_state.py` talks to GitHub directly and is
+not affected.
 
 ### Write-back — `PATCH /api/board/DMR-0NN`
 
@@ -159,6 +175,7 @@ section's content) and recovers bodies previously corrupted by an old bug.
 | Secret | Purpose |
 | --- | --- |
 | `GITHUB_TOKEN` (or `MAILROOM_GH_TOKEN`) | GitHub token with `LLM-Mailroom-Services/Digital-Mailroom` Issues read/write (`stage/*`, `priority/*`, `kanban`, body, comments, assignees). The deployed production secret uses the gh-keyring token scoped to the repo. |
+| `BOARD_WRITE_KEY` | Shared key that unlocks editing. Use a long random value (`openssl rand -hex 32`). Unset = read-only board. Redeploy after changing it. |
 | `MAILROOM_GITHUB_REPO` | Optional override of the repo the board reads/writes (default `LLM-Mailroom-Services/Digital-Mailroom`). |
 
 ## Deploy / redeploy
@@ -222,7 +239,8 @@ curl https://digital-mailroom-theta.vercel.app/api/board        # 200 + JSON car
 curl -i https://digital-mailroom-theta.vercel.app/api/board/DMR-001   # 405 (PATCH only)
 ```
 
-A `PATCH` smoke move (e.g. lane → same lane, or a round-trip that restores
+Without the key a `PATCH` must return `401` (or `403` when no key is
+configured). With `-H "X-Board-Key: $BOARD_WRITE_KEY"`, a `PATCH` smoke move (e.g. lane → same lane, or a round-trip that restores
 it) exercises the write-back against a real issue without churn; a no-op
 patch produces zero label/comment churn.
 

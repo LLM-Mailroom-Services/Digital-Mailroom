@@ -56,7 +56,9 @@ are the store, which makes the site auto-updating + shared:
   `kanban` and normalizes each to a board card (id from title/body, lane
   from `stage/*`, priority from `priority/*`, desc/evidence from the
   `### Task` / `### Evidence plan` body sections, archived = closed).
-- **Write:** the UI PATCHes `/api/board/DMR-0NN` on every move/save. Lane
+- **Write:** needs the board write key (`BOARD_WRITE_KEY`; see
+  [Served-Board](Served-Board)). The UI PATCHes `/api/board/DMR-0NN` on every
+  move/save. Lane
   moves swap the `stage/*` label and post a dated "Board lane move"
   comment (the mirror law); priority swaps, body-section rewrites, and
   assignee changes PATCH the issue; archive = close, restore = reopen.

@@ -400,6 +400,10 @@ the wiki page `docs/wiki/Served-Board.md` (mirror to
   snapshot. The canonical board stays `governance/TASKS.md` — `pull-issues`
   imports served-site moves back into TASKS.md, `sync-issues` pushes
   TASKS.md truth into the issues (labels + body sections).
+- **Read-only by default (DMR-121).** Every write (`POST`/`PATCH`) needs the
+  `X-Board-Key` header to match the `BOARD_WRITE_KEY` Vercel secret; with no
+  secret set, all writes return 403. In the browser, unlock with the
+  **🔒 Read-only** button.
 - **Write-back:** the UI PATCHes `/api/board/DMR-0NN` on every move/save;
   the proxy swaps the `stage/*` label (+ posts a dated "Board lane move"
   comment for the board mirror law), swaps `priority/*`, rewrites the body
@@ -408,7 +412,8 @@ the wiki page `docs/wiki/Served-Board.md` (mirror to
   aren't repo users).
 - **Config (Vercel env secrets):** `GITHUB_TOKEN` (or `MAILROOM_GH_TOKEN`)
   with repo `LLM-Mailroom-Services/Digital-Mailroom` Issues read/write;
-  `MAILROOM_GITHUB_REPO` to override. Never commit these.
+  `BOARD_WRITE_KEY` to unlock editing; `MAILROOM_GITHUB_REPO` to override.
+  Never commit these.
 - **Canonical board reconciliation:** TASKS.md stays the source of truth.
   After edits made on the served site (which write issues, not TASKS.md),
   run `python scripts/board_state.py pull-issues` — it reports issue-side

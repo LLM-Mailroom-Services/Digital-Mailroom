@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DMR Dispatch Board — Digital-Mailroom Task Orchestration</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📋</text></svg>">
-    <meta name="description" content="Interactive Kanban task dispatch board for multi-agent orchestration — the standalone Digital-Mailroom board (DMR cards), cross-linked with the original mailroom-dev board.">
+    <meta name="description" content="Live task board for Digital Mailroom, a pipeline that sorts and reads incoming business documents. Every card is a GitHub issue.">
     <style>
         :root {
             --bg: #0b0e14;
@@ -348,6 +348,17 @@
         }
 
         /* ─── Stats Bar ─── */
+        .page-intro {
+            margin: 0;
+            padding: 8px 20px;
+            font-size: 13px;
+            line-height: 1.5;
+            color: var(--text-muted);
+        }
+
+        .page-intro strong { color: inherit; }
+        .page-intro a { color: var(--accent); }
+
         .stats-bar {
             display: flex;
             align-items: center;
@@ -1466,9 +1477,17 @@
             <button class="btn btn-icon" id="btnRefresh" title="Re-read the live board now (r)" aria-label="Refresh board now">⟳</button>
             <button class="btn btn-icon" id="btnExport" title="Export board data (JSON backup)" aria-label="Export board data">📥</button>
             <button class="btn btn-icon" id="btnImport" title="Load a JSON backup (session-local preview only)" aria-label="Import board data">📤</button>
-            <button class="btn btn-primary" id="btnNewCard" aria-label="Create new card">+ <span class="btn-text">New Card</span></button>
+            <button class="btn" id="btnWriteMode" type="button" aria-pressed="false">🔒 Read-only</button>
+            <button class="btn btn-primary" id="btnNewCard" style="display:none" aria-label="Create new card">+ <span class="btn-text">New Card</span></button>
         </div>
     </header>
+
+    <p class="page-intro">
+        The live task board for <strong>Digital Mailroom</strong>, a pipeline that sorts and reads incoming
+        business documents. Every card is a GitHub issue.
+        <a href="https://github.com/LLM-Mailroom-Services/Digital-Mailroom">Code</a> ·
+        <a href="https://exios66.github.io/resume/projects/digital-mailroom.html">Case study</a>
+    </p>
 
     <!-- ═══ STATS BAR ═══ -->
     <div class="stats-bar" id="statsBar" role="region" aria-label="Board statistics">
@@ -1656,6 +1675,7 @@
             let state = {
                 cards: [],
                 loading: true,
+                canWrite: false,
                 offlineError: null,
                 lastSyncedAt: null,
                 generatedAt: null,
@@ -1694,6 +1714,7 @@
             const modalMeta = $('#modalMeta');
             const archivedHint = $('#archivedHint');
             const btnNewCard = $('#btnNewCard');
+            const btnWriteMode = $('#btnWriteMode');
             const btnExport = $('#btnExport');
             const btnImport = $('#btnImport');
             const btnStats = $('#btnStats');
@@ -1755,10 +1776,44 @@
             // ─── LIVE SOURCE: /api/board (GitHub issues) ───
             // The served board is issue-backed: cards always come from the
             // serverless proxy; localStorage only holds UI prefs + operator id.
+            // Reading is public; writing needs the maintainer key (lib/gh.js).
+            const WRITE_KEY_ITEM = 'mailroom-board-key';
+
+            function applyWriteMode() {
+                document.body.classList.toggle('read-only', !state.canWrite);
+                btnNewCard.style.display = state.canWrite ? '' : 'none';
+                btnWriteMode.textContent = state.canWrite ? '🔓 Editing' : '🔒 Read-only';
+                btnWriteMode.title = state.canWrite
+                    ? 'Editing is on. Click to lock the board again'
+                    : 'You are viewing a read-only board. Maintainers: click to enter the write key';
+                btnWriteMode.setAttribute('aria-pressed', String(state.canWrite));
+            }
+
+            async function toggleWriteMode() {
+                if (state.canWrite) {
+                    localStorage.removeItem(WRITE_KEY_ITEM);
+                    await refreshBoard();
+                    showToast('Board locked', 'info');
+                    return;
+                }
+                const key = (window.prompt('Maintainer write key:') || '').trim();
+                if (!key) return;
+                localStorage.setItem(WRITE_KEY_ITEM, key);
+                await refreshBoard();
+                if (state.canWrite) {
+                    showToast('Editing unlocked', 'success');
+                } else {
+                    localStorage.removeItem(WRITE_KEY_ITEM);
+                    showToast('That key was not accepted', 'error');
+                }
+            }
+
             function apiFetch(method, path, payload) {
                 const opts = { method, headers: { 'Content-Type': 'application/json' } };
                 const agent = localStorage.getItem('mailroom-board-agent');
                 if (agent) opts.headers['X-Mailroom-Actor'] = agent;
+                const key = localStorage.getItem(WRITE_KEY_ITEM);
+                if (key) opts.headers['X-Board-Key'] = key;
                 if (payload) opts.body = JSON.stringify(payload);
                 return fetch(path, opts).then(async (res) => {
                     const text = await res.text().catch(() => '');
@@ -1803,6 +1858,8 @@
                     state.lastSyncedAt = Date.now();
                     state.generatedAt = data.generatedAt || null;
                     state.repo = data.repo || null;
+                    state.canWrite = data.canWrite === true;
+                    applyWriteMode();
                     setSyncBadge('live', `● LIVE · ${state.cards.length} cards`);
                 } catch (err) {
                     console.warn('board unreachable:', err);
@@ -2147,9 +2204,9 @@
                         ` : ''}
                         ${cards.map((card) => createCardElement(card).outerHTML).join('')}
                     </div>
-                    <div class="lane-footer">
+                    ${state.canWrite ? `<div class="lane-footer">
                         <button class="add-card-btn" data-add-card="${lane.id}">+ Add card to ${lane.title}</button>
-                    </div>
+                    </div>` : ''}
                 `;
 
                 // Attach event listeners after DOM insertion
@@ -2193,7 +2250,7 @@
                 const pri = safePriority(card.priority);
                 el.className = `card priority-${pri}${laneClass}`;
                 el.dataset.cardId = card.id;
-                el.draggable = true;
+                el.draggable = state.canWrite;
                 el.setAttribute('role', 'button');
                 el.setAttribute('tabindex', '0');
                 el.setAttribute('aria-label', `${card.id}: ${card.title}`);
@@ -2239,12 +2296,12 @@
                         </span>
                     </div>
                     ${card.evidence ? `<div class="card-evidence card-md ${state.textExpanded.has(card.id + ':ev') ? 'expanded' : 'clamped'}"><strong>📎</strong> ${window.mdToHtml(card.evidence)}</div>${card.evidence.length > 100 ? `<button class="card-text-toggle" data-card-action="text-toggle" data-text-target="ev" type="button">${state.textExpanded.has(card.id + ':ev') ? '⋯ less' : '⋯ more'}</button>` : ''}` : ''}
-                    <div class="card-actions">
+                    ${state.canWrite ? `<div class="card-actions">
                         ${canMovePrev ? `<button class="card-action-btn move-btn" data-card-action="move-prev" title="Move to ${prevTitle}">◀</button>` : ''}
                         ${canMoveNext ? `<button class="card-action-btn move-btn" data-card-action="move-next" title="Move to ${nextTitle}">▶</button>` : ''}
                         <button class="card-action-btn" data-card-action="edit" title="Edit card">✏️</button>
                         <button class="card-action-btn" data-card-action="archive" title="Archive card">📦</button>
-                    </div>
+                    </div>` : ''}
                 `;
 
                 return el;
@@ -2435,6 +2492,7 @@
 
             // ─── ACTIONS ───
             function moveCard(cardId, newLane) {
+                if (!state.canWrite) return;
                 const card = getCardById(cardId);
                 if (!card) return;
                 const oldLane = card.lane;
@@ -2453,6 +2511,7 @@
             }
 
             function archiveCard(cardId) {
+                if (!state.canWrite) return;
                 const card = getCardById(cardId);
                 if (!card) return;
                 card.archived = true;
@@ -2466,6 +2525,7 @@
             }
 
             function unarchiveCard(cardId) {
+                if (!state.canWrite) return;
                 const card = getCardById(cardId);
                 if (!card) return;
                 card.archived = false;
@@ -2492,6 +2552,7 @@
             }
 
             function saveCard(cardData) {
+                if (!state.canWrite) return;
                 const existing = getCardById(cardData.id);
                 ensureAgent();
                 if (existing) {
@@ -2585,7 +2646,7 @@
 
             function openEditModal(card) {
                 state.editingCardId = card.id;
-                modalTitle.textContent = `✏️ Edit ${card.id}`;
+                modalTitle.textContent = state.canWrite ? `✏️ Edit ${card.id}` : card.id;
                 formId.value = card.id;
                 formId.readOnly = true;
                 formTitle.value = card.title || '';
@@ -2613,8 +2674,21 @@
                     modalRestore.style.display = 'none';
                     archivedHint.style.display = 'none';
                 }
+                setModalWritable(state.canWrite);
                 modalOverlay.classList.add('open');
-                formTitle.focus();
+                (state.canWrite ? formTitle : modalClose).focus();
+            }
+
+            // Visitors can open a card to read it in full; nothing is editable.
+            function setModalWritable(writable) {
+                modalOverlay.querySelectorAll('input, textarea, select').forEach((f) => { f.disabled = !writable; });
+                modalSave.style.display = writable ? '' : 'none';
+                modalCancel.textContent = writable ? 'Cancel' : 'Close';
+                if (!writable) {
+                    modalDelete.style.display = 'none';
+                    modalRestore.style.display = 'none';
+                    archivedHint.style.display = 'none';
+                }
             }
 
             let tmpNewCardId = null;
@@ -2636,6 +2710,7 @@
             }
 
             function openNewCardModal(laneId) {
+                if (!state.canWrite) return;
                 state.editingCardId = null;
                 const newId = getNextCardId();
                 tmpNewCardId = newId;
@@ -2653,6 +2728,7 @@
                 modalDelete.style.display = 'none';
                 modalRestore.style.display = 'none';
                 archivedHint.style.display = 'none';
+                setModalWritable(true);
                 modalOverlay.classList.add('open');
                 formTitle.focus();
             }
@@ -2849,6 +2925,7 @@
                 });
 
 btnNewCard.addEventListener('click', () => openNewCardModal('unassigned'));
+btnWriteMode.addEventListener('click', toggleWriteMode);
 
 const btnRefresh = $('#btnRefresh');
 if (btnRefresh) btnRefresh.addEventListener('click', () => refreshBoard());

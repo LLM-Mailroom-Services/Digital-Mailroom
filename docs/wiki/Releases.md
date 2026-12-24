@@ -36,8 +36,8 @@ Semantic Versioning chain:
   `pyproject.toml` version; `--apply` writes; never commits or pushes).
   Do not use `--tag`: it tags the pre-cut HEAD before the cut is committed.
 - Enforcement: `.github/workflows/release-governance.yml` runs `check` on
-  every `v*` tag push; `board-governance.yml` runs it on hub-scope path
-  changes.
+  every `v*` tag push; `board-governance.yml` would also run it on
+  hub-scope path changes but is currently switched off.
 - Cut a release:
 
   ```bash
@@ -127,15 +127,16 @@ Current pins as committed in the imported sources (2026-12-24):
 
 | Pin | Value | Declared in |
 | --- | --- | --- |
-| llm-dojo-scoring | `025400f3` (0.30.1 line) | llm-mailroom dependency line |
-| llm-dojo-scoring | `00a2a7f7` (v0.28.1) | The-Mailroom `eval` extra |
-| llm-dojo-scoring | `7d69bbda` | local-mailroom-sandbox `_VENDOR_PINS` |
-| llm-mailroom | `41581508` (0.9.3) | The-Mailroom `[pipeline]` extra |
-| llm-mailroom | `8cebcd86` (0.9.3; same source as the imported `a2e325bd`) | local-mailroom-sandbox `_VENDOR_PINS` |
+| llm-dojo-scoring | `a82843e8` | llm-mailroom dependency line |
+| llm-dojo-scoring | `718e326c` | The-Mailroom `eval` extra |
+| llm-dojo-scoring | `1cd4aba7` (0.27.2) | local-mailroom-sandbox `_VENDOR_PINS` |
+| llm-mailroom | `1a1ec3df` | The-Mailroom `[pipeline]` extra |
+| llm-mailroom | `a7d7bf0b` | local-mailroom-sandbox `_VENDOR_PINS` |
+| The-Mailroom | `cab7a416` | local-mailroom-sandbox `_VISUALIZER_PIN` |
 
-Imported versions: llm-dojo-scoring 0.30.1, llm-mailroom 0.9.3,
-local-mailroom-sandbox 0.4.0, The-Mailroom 0.5.1 and mailroom-corpus-eda 0.1.0.
-In this workspace every pin resolves to the imported copy.
+Imported versions: llm-dojo-scoring 0.27.2, llm-mailroom 0.9.1,
+local-mailroom-sandbox 0.3.0, The-Mailroom 0.5.1 and mailroom-corpus-eda 0.1.0.
+In this workspace the package dependencies resolve to the imported copies.
 Consuming pins move only when the pinned package releases, in the consuming
 standalone repo. Check `python scripts/sync_packages.py status` for current
 cursors.

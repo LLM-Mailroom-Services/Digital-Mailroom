@@ -4,6 +4,8 @@ What has been measured, how far each number can be trusted, and what has not wor
 
 "Development" means the documents, or some of them, were also used while prompts and cutoffs were being tuned. A held-out result would use documents nobody had tuned on. **There is no held-out result for the full pipeline yet.**
 
+The tests ran on newer versions of the packages than the copies in this repository, so running this copy may give different numbers. The code, run logs and full reports are in the linked source repositories.
+
 ## Sorting: four models, same 1,000 documents
 
 Measured 2026-12-02 on development documents.
@@ -28,13 +30,14 @@ How to read it:
 
 ## The whole pipeline: 180 documents
 
-Measured 2026-12-09 on development documents, with provisional labels that had not all been reviewed. A second, wider set of fields tested on the same documents did no better.
+Measured 2026-12-09 on development documents, with provisional labels that had not all been reviewed. Two sets of fields were tested on the same documents: the full set, and an experimental shorter one that is not in this repository.
 
-| Measure | Result | Target |
-| :--- | ---: | ---: |
-| Filed on its own, but scored below the 90% quality bar | 15.9% (17 of the 107 that could be scored) | 2% or less |
-| Sent to a person | 38.3% (69 of 180) | 5% or less |
-| Cost for all 180 documents | $0.96 | |
+| Measure | Full field set | Shorter field set | Target |
+| :--- | ---: | ---: | ---: |
+| Sent to a person | 47.8% (52.2% when run again) | 38.3% | 5% or less |
+| Filed on its own, but scored below the 90% quality bar on the fields both sets share | 16.5% (15 of 91) | 15.9% (17 of 107) | 2% or less |
+
+Judged on all of its own fields, the full set did worse: 34 of the 94 documents it filed fell below the bar. It read contracts better than the shorter set. The shorter set cost $0.96 for all 180 documents.
 
 [Full report](https://github.com/Exios66/local-mailroom-sandbox/blob/b777213dd5e4c55c6f16b8d37cb07bd3bd696036/reports/core-only/core-vs-legacy-eval180-dev.md) · [where the targets are set](https://github.com/Exios66/local-mailroom-sandbox/blob/ecfbe50993ff7e81b25102e9311b04f245b2be67/docs/audits/2026-11-28-rc11-live-smokes.md)
 

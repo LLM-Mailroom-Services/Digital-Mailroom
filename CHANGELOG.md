@@ -23,9 +23,6 @@ and is recorded there, not here.
 
 ### Added
 
-- DMR-121: `scripts/demo.py`, a one-command demo. It runs five documents
-  through the real pipeline with a stand-in model, checks the audit log, then
-  shows that an edited entry is caught. It needs no API key.
 - DMR-121: `docs/RESULTS.md`: what has been measured, how far to trust it, and
   what has not worked, with a link to the source report for every figure.
 - DMR-121: `.github/PULL_REQUEST_TEMPLATE.md`. GitHub never loaded the earlier
@@ -35,17 +32,12 @@ and is recorded there, not here.
 
 - DMR-121: the README is rewritten for readers outside the project, and the
   architecture page describes the 14 nodes and their real routes. Versions,
-  dataset pins, model defaults and gate descriptions are corrected across the
-  wiki, `AGENTS.md` and `CONTRIBUTING.md`.
+  pins and gate descriptions are corrected across the wiki, `AGENTS.md` and
+  `CONTRIBUTING.md`.
+- DMR-121: package imports are now code-only, one package per pull request.
+  Reports, run records and label sets stay in the source repositories.
 - DMR-121: the served board is read-only until a write key is entered. Set
   `BOARD_WRITE_KEY` in the Vercel project to edit from the site.
-- DMR-119: import the current standalone sources: llm-dojo-scoring 0.30.1,
-  llm-mailroom 0.9.3, local-mailroom-sandbox 0.4.0, The-Mailroom 0.5.1 and
-  mailroom-corpus-eda. llm-mailroom is held at the revision that the sandbox
-  vendors, because the sandbox's hotfixes are tied to that exact source.
-- DMR-119: the workspace needs Python 3.12 or later, as the lockfile already
-  did. The dev group gains `datasets`, `pip`, `pytest-cov`,
-  `pytest-xdist`, `setuptools` and `wheel`, which the package suites use.
 
 ### Fixed
 
@@ -53,12 +45,8 @@ and is recorded there, not here.
   `release_chain.py cut` now links a version to its own changes.
 - DMR-121: a card move that fails to save on the served board is rolled back,
   and a deploy is no longer skipped when the base commit is missing.
-- DMR-119: `sync_packages.py` refuses an import when the recorded cursor no
-  longer exists upstream, unless a commit with the same tree is found. The
-  legacy fallback mis-merged llm-dojo-scoring in a trial run, so the cursors
-  were remapped to tree-identical commits.
-- DMR-119: `taxonomy_parity.py` reads the class lists from the files they moved
-  to, and now has tests.
+- DMR-121: two hub test modules now load the hub's `board_state` when run inside
+  the workspace virtualenv, where llm-mailroom's `scripts` package hid it.
 - DMR-118: keep feeder CI out of hub imports. Feeder `.github/workflows/` and
   `.github/dependabot.yml` gate their standalone repositories only and never ran
   from `packages/*/.github/`. `scripts/sync_packages.py` now strips them on every

@@ -12,7 +12,6 @@
 
 | Script | Purpose | Usage |
 |:---|:---|:---|
-| [`demo.py`](demo.py) | Run five documents through the pipeline with a stand-in model and check the audit log | `uv run python scripts/demo.py` |
 | [`board_state.py`](board_state.py) | Parse and validate the governance board | `python scripts/board_state.py status` |
 | [`github_labels.py`](github_labels.py) | Label taxonomy audit | `python scripts/github_labels.py audit` |
 | [`taxonomy_parity.py`](taxonomy_parity.py) | Doc-class taxonomy drift | `python scripts/taxonomy_parity.py` |

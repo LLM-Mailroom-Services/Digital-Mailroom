@@ -25,7 +25,7 @@ Four models sorted the same 1,000 labeled documents (public filings, public emai
 
 The default model matched the best accuracy at a sixth of the cost of the most expensive one. These are development results, not a final exam: 483 of the 1,000 documents had been used in earlier tuning.
 
-Sorting is the part that works well. **The full pipeline is not ready to run unattended.** In its latest end-to-end test, on 180 documents, 38% went to a person, and 16% of the documents it filed on its own fell below the project's quality bar. [Results](docs/RESULTS.md) has the details, the sources and what has not worked.
+Sorting is the part that works well. **The full pipeline is not ready to run unattended.** In end-to-end tests on 180 documents, 38% to 52% went to a person, depending on the set of fields it was asked for. About 16% of the documents it filed on its own fell below the project's quality bar. [Results](docs/RESULTS.md) has the details, the sources and what has not worked.
 
 ## How it works
 
@@ -37,15 +37,15 @@ flowchart TD
 
     C -. unsure .-> S{{Second opinion}}
     S -. now sure .-> E
-    E -. gaps in the fields .-> J{{Judge and arbiter}}
+    E -. unsure of the fields .-> J{{Judge and arbiter}}
     J -. filled or accepted .-> R
     E -. contradicts an earlier record .-> B{{Conflict escalation}}
     B -. settled .-> R
 
-    S -. still unsure .-> H[/A person decides/]
+    S -. still unsure .-> H[/A person checks it/]
     J -. still unsure .-> H
     B -. still unsure .-> H
-    H -. approved or corrected .-> R
+    H -. approved .-> E
 
     classDef llm fill:#ede9fe,stroke:#7c3aed,color:#1e1b4b
     classDef code fill:#e0f2fe,stroke:#0369a1,color:#0c4a6e
@@ -55,7 +55,7 @@ flowchart TD
     class H person
 ```
 
-Thick arrows are the path a clear document takes. Dotted arrows are used only when a step is unsure. Purple steps call a language model, blue steps are plain code, and yellow is a person.
+Thick arrows are the path a clear document takes. Dotted arrows are used only when a step is unsure. Purple steps call a language model, blue steps are plain code, and yellow is a person. The one exception is Intake, which also calls a model when the text is messy or very long.
 
 1. **Intake** reads the file and cleans up the text.
 2. **Classify** picks one of five types (contract, merger agreement, corporate record, correspondence, insurance claim) and says how confident it is.
@@ -64,41 +64,26 @@ Thick arrows are the path a clear document takes. Dotted arrows are used only wh
 
 Four design choices shape the rest:
 
-- **Models read; code decides where a document goes next.** Every route is declared in one place, so each path can be listed and tested.
+- **Models read; code decides where a document goes next.** A model gives an answer and says how sure it is. Plain code in [one file](packages/llm-mailroom/src/graph/routing.py) picks the next step, so each path can be tested.
 - **Doubt costs extra, certainty does not.** The second opinion, the judge and the escalation step run only on documents that need them.
 - **Conflicts are never settled by "newest wins".** If a document contradicts an earlier record in the same file, the disagreement is escalated and recorded.
 - **The log shows tampering.** Each step adds an entry linked to the one before it by a hash, so a later edit to an old record breaks the chain.
 
-It is built on [LangGraph](https://www.langchain.com/langgraph) in Python. The [architecture page](docs/wiki/Architecture.md) covers all 14 nodes and every route between them.
+It is built on [LangGraph](https://www.langchain.com/langgraph) in Python. The [architecture page](docs/wiki/Architecture.md) covers all 14 nodes and the routes between them.
 
 ## Try it
 
-You need Python 3.12 or later, [uv](https://docs.astral.sh/uv/) and an internet connection. You do not need an API key.
+You need Python 3.12 or later and [uv](https://docs.astral.sh/uv/). You do not need an API key.
 
 ```bash
 git clone --depth 1 https://github.com/LLM-Mailroom-Services/Digital-Mailroom.git
 cd Digital-Mailroom
 uv sync
-uv run python scripts/demo.py
+uv run sandbox pilot --mock            # runs 11 sample documents through the real pipeline code
+uv run sandbox web --demo --pipeline   # shows the live run view in your browser, with made-up data
 ```
 
-The demo sends five documents through the real pipeline, with a stand-in for the language model, then edits an old log entry to show that the edit is caught:
-
-```text
-Document type      Confidence  Outcome    Recorded steps
-contract           0.98        archived   ingested > classified > extracted > archived
-corporate_record   0.96        archived   ingested > classified > extracted > archived
-correspondence     0.95        archived   ingested > classified > extracted > archived
-insurance_claim    0.99        archived   ingested > classified > extracted > archived
-merger_agreement   0.98        archived   ingested > classified > extracted > archived
-
-5 archived. No model was called.
-
-Audit log check: every record matches its hash.
-After editing one old record: the check fails, so the edit is caught.
-```
-
-It shows the parts working together, not accuracy: the stand-in is given the answers. To use a real model, see the [sandbox guide](packages/local-mailroom-sandbox/README.md).
+The first command uses a stand-in for the language model, so it shows the parts working together, not accuracy. Two contracts are filed; the other nine documents go to a person, because the stand-in's answers do not pass the pipeline's checks. The second runs until you press Ctrl+C. To use a real model, see the [sandbox guide](packages/local-mailroom-sandbox/README.md).
 
 ## What is in this repository
 
@@ -110,7 +95,7 @@ It shows the parts working together, not accuracy: the stand-in is given the ans
 | [`The-Mailroom`](packages/The-Mailroom) | Shows each run on screen, as pixel art or a plain dashboard ([site](https://exios66.github.io/The-Mailroom/)) | [repo](https://github.com/Exios66/The-Mailroom) |
 | [`mailroom-corpus-eda`](packages/mailroom-corpus-eda) | Checks, describes and publishes the dataset ([report](https://exios66.github.io/Mailroom-Corpus-EDA/)) | [repo](https://github.com/Exios66/Mailroom-Corpus-EDA) |
 
-Each package is developed in its own repository and imported here, so the versions that work together can be installed and tested as one set.
+Each package is developed in its own repository. This one holds a copy of the code that is known to work together, so it can be installed as one set; the source repositories may be ahead of it. They also hold the full records: [experiment reports and run logs](https://github.com/Exios66/local-mailroom-sandbox/tree/main/reports), [dataset analysis](https://github.com/Exios66/Mailroom-Corpus-EDA) and each package's history.
 
 **The dataset** has 3,302 documents: 1,100 insurance claims, 1,000 letters and emails, 600 contracts, 450 corporate records and 152 merger agreements. Of these, 323 are set aside for testing. The claims are synthetic or anonymized. The correspondence comes from the public Enron email archive, so it contains real names.
 

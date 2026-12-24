@@ -23,8 +23,9 @@ Human contributors: start at `CONTRIBUTING.md`; security reports go through
 `SECURITY.md`; snags and jargon live in the wiki pages `Troubleshooting` and
 `Glossary` (`docs/wiki/`).
 
-Every package carries its own `AGENTS.md` with project-specific conventions —
+Most packages carry their own `AGENTS.md` with project-specific conventions —
 read it in the authoritative standalone checkout before changing package code.
+`llm-dojo-scoring` has no AGENTS.md; its README carries the conventions.
 `packages/*` here are integration copies, never implementation sources.
 
 **Pruned in DMR-079 (v0.8.0 = the last release containing them):**
@@ -185,20 +186,13 @@ are on before you edit:
 **The six commands every agent must know:**
 
 ```bash
-python scripts/sync_packages.py status                          # drift report (five active packages; llm-mailroom may read "behind", see below)
+python scripts/sync_packages.py status                          # drift report (five active packages; the sources may be ahead)
 python scripts/sync_packages.py pull --package <name> --squash # import committed standalone source
 python scripts/sync_vendor.py --check                         # verify generated vendor copies
 python scripts/sync_vendor.py                                   # refresh sandbox vendor snapshots (+ --check gate)
 python scripts/release_chain.py cut X.Y.Z --apply               # prepare a hub release (dry run without --apply)
 python scripts/release_notes.py X.Y.Z                           # render the GitHub Release body
 ```
-
-**llm-mailroom follows the sandbox, not its own `main` (DMR-119).** The sandbox's
-hotfixes are tied to the exact llm-mailroom source it vendors, and they switch
-off when that source changes. Import a newer llm-mailroom only together with a
-sandbox release that vendors it, then check that
-`OBSERVABILITY_PROVIDER=none uv run sandbox -q pilot --mock` prints no
-`not applied` lines. `sync_vendor.py --check` alone does not catch this.
 
 **Two release paths — never conflate them:**
 
@@ -250,10 +244,11 @@ Per-package test suites (one package per invocation — see Test discipline):
 uv run pytest packages/llm-dojo-scoring/tests
 uv run pytest packages/llm-mailroom/src/tests
 uv run pytest packages/The-Mailroom/tests
-(cd packages/local-mailroom-sandbox && SANDBOX_ALLOW_FOREIGN_CHECKOUT=1 uv run pytest tests)  # reads files relative to its own folder
+uv run pytest packages/local-mailroom-sandbox/tests
 uv run pytest packages/mailroom-corpus-eda/tests
 python3 -m unittest discover scripts/tests   # hub governance tooling (hermetic)
 (cd board-site && node tests/api.test.js)    # served-board API proxy
+(cd board-site && node tests/page.test.js)   # served-board page behavior
 (cd board-site && node tests/ignore-build.test.js)  # served-board deploy filter
 ```
 
@@ -278,10 +273,11 @@ python scripts/release_notes.py X.Y.Z           # render the GitHub Release body
 
 The `mailroom-dataset` dataset family (canonical id
 `Lucius-Morningstar/mailroom-dataset`, "Mailroom Dataset v1", v9, 3,302 rows,
-latest tag
-`v9.3.1`, `bac8d66d`) is the current corpus. The corpus-EDA loader pins `v9.3.1`,
-the pipeline and the sandbox pin `v9.3` (`ccd040f6`, tag object `ff4ca546`), and
-The-Mailroom still pins `v9.1`. Its frozen
+pinned to the published tag `v9.1` (`bc9eab28`; data commit `ed7576b6`,
+2026-09-26); the latest published tag `v9.2` (`670e8bc6`) is not yet adopted
+by the pipeline/eval/ML pins — the corpus-EDA loader re-pinned to it on
+2026-10-06) is the current corpus.
+Its frozen
 v8 baseline remains `Lucius-Morningstar/mailroom-corpus` (2,000 rows, pinned
 eafe1ab4) — itself renamed from `docclass-merged` on 2026-09-02 ("docclass"
 was a placeholder). Both are published through the CENTRALIZED helpers in
@@ -576,6 +572,10 @@ hub are integration outputs, not standalone package implementation changes.
   caller; a GitHub Release is cut from the changelog section.
   `scripts/release_chain.py check` + the
   `release-governance.yml` gate enforce tag↔section parity and semver order.
+- **Keep imports small.** Import one package per pull request, and only its code,
+  configuration, prompts and the tests that run here. Experiment reports, run
+  records, label sets, dataset exports and other evidence stay in the standalone
+  repository; link to them instead.
 - Heavy assets (docs demos/screenshots, example PDFs, report archives) are
   pruned from this repo — keep them out; reference the upstream repos.
   EXCEPTION: the mailroom-corpus-eda EDA deliverables (`reports/figures/`,

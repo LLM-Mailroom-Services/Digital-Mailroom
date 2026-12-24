@@ -76,7 +76,7 @@ full suite for significant changes. One package per `pytest` invocation:
 ```bash
 uv run pytest packages/llm-dojo-scoring/tests
 python3 -m unittest discover scripts/tests     # hub governance tooling
-(cd board-site && node tests/api.test.js && node tests/ignore-build.test.js)  # served board
+(cd board-site && node tests/api.test.js && node tests/page.test.js && node tests/ignore-build.test.js)  # served board
 ```
 
 > **CI does not run the package suites.** Your local run is the gate. Quote

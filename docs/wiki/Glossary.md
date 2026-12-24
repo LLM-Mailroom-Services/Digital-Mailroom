@@ -45,7 +45,7 @@ Terms you will meet in cards, commits and code.
 | **Relations clerk** | Post-archive scan that associates related documents. |
 | **Live classes** | `contract`, `merger_agreement`, `corporate_record`, `correspondence`, `insurance_claim` (see `docs/v7-taxonomy.md`). |
 | **Subclass** | A second-level document-type label within a class. It is not an intent label. |
-| **v7 / v8 / v9** | Corpus schema generations. The pipeline and sandbox pin `mailroom-dataset` v9.3; the corpus EDA pins v9.3.1, the latest tag. |
+| **v7 / v8 / v9** | Corpus schema generations. The pipeline pins `mailroom-dataset` v9.1. |
 
 ## Scoring and corpus
 

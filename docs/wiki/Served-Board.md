@@ -300,6 +300,6 @@ served site (pulls lane moves back into TASKS.md).
   append-only history lives in `governance/TASKS.md` (the served archive only
   shows issue-backed cards).
 
-The `board-governance.yml` CI gate runs `board_state.py check` (+ the label
-audit + taxonomy parity) on every change to `governance/`, `scripts/`, or
-`.github/`.
+The `board-governance.yml` workflow defines these gates (`board_state.py check`,
+the label audit and taxonomy parity) but is currently switched off in the
+repository settings. Run them locally.

@@ -45,6 +45,6 @@ The board is also served live at **https://digital-mailroom-theta.vercel.app**
 | Subagents | 15-agent roster ([[Subagents]]) — project + global agent files under `.opencode/agents/` (see DMR-062) |
 | Packages | 5 (4 built + 1 virtual member: mailroom-corpus-eda) |
 | Python | 3.12+ for the workspace (the four built packages install on their own with 3.11+) |
-| Imported package versions | llm-dojo-scoring **0.30.1** · llm-mailroom **0.9.3** · local-mailroom-sandbox **0.4.0** · The-Mailroom **0.5.1** · mailroom-corpus-eda **0.1.0** (see [[Releases]] for consuming pins) |
+| Imported package versions | llm-dojo-scoring **0.27.2** · llm-mailroom **0.9.1** · local-mailroom-sandbox **0.3.0** · The-Mailroom **0.5.1** · mailroom-corpus-eda **0.1.0** (see [[Releases]] for consuming pins) |
 | HF corpus | [mailroom-dataset](https://huggingface.co/datasets/Lucius-Morningstar/mailroom-dataset) — schema v9, 3,302 rows (frozen v8 baseline: [mailroom-corpus](https://huggingface.co/datasets/Lucius-Morningstar/mailroom-corpus)) |
 | CI gates | `release-governance.yml` (changelog ↔ tag ↔ version) runs on release tags. `board-governance.yml` defines the board, label and taxonomy gates but is currently switched off in the repository settings, so run them locally. No workflow runs the package suites — the local run is the gate ([`docs/TESTING.md`](https://github.com/LLM-Mailroom-Services/Digital-Mailroom/blob/main/docs/TESTING.md)) |

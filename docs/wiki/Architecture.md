@@ -76,10 +76,9 @@ The earlier `feature/agent-mailroom` preservation branch remains unchanged.
 
 ## The 14-node pipeline (llm-mailroom)
 
-This describes the pipeline revision imported here (`scripts/packages_sync.json`
-names the commit). The routes are declared in
-[`graph/route_spec.py`](https://github.com/LLM-Mailroom-Services/Digital-Mailroom/blob/main/packages/llm-mailroom/src/graph/route_spec.py)
-and decided in
+This describes the pipeline version in this repository. The nodes and edges are in
+[`graph/build_graph.py`](https://github.com/LLM-Mailroom-Services/Digital-Mailroom/blob/main/packages/llm-mailroom/src/graph/build_graph.py)
+and the decisions between them in
 [`graph/routing.py`](https://github.com/LLM-Mailroom-Services/Digital-Mailroom/blob/main/packages/llm-mailroom/src/graph/routing.py).
 
 ```mermaid
@@ -100,11 +99,12 @@ flowchart TD
     classification_arbiter -.-> extract
     classification_arbiter -.-> human_review
 
-    extract -->|low confidence or invalid| retry_extract{{retry_extract<br/>up to twice}}
+    extract -->|low confidence, invalid or empty| retry_extract{{retry_extract<br/>up to twice}}
     extract -->|borderline confidence| judge_verify{{judge_verify<br/>looks for gaps}}
     extract -->|contradicts the matter file| boss_escalation{{boss_escalation<br/>rules on the conflict}}
     retry_extract -->|confident and valid| compile_report
-    retry_extract -->|borderline| judge_verify
+    retry_extract -->|borderline, or still unsure| judge_verify
+    retry_extract -->|contradicts the matter file| boss_escalation
     judge_verify -->|complete| compile_report
     judge_verify -->|gaps found| arbiter{{arbiter<br/>accept, retry or hand over}}
     arbiter -->|retry with a fix list| retry_extract
@@ -113,8 +113,7 @@ flowchart TD
     boss_escalation -->|settled| compile_report
     boss_escalation -->|unsure| human_review
 
-    human_review -->|fields approved or corrected| compile_report
-    human_review -->|type confirmed or corrected| extract
+    human_review -->|approved, with the type corrected if needed| extract
     human_review -->|rejected| failed([Failed bin])
 
     classDef llm fill:#ede9fe,stroke:#7c3aed,color:#1e1b4b
@@ -127,12 +126,16 @@ flowchart TD
 
 Thick lines are the path a clear document takes. Purple nodes call a language
 model, blue nodes are plain code, and yellow is a person. `intake` calls a model
-only for messy or long text and for scans.
+only for messy or long text.
 
 Left out of the diagram to keep it readable:
 
-- `classify`, `retry_classify`, `extract` and `retry_extract` can go straight to
-  `human_review`: unknown type, retries used up, or a value outside its allowed list.
+- `classify` and `retry_classify` go straight to `human_review` for an unknown type
+  or very low confidence after the retry.
+- `extract` and `retry_extract` go straight to `human_review` for an unsupported
+  type, or when the result is still invalid or empty after its retries.
+- An approved document is extracted again from scratch. The rejected fields are not reused.
+- In scored test runs, a known wrong type is sent to `review_classify` or a person.
 - The judge or the arbiter can clear a document only if the extraction is no
   longer unsure and no conflict is open. Otherwise it goes to a person.
 - `compile_report` goes to `human_review` if the record could not be assembled.

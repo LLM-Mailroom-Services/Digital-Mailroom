@@ -26,7 +26,7 @@ regular `tests` package and collide when batched:
 uv run pytest packages/llm-dojo-scoring/tests
 uv run pytest packages/llm-mailroom/src/tests
 uv run pytest packages/The-Mailroom/tests
-(cd packages/local-mailroom-sandbox && SANDBOX_ALLOW_FOREIGN_CHECKOUT=1 uv run pytest tests)
+uv run pytest packages/local-mailroom-sandbox/tests
 uv run pytest packages/mailroom-corpus-eda/tests
 ```
 
@@ -50,6 +50,7 @@ Hub governance tooling and the served-board API have their own suites:
 ```bash
 python3 -m unittest discover scripts/tests
 (cd board-site && node tests/api.test.js)
+(cd board-site && node tests/page.test.js)
 (cd board-site && node tests/ignore-build.test.js)
 ```
 

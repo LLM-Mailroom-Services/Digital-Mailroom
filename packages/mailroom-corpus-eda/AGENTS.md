@@ -4,10 +4,10 @@ Exploratory data analysis (and the centralized HF upload helpers) for the
 [`Lucius-Morningstar/mailroom-dataset`](https://huggingface.co/datasets/Lucius-Morningstar/mailroom-dataset)
 corpus (v1, canonically **v9** of the mailroom corpus family) — **3,302** legal
 documents across 5 doc_types (insurance_claim, merger_agreement, contract,
-correspondence, corporate_record), 55 strata. Canonical Hub tag **`v9.2`**
-(`670e8bc6…`, docs/card pin on the data commit `d49f60a4…` — relations &
-provenance revision; zero row/identity/content drift from the v9.1 tip
-`bc9eab28…` / data `ed7576b6…` it revises); standalone successor of the
+correspondence, corporate_record), 55 strata. Canonical Hub tag **`v9.3.1`**
+(`bac8d66d…`, tag and data on one commit — the correspondence email headers restored; rows, ids
+and labels unchanged from `v9.3` (`ccd040f6…` / data `7fd99b40…`, the corporate presence layer
+plus the merger routing amendment) it patches); standalone successor of the
 frozen v8 `mailroom-corpus` baseline (2,000 rows, `eafe1ab4` — never
 destroyed).
 
@@ -42,13 +42,45 @@ uv member (no build).
   - `download.py` — corpus acquisition (HF snapshot) + manifest parsing
   - `integrity.py` — P1 structural integrity & provenance audit
   - `composition.py` — P2 strata / imbalance / provenance / metadata coverage
-  - `visualizations.py` — P3 static PNG figures (30) + EDA tables
-  - `visualizations_interactive.py` — P4 Plotly HTML figures (18)
+  - `visualizations.py` — P3 static PNG figures (36, incl. 31–36 from `visualizations_quality`) + EDA tables
+  - `visualizations_interactive.py` — P4 Plotly HTML figures (23)
+  - `visualizations_quality.py` — figures 31–36 (P3 PNG + P4 HTML): gt_presence, annotation
+    regimes, class → specialist → regime routing, context bands, the read-only data-quality
+    watchlist (#62/#63) and per-stratum split coverage; their HTML loads plotly.js from a CDN
+    with a fixed div id, so unlike 04–30 they re-render byte-identically and may be regenerated
   - `hf_interface.py` — centralized Hub client (upload, sha256 verify)
+  - `release_verify.py` — post-publication release checks: invariants every release must
+    meet on the Hub, plus a frozen per-tag spec in `release_specs/<tag>.json` (aggregates only)
   - `dataset_export.py` — cast-safe JSONL (KANBAN-076/088), parquet staging, manifests
+  - `v9_4_revision.py` — v9.4 STAGING: exact-dup removal, placeholder scrub,
+    verified LLM CUAD/intent label ingest (approved labeler `LABEL_MODEL` =
+    `Qwen/Qwen3-32B-FP8` only, held until it passes expert calibration)
+    (`scripts/build/build_v9_4_dedup_labels.py`, `scripts/audit/verify_v9_4_conformance.py`).
+    The release build reads the published v9.3.1 tag (`--fetch-base` → `data/v9_3_1/base`) so the
+    restored email headers survive, and writes `data/v9_4/stage`. That stage is also the v10
+    labeling campaign's input (`campaign.yaml` `stage_sha256`). The campaign follows the newest
+    release: when `v9_4_revision.BASE_TAG` moves, rebuild the stage and re-pin it in the same change
+    (`test_stage_matches_the_campaign_pin` enforces it)
+  - `labeling/` — v10 label-completion playbook (OpenRouter or Modal): field registry,
+    prompts, pinned provider routing, spend gate, campaign chunks and gates; start at
+    `labeling/campaigns/v10/runbook.md`. `labeling/integrations/` is the cross-repo runbook for
+    new document types and expanded labeling (lockstep table, drift checks, checklists,
+    candidate types, `check-class`).
+    `labeling/strict_review.py` is the strict reviewer: prechecks, a calibrated Claude reviewer on
+    the user's own Anthropic key that accepts or rejects (never writes) proposed labels against
+    each field's full spec, gated by a calibration on gold labels plus seeded errors
+    (`docs/plans/v10-strict-label-review.md`). `labeling/gold_fixes.py` proposes corrections of
+    wrong gold (CMS `date_filed`/`claimed_amount` to absence, corporate `entity_name` as printed)
+    for a person to sign (`docs/reports/audits/v10_gold_corrections.md`)
   - `docclass_uploader.py` — docclass v7 publish, surgical card render, leak guard
   - `intent_backfill.py` — correspondence intent hydration (issue #5):
     cross-walk, Enron/AESLC sha256 join, constrained LLM pass, provenance
+  - `doc_render.py` — document renders: each `doc_text` printed to a US Letter PDF laid out like
+    its kind of document (email / fixed-width printout / plain / legal), a footer in the bottom
+    margin with dataset · release · `document_id` · text sha256 · page n of N, and the `renders`
+    parquet config (`datasets.Pdf`). Blind: the layout comes from the text alone, never from
+    `filename` or a label. Same words as `doc_text`, byte-deterministic PDFs. Staging only
+    (`scripts/build/render_documents.py`; plan `docs/plans/document-renders.md`)
   - `token_budget.py` — token estimation & budget coverage
   - `identity.py` — P0 document identity (document_id, content hashes,
     source provenance — cast-safe, absence is '')
@@ -63,24 +95,76 @@ uv member (no build).
     bands, arbiter scenarios, failure-stage matrix; publish rides §84)
 - `scripts/` — CLI wrappers, organized by purpose:
   - `build/build_v9.py` — build + publish the v9 `mailroom-dataset`
+  - `build/render_documents.py` — render every document to PDF and stage the `renders` config
+    (needs the `render` extra and a Chromium; never publishes)
   - `publish/verify_hf.py` — byte-verify a local export against the Hub
+  - `publish/verify_release.py` — verify a published release on the Hub against its
+    frozen spec (`--all` for every release; `--freeze` after a new publish)
   - `audit/` — `baseline_audit.py`, `coverage_matrix.py` (→
     `docs/reports/audits/docclass_coverage_matrix.*`), `expansion_priorities.py`
     (→ `docs/reports/audits/docclass_expansion_priorities.*`)
-  - `reports/` — `generate_index.py`, `generate_summary_md.py` (data-driven
-    report generators)
+  - `reports/` — `generate_index.py` (the live site, `--check` for freshness),
+    `generate_summary_md.py`, `check_site_links.py`, `deploy_site.py` (data-driven report generators;
+    both read the release pin from `SUMMARY_REPORT.json` `_meta`, never hard-code it)
   - `backfill/backfill_intent.py` — correspondence intent hydration (issue #5)
   - `archive/v8/` — frozen `mailroom-corpus` tooling (build_v8,
     publish_hardened, reconcile_gt_v8, publish_docclass, export_docclass)
   - `archive/v9-acquisition/` — one-time v9 EDGAR/draw sourcing
   - `_bootstrap.py` — shared repo-root + `src/` path bootstrap for all CLIs
 - `run_all.py` — 7-phase pipeline (P0 download → P6 intent coverage audit)
-- `reports/` — generated artifacts (figures/, figures_interactive/, tables/, SUMMARY_REPORT.md)
+- `reports/` — generated artifacts (figures/, figures_interactive/, tables/, SUMMARY_REPORT.md,
+  index.html). `reports/` IS the live site https://exios66.github.io/Mailroom-Corpus-EDA/:
+  it is served from `gh-pages`, published by hand with `scripts/reports/deploy_site.py --push`
+  from a clean main checkout (it publishes the committed bytes and never re-runs the pipeline).
+  This repository does not use GitHub Actions for CI: run the tests and the site checks
+  (`generate_index.py --check`, `check_site_links.py`) locally. After a full run, regenerate the
+  summary and site: `scripts/reports/generate_summary_md.py`, then `generate_index.py`.
   - ALL of `reports/` is tracked in full per human directive (HUB-008) — never
     prune it and never commit regenerated variants of `figures_interactive/`:
     each Plotly HTML embeds a random per-render div UUID, so regenerated
     figures can never be byte-identical. The committed files are the canonical
     upstream bytes; treat local regeneration as scratch output only.
+
+## Labeling results staging & private checkpoints (where the results live)
+
+- **Private Hub staging repo**: `Lucius-Morningstar/mailroom-dataset-v10-staging` —
+  the durable staging surface for v10 labeling results. Every paid unit of
+  command-line work auto-checkpoints (chunk run, adjudicate, gate approval, route
+  ping) — the portal's own **Save is local only** (immutable receipts under
+  `review_bundle/portal/`) and staging is advanced by the portal review's explicit
+  Checkpoint request (`POST /api/checkpoint`, server started with
+  `--hf-checkpoint`). That upload commits the labels root (packets, receipts, journals, decisions
+  signed off by initials) plus `campaign/approved.yaml` into that private repo;
+  every uploaded file is sha-verified and the commit is immutable. Provenance is
+  human: agents accelerate (per-label picker, bulk "Accept verified in batch",
+  next-pending) but never forge initials — a decision is staged with its reviewer's
+  own initials and one human Save. Restore is the mirrored flow:
+  `PYTHONPATH=src python -m mailroom_eda.labeling.review_portal --restore-revision <sha>`. The checklist the flow enforces:
+  `require HF_TOKEN to stage`, refuse a public staging repo, never touch `REPO_ID`,
+  never build a blind config from label files (code:
+  `src/mailroom_eda/labeling/checkpoint.py`, tests:
+  `tests/test_review_checkpoint_recovery.py`, card written on every checkpoint).
+  A pending `--no-checkpoint` flag skips only that command's upload; a later
+  checkpoint scans the whole labels root, so discard-outcome runs live OUTSIDE it
+  (e.g. `docs/reports/audits/v10_labeling_verify/`) and stage as journal evidence
+  without advancing staging.
+- **Local backup staging repo**: `/Users/luciusjmorningstar/Downloads/labels-staging`
+  = `https://github.com/Exios66/labels-staging` (branch `main`). Autoresearch loop
+  state and experiment results are backed up per session under `YYYY-MM-DD-session-N/`
+  (`SUMMARY.md`, `spend-ledger.csv`, `manifest.sha256`, the loop TSVs, gate.json /
+  decisions.csv per chunk, pilot review packets, smoke-fixture manifests, and the
+  coverage oracle snapshot `coverage/docclass-coverage-*.json`). Read-only access is
+  public; the reviewer-facing notice is in that repo's README.
+- **Results bundled in this repo**: `docs/reports/audits/v10_labels/` holds the live
+  chunk journals (calls/runs/gates), the *-review-data.json review packets the
+  portal serves, and the coverage matrix output
+  (`docs/reports/audits/docclass_coverage_matrix.json`, written by
+  `scripts/audit/coverage_matrix.py` WITHOUT `--check`; `--check` reads only and
+  prints its summary). The
+  labeling interfaces to all three surfaces: `labeling doctor`, the review portal
+  (module entry `mailroom_eda.labeling.review_portal --labels-root docs/reports/audits/v10_labels`),
+  and `docs/labeler-review-viewer.md` "Agent interface (machine)" (`GET /api/contract`).
+
 
 ## Commands
 
@@ -90,7 +174,49 @@ uv member (no build).
 .venv/bin/python scripts/backfill/backfill_intent.py --check
 .venv/bin/python scripts/build/build_v9.py --help
 .venv/bin/python scripts/audit/coverage_matrix.py --check
+PYTHONPATH=src .venv/bin/python -m mailroom_eda.labeling doctor   # labeling readiness, no paid call
+.venv/bin/python scripts/build/render_documents.py --release v9.5 --workers 4    # PDFs + renders config -> data/renders
 ```
+
+**Release verification** (after every Hub publish or tag move, before re-pinning
+`config.py`):
+
+```bash
+.venv/bin/python scripts/publish/verify_release.py --tag v9.4 --freeze   # new release: review the printed diff, commit the spec
+.venv/bin/python scripts/publish/verify_release.py --all                 # re-verify every frozen release on the Hub
+MAILROOM_LIVE_HUB=1 .venv/bin/python -m pytest tests/test_release_verify.py   # same, as tests
+```
+
+Invariants (code) cover every release:
+- the manifest sha table matches the served bytes and lists every served file;
+- the card maps each of the five configs to exactly its own `parquet/<config>/{train,test}/*`;
+- every config has rows in both splits, and all of a config's shards share one schema;
+- blind `default` has only its four columns, its `metadata` is a struct, and no key in it is a label or shaped like one, in both splits;
+- the md5 split rule holds;
+- `default` and `ground_truth` have the same row sets and their content hashes agree;
+- `document_id` is unique;
+- every routed row names a class and a specialist, with exactly one specialist per class;
+- the sidecar JSONL is line-safe and matches the parquet row counts;
+- the Hub's own card validation passes.
+
+The spec (data) pins the tag's commit, row counts, columns, class and subclass counts, routing,
+`gt_fields` keys, blind metadata keys, provenance and every file's sha256. A fact the spec does not
+pin is itself a failure.
+
+`--freeze` refuses in five cases:
+- the tag already has a spec (unless `--refreeze`; it then prints the diff against that spec);
+- any invariant fails;
+- routing differs from today's `taxonomy.yaml` registry;
+- the release adds a blind metadata key (unless `--allow-new-blind-keys`, after checking the key reveals no label);
+- the release has `manifest_coverage` findings (a served file the manifest does not hash) and no
+  `--accept-findings REASON`. Only those may be accepted, for an immutable, published release
+  (v9.2: its manifest does not hash the five `dataset_info.json` files); a sha mismatch, a label
+  leak, a split, identity or routing failure never can.
+
+Older releases keep the routing their spec pins: v9.2 routes merger agreements to
+`contracts_specialist`, so it can be re-verified but never re-frozen.
+
+Re-pinning `REPO_TAG` without freezing its spec fails `test_the_pinned_release_has_a_frozen_spec`.
 
 **Summary writes**: `reports/SUMMARY_REPORT.json` is written only by a
 full-pipeline run (all seven phases). `--phases` subset runs — and
@@ -134,42 +260,105 @@ always writable; create the sibling taxonomy clone with `sudo` before
 sudo apt-get update
 sudo apt-get install -y python3.12-venv
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt 'pytest>=8.0'
+.venv/bin/pip install -r requirements.txt 'pytest>=8.0' 'openpyxl==3.1.5' 'ruff==0.17.7'
 sudo mkdir -p ../llm-mailroom
 sudo chown "$(id -u):$(id -g)" ../llm-mailroom
 git init ../llm-mailroom
 git -C ../llm-mailroom remote get-url origin >/dev/null 2>&1 || git -C ../llm-mailroom remote add origin https://github.com/Exios66/llm-mailroom.git
-git -C ../llm-mailroom fetch --depth 1 origin cb960a2c1ab323a7d9cb1ebf9e9aaf77652ca622
+git -C ../llm-mailroom fetch --depth 1 origin 9e8f30b279e7626c056b03511f823105760f80d7
 git -C ../llm-mailroom checkout --force --detach FETCH_HEAD
 .venv/bin/python -m pytest tests/
 .venv/bin/python run_all.py --phases P0
 .venv/bin/python scripts/audit/coverage_matrix.py --check
 ```
 
-`pytest` is a dev extra and is absent from `requirements.txt`. Without the
+`pytest`, `openpyxl` and `ruff` are dev extras (`pyproject.toml`) absent from `requirements.txt`;
+without `openpyxl` collection fails on `tests/test_labeling_review_packet.py`. Without the
 sibling pin, `test_mailroom_contract_fixture` and
 `test_expected_specialist_matches_live_taxonomy_yaml` cannot read
 `../llm-mailroom/src/config/taxonomy.yaml`. The pin is `llm-mailroom`
-`main` at `cb960a2c1ab323a7d9cb1ebf9e9aaf77652ca622` (2026-10-17); the
-older pin `417d5a0814cb14f5c3834c063045c9a8c7801cfb` predates the routing
-change and fails three routing tests. `main` routes `merger_agreement` to
+tag `v0.9.2` at `9e8f30b279e7626c056b03511f823105760f80d7` (2026-11-06; the
+full suite passes against it). The previous pin was `main` at
+`cb960a2c1ab323a7d9cb1ebf9e9aaf77652ca622` (2026-10-17); the older pin
+`417d5a0814cb14f5c3834c063045c9a8c7801cfb` predates the routing change and
+fails three routing tests. `main` routes `merger_agreement` to
 `merger_agreement_specialist`; `eval_contract` aligns that routing as of
 2026-10-17 (live-taxonomy alignment — see the D6 amendment in
 `docs/plans/v9.2-relations-provenance-revision.md`), so these tests expect
 `merger_agreement_specialist`. The 152 published merger
-`expected_specialist` values on the Hub still read `contracts_specialist`
-until the v9.3 label revision.
+`expected_specialist` values (and the 8 bundle, 8 stream and 4 fixture rows
+built on them) read `merger_agreement_specialist` as of the 2026-11-06 v9.3
+amendment (`mailroom_eda.v9_3_merger_routing`; the `v9.3` tag was re-pointed
+to include it). Every class now routes to its own specialist.
 
 `run_all.py --phases P0` fetches the public
 `Lucius-Morningstar/mailroom-dataset` snapshot into gitignored `data/`
-(3,302 rows at the v9.2 data commit `d49f60a4`). Publishing needs `HF_TOKEN`.
+(3,302 rows at the v9.3.1 commit `bac8d66d`). Publishing needs `HF_TOKEN`.
 Reading the public snapshot does not. Full-corpus tests skip until that
 snapshot exists. `tests/test_contract.py::test_mailroom_contract_snapshot`
-asserts the v9.2 schema (35 top-level columns; 34-key `gt_fields` union) and
+asserts the v9.3 schema (35 top-level columns; 36-key `gt_fields` union: v9.2's 34 plus the
+corporate `entity_name` and `record_type`) and
 registers the five quality-revision meta keys (`clause_count`, `maud_label_count`,
 `gt_presence`, `token_estimate`, `context_window_band`) via `GT_META_KEYS`,
 so the §64 checker skips them instead of failing on the B2/B4 additions.
 `scripts/audit/coverage_matrix.py --check` is the read-only corpus audit.
+
+## HF facts (verified 2026-12-16 UTC, dataset v1 / corpus v9.3.1)
+
+Patch release on `v9.3`: the 1,000 correspondence `doc_text`s get their own Enron mail header
+back (`Date`, `From`, `To`, `Cc`, `Subject`, `X-From`, `X-To`, `X-cc`, verbatim from the CMU
+maildir). Built by `mailroom_eda.correspondence_headers`.
+
+- Repo: `Lucius-Morningstar/mailroom-dataset`, tag `v9.3.1` (tag object `fd574531`) at commit
+  `bac8d66d650863218d70a243530835558054ca1f` (2026-12-06), which is also `main`. The Hub
+  branch `correspondence-headers-v9.3` (`cb1e8c98`, first published 2026-11-29) serves
+  byte-identical files.
+- Same 3,302 rows, `document_id`s, splits and labels as v9.3. On the restored rows and on the
+  2 bundle and 8 stream rows that copy them, `content_sha256`, `normalized_text_sha256`,
+  `token_estimate` and `context_window_band` are recomputed. New sidecars
+  `header_restoration.jsonl` (1,000 rows) and `header_restoration_refused.jsonl` (empty).
+- Frozen spec: `src/mailroom_eda/release_specs/v9.3.1.json`; `verify_release.py --all` passes
+  for v9.2, v9.3 and v9.3.1.
+- Hub `main` is two docs-only commits on top of the tag (2026-12-17): `cc7e1c02` (the card
+  and CHANGELOG call v9.3.1 a tag; they called it a branch) and
+  `c4528016728e4b75d6f05d1abf870ca87326851d` (the CHANGELOG says v9.3.1 changes correspondence
+  text, so results are not comparable with v9.3). Each re-hashes the files in `manifest.txt`.
+  The tag is not moved, so the frozen spec still holds.
+- `config.py` pins `REPO_TAG="v9.3.1"`, `REPO_REVISION` = `REPO_DATA_REVISION` = `bac8d66d…`.
+  The trial namespace is `public-v9.3.1:`; the labeling smoke fixtures are re-recorded on it.
+- Matter threads: with the headers back, subject reconstruction finds a subject on 974 of the
+  1,000 emails (498 on v9.3) and threads 40 rows; the published matter relations still hold the
+  23 rows threaded on the v9.3 text. Reconciling them is a label change for a later release.
+- Builds that start from v9.3 must start from v9.3.1 instead, or they drop the headers. The
+  v9.4 dedup stage does: `v9_4_revision.BASE_STAGE_DIR` is `data/v9_3_1/base`, fetched and
+  sha-checked by `build_v9_4_dedup_labels.py --fetch-base`.
+
+## HF facts (verified 2026-11-07 UTC, dataset v1 / corpus v9.3)
+
+Labels-only revision of v9.2; same 3,302 rows (train 2,979 / test 323),
+`document_id`s and text. The blind `default` files are byte-identical to v9.2.
+Release notes: the Hub `CHANGELOG.md` (source
+`docs/dataset-cards/mailroom-dataset-CHANGELOG.md`).
+
+- Repo: `Lucius-Morningstar/mailroom-dataset`, tag `v9.3`, docs/card commit
+  `ccd040f6a1b6b414bdefd161cdc622b68f6dacf8`, data commit
+  `7fd99b406ab1b627f43602dd6a3af5fb5b7a3ac5`. The tag was re-pointed on its
+  release day (2026-11-06/07) to include the amendment and the card; first
+  data commit `6889230c`.
+- Corporate presence layer (`mailroom_eda.v9_3_revision`): the v9.2.1 label
+  repair (`entity_name`, `record_type`, grounded `subject_matter`, cleaned
+  `keywords`, 12 subclass re-assignments) plus 37 per-subclass corporate
+  `gt_presence` keys; `labels_version` in `manifest.txt`.
+- Merger routing amendment (`mailroom_eda.v9_3_merger_routing`): the 152 merger
+  agreements and their 8 bundle, 8 stream and 4 fixture rows route to
+  `merger_agreement_specialist`. Every class routes to its own specialist.
+- Known gaps (`tests/test_gt_quality.py` pins them): the 91 EX-10 contracts'
+  CUAD clauses, and `keywords` on 411 corporate records = `[record type,
+  entity]` only.
+- Card: `license: other` / `mixed-per-source`; source in
+  `docs/dataset-cards/mailroom-dataset.md`.
+- `config.py` pins `REPO_TAG="v9.3"`, `REPO_REVISION=ccd040f6…`,
+  `REPO_DATA_REVISION=7fd99b40…`.
 
 ## HF facts (verified 2026-10-06, dataset v1 / corpus v9.2 quality revision)
 

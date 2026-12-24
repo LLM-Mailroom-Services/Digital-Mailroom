@@ -49,14 +49,15 @@ import json
 import re
 import shutil
 from collections import Counter
-from datetime import datetime, timezone
+from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from . import eval_contract as ec
 from . import matter
 from .config import DATA_DIR, REPO_ID
-from .dataset_export import normalize_metadata_rows, safe_jsonl_line
+from .dataset_export import normalize_metadata_rows
 from .release_sections import (
     CONTRACT_FIELDS,
     IDENTITY_FIELDS,
@@ -64,7 +65,6 @@ from .release_sections import (
     MATTER_SCALARS,
 )
 from .v9_1_revision import (
-    _load_matter_list,
     load_live_merged_rows,
     load_live_sidecar_rows,
     upsert_readme_addendum,
@@ -299,6 +299,28 @@ def verify_source_revision_unchanged(old_rows: list[dict], new_rows: list[dict])
     print("verify_source_revision_unchanged OK — 0 live drift")
 
 
+BLIND_COLUMNS = frozenset({"filename", "doc_text", "prompt", "metadata"})
+
+
+def gt_parquet_record(r: Mapping[str, Any]) -> dict[str, Any]:
+    """The ground_truth parquet record for one JSONL row (all schema columns).
+
+    Matter lists become lists of strings, ``gt_fields`` a sorted-key JSON
+    string, everything else a string with ``None`` as ``""``. Staging and the
+    v9.4 parity gate both use this, so they cannot drift apart.
+    """
+    rec: dict[str, Any] = {}
+    for name in GT_ROW_SCHEMA_FIELDS:
+        if name in MATTER_LISTS:
+            rec[name] = [str(x) for x in (r.get(name) or [])]
+        elif name == "gt_fields":
+            rec[name] = json.dumps(r.get("gt_fields") or {}, ensure_ascii=False, sort_keys=True)
+        else:
+            v = r.get(name)
+            rec[name] = "" if v is None else str(v)
+    return rec
+
+
 def stage_default_and_ground_truth(rows: list[dict], stage_dir: Path) -> dict[tuple[str, str], int]:
     """Rebuild ``parquet/default`` (blind, 4 cols) + ``parquet/ground_truth``
     (35 cols) from revised rows."""
@@ -331,18 +353,7 @@ def stage_default_and_ground_truth(rows: list[dict], stage_dir: Path) -> dict[tu
             pq.write_table(pa.Table.from_pylist(blind), bdir / f"{split}-00000-of-00001.parquet")
         counts[("default", split)] = len(blind)
 
-        gt_rows = []
-        for r in subset:
-            rec = {}
-            for name in GT_ROW_SCHEMA_FIELDS:
-                if name in MATTER_LISTS:
-                    rec[name] = [str(x) for x in (r.get(name) or [])]
-                elif name == "gt_fields":
-                    rec[name] = json.dumps(r.get("gt_fields") or {}, ensure_ascii=False, sort_keys=True)
-                else:
-                    v = r.get(name)
-                    rec[name] = "" if v is None else str(v)
-            gt_rows.append(rec)
+        gt_rows = [gt_parquet_record(r) for r in subset]
         gdir = stage_dir / "parquet" / "ground_truth" / split
         gdir.mkdir(parents=True, exist_ok=True)
         if gt_rows:
@@ -355,13 +366,15 @@ def stage_default_and_ground_truth(rows: list[dict], stage_dir: Path) -> dict[tu
 
 
 def verify_blind_label_free(stage_dir: Path) -> None:
+    """Raise ``AssertionError`` unless every blind ``default`` shard has exactly
+    the 4 label-free columns. An explicit raise, so ``python -O`` keeps it."""
     import pandas as pd
 
     for split in ("train", "test"):
         for f in sorted((stage_dir / "parquet" / "default" / split).glob("*.parquet")):
             df = pd.read_parquet(f)
-            assert set(df.columns) == {"filename", "doc_text", "prompt", "metadata"}, \
-                f"blind config leaked columns: {sorted(df.columns)}"
+            if set(df.columns) != BLIND_COLUMNS:
+                raise AssertionError(f"blind config leaked columns: {sorted(df.columns)}")
     print("verify_blind_label_free OK — blind config is exactly 4 label-free columns")
 
 
@@ -470,10 +483,10 @@ def render_manifest_v9_2(old_manifest: str, sha_updates: dict[str, str], built_u
         if ln.startswith("split_rule"):
             header = header[: i + 1] + [
                 f"built_utc  : {built_utc}",
-                f"revision   : {V9_2_VERSION} relations & provenance revision "
+                (f"revision   : {V9_2_VERSION} relations & provenance revision "
                 f"(annotation provenance six-regime fix, relation producer + "
                 f"mirror SSOT, _published removal; row set / identity / "
-                f"content unchanged)",
+                f"content unchanged)"),
             ] + header[i + 1 :]
             break
     return "\n".join(header + ["sha256     :", *[f"  {k}  {v}" for k, v in sorted(merged_shas.items())], ""])
@@ -544,7 +557,7 @@ def build_all(
             p = stage_dir / "parquet" / cfg / split / f"{split}-00000-of-00001.parquet"
             sha_updates[str(p.relative_to(stage_dir))] = hashlib.sha256(p.read_bytes()).hexdigest()
 
-    built_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    built_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     old_manifest = (snapshot_dir / "manifest.txt").read_text(encoding="utf-8")
     new_manifest = render_manifest_v9_2(old_manifest, sha_updates, built_utc)
     (stage_dir / "manifest.txt").write_text(new_manifest, encoding="utf-8")

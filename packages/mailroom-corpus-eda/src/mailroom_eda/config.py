@@ -23,10 +23,17 @@ import matplotlib.pyplot as plt
 # six-regime annotation provenance, relation producer + gt_fields mirror SSOT,
 # build-internal `_published` removal, GT-registry single-sourcing. Zero
 # row-set/identity/content drift from v9.1; row set unchanged (3,302).)
+# Re-pinned 2026-11-07 UTC to the Hub tag v9.3 (ccd040f6), the docs/card commit on the
+# v9.3 data commit 7fd99b40: the corporate presence layer (6889230c) plus the merger
+# routing amendment (mailroom_eda.v9_3_merger_routing). Row set unchanged (3,302).
+# Re-pinned 2026-12-17 UTC to the Hub tag v9.3.1 (bac8d66d, data and tag on one commit): the
+# 1,000 correspondence doc_texts get their Enron mail header back (mailroom_eda.
+# correspondence_headers). Rows, ids and labels unchanged. Hub main carries later docs-only
+# commits (cc7e1c02, c4528016: card, CHANGELOG, manifest sha refresh); the tag is not moved.
 REPO_ID = "Lucius-Morningstar/mailroom-dataset"
-REPO_TAG = "v9.2"
-REPO_REVISION = "670e8bc6f8d82221f741d5da479ee88bed8cac4a"
-REPO_DATA_REVISION = "d49f60a402ccc090617db58a8593aa971d63a2ff"
+REPO_TAG = "v9.3.1"
+REPO_REVISION = "bac8d66d650863218d70a243530835558054ca1f"
+REPO_DATA_REVISION = "bac8d66d650863218d70a243530835558054ca1f"
 REPO_URL = f"https://huggingface.co/datasets/{REPO_ID}"
 HF_USERNAME = "Lucius-Morningstar"
 

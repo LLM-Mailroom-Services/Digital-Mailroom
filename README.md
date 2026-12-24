@@ -116,7 +116,7 @@ Each package is developed in its own repository and imported here, so the versio
 
 ## Who built it
 
-Designed and built by [Jack J. Burleson](https://exios66.github.io/resume/) ([@Exios66](https://github.com/Exios66)). [@grantmooslin](https://github.com/grantmooslin) contributed GPU cost-per-token experiments, the sandbox's live floor view, and the Docker setup for the visualizer's operator desk.
+Designed and built by [Jack J. Burleson](https://exios66.github.io/resume/) ([@Exios66](https://github.com/Exios66)): the architecture, pipeline, scoring, sandbox, GPU serving and experiments, and Docker deployment. [@grantmooslin](https://github.com/grantmooslin) contributed scripts for comparing GPU costs, the first version of the sandbox's live floor view, and refinements to the operator desk's Docker setup.
 
 ## For contributors
 

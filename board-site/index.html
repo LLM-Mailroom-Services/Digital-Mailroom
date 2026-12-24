@@ -1792,17 +1792,27 @@
 
             async function toggleWriteMode() {
                 if (state.canWrite) {
+                    // Lock first: this must work while the board is unreachable.
                     localStorage.removeItem(WRITE_KEY_ITEM);
+                    state.canWrite = false;
+                    applyWriteMode();
                     await refreshBoard();
                     showToast('Board locked', 'info');
                     return;
                 }
                 const key = (window.prompt('Maintainer write key:') || '').trim();
                 if (!key) return;
+                // A header value must be plain ASCII, or the browser refuses to send it.
+                if (!/^[\x21-\x7e]+$/.test(key)) {
+                    showToast('That key was not accepted', 'error');
+                    return;
+                }
                 localStorage.setItem(WRITE_KEY_ITEM, key);
-                await refreshBoard();
+                const reached = await refreshBoard();
                 if (state.canWrite) {
                     showToast('Editing unlocked', 'success');
+                } else if (!reached) {
+                    showToast('Could not reach the board to check the key. It will be tried again', 'info');
                 } else {
                     localStorage.removeItem(WRITE_KEY_ITEM);
                     showToast('That key was not accepted', 'error');
@@ -1849,7 +1859,9 @@
                 el.className = 'sync-badge ' + (state || '');
             }
 
+            /** Re-read the board. Resolves to false when the read failed. */
             async function refreshBoard() {
+                let reached = false;
                 setSyncBadge('syncing', '⟳ syncing…');
                 try {
                     const data = await apiFetch('GET', '/api/board');
@@ -1859,7 +1871,9 @@
                     state.lastSyncedAt = Date.now();
                     state.generatedAt = data.generatedAt || null;
                     state.repo = data.repo || null;
-                    state.canWrite = data.canWrite === true;
+                    // A read sent before the board was locked must not unlock it again.
+                    state.canWrite = data.canWrite === true && !!localStorage.getItem(WRITE_KEY_ITEM);
+                    reached = true;
                     applyWriteMode();
                     setSyncBadge('live', `● LIVE · ${state.cards.length} cards`);
                 } catch (err) {
@@ -1903,6 +1917,7 @@
                 updateStats();
                 updateFilterUI();
                 updateTabTitle();
+                return reached;
             }
 
             function snapshotCard(card) {
@@ -1913,34 +1928,50 @@
                 };
             }
 
+            // Saves in flight per card: { count, overlapped, confirmed }.
+            // `confirmed` is the card as last known to be on the server.
+            const savesInFlight = new Map();
+
+            function putCard(card) {
+                const idx = state.cards.findIndex((c) => c.id === card.id);
+                if (idx >= 0) state.cards[idx] = card;
+            }
+
             async function writeThrough(cardId, patch, before) {
                 // `before` is the card as it was before the optimistic edit.
                 const prev = snapshotCard(before || state.cards.find((c) => c.id === cardId));
+                const saves = savesInFlight.get(cardId) || { count: 0, overlapped: false, confirmed: prev };
+                savesInFlight.set(cardId, saves);
+                saves.count += 1;
+                if (saves.count > 1) saves.overlapped = true;
+                let fresh = null;
+                let failure = null;
                 try {
-                    const fresh = await apiFetch('PATCH', '/api/board/' + encodeURIComponent(cardId), patch);
-                    if (fresh && fresh.id) {
-                        const idx = state.cards.findIndex((c) => c.id === cardId);
-                        if (idx >= 0) state.cards[idx] = Object.assign({}, state.cards[idx], fresh);
-                        else state.cards.push(fresh);
-                    }
-                    savePrefs();
-                    renderBoard();
-                    renderArchive();
-                    updateStats();
-                    updateTabTitle();
-                    showToast(`✅ ${cardId} saved to GitHub`, 'success');
-                    return fresh;
+                    fresh = await apiFetch('PATCH', '/api/board/' + encodeURIComponent(cardId), patch);
                 } catch (err) {
-                    if (prev) {
-                        const idx = state.cards.findIndex((c) => c.id === prev.id);
-                        if (idx >= 0) state.cards[idx] = prev;
-                    }
-                    renderBoard();
-                    renderArchive();
-                    updateStats();
-                    updateTabTitle();
-                    showToast(`❌ ${cardId} save failed: ${err.message}`, 'error');
+                    failure = err;
                 }
+                saves.count -= 1;
+                const last = saves.count === 0;
+                if (last) savesInFlight.delete(cardId);
+                if (fresh && fresh.id) {
+                    saves.confirmed = Object.assign({}, saves.confirmed, fresh);
+                    const idx = state.cards.findIndex((c) => c.id === cardId);
+                    if (idx < 0) state.cards.push(fresh);
+                    else if (last) state.cards[idx] = Object.assign({}, state.cards[idx], fresh);
+                } else if (failure && last && saves.confirmed) {
+                    putCard(saves.confirmed);
+                }
+                savePrefs();
+                renderBoard();
+                renderArchive();
+                updateStats();
+                updateTabTitle();
+                if (failure) showToast(`❌ ${cardId} save failed: ${failure.message}`, 'error');
+                else showToast(`✅ ${cardId} saved to GitHub`, 'success');
+                // Overlapping saves can land in any order: read back what the server kept.
+                if (last && saves.overlapped) await refreshBoard();
+                return failure ? undefined : fresh;
             }
 
             // ─── STATE MANAGEMENT ───
@@ -2559,19 +2590,23 @@
                 showToast(`❌ ${card.id} is archived — reopen via Restore`, 'error');
             }
 
-            function saveCard(cardData) {
+            // `editingId` is the card the modal was opened on, or null for a new one.
+            // It decides between update and create: the card can be missing from
+            // state.cards when a background refresh failed while the modal was open.
+            function saveCard(cardData, editingId = null) {
                 if (!state.canWrite) return;
-                const existing = getCardById(cardData.id);
                 ensureAgent();
-                if (existing) {
+                if (editingId) {
+                    const cardId = editingId;
+                    const existing = getCardById(cardId);
                     const before = snapshotCard(existing);
-                    Object.assign(existing, cardData);
+                    if (existing) Object.assign(existing, cardData, { id: cardId });
                     renderBoard();
                     renderArchive();
                     updateStats();
                     updateTabTitle();
                     closeModal();
-                    writeThrough(cardData.id, {
+                    writeThrough(cardId, {
                         title: cardData.title,
                         desc: cardData.desc,
                         lane: cardData.lane,
@@ -2764,7 +2799,7 @@
                     showToast('❌ Card ID and Title are required', 'error');
                     return;
                 }
-                saveCard(cardData);
+                saveCard(cardData, state.editingCardId);
             }
 
             // ─── TOASTS ───

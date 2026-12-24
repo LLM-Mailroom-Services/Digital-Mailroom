@@ -35,7 +35,12 @@ try {
   check("a board-site change builds", run(src, docs, site), 1);
   const shallow = path.join(tmp, "shallow");
   git(tmp, "clone", "-q", "--depth=1", `file://${src}`, shallow);
-  check("a shallow clone fetches the missing base and builds", run(shallow, base, site), 1);
+  check("a shallow clone whose site changed builds", run(shallow, base, site), 1);
+  const old = path.join(tmp, "old");
+  git(src, "branch", "docs-tip", docs);
+  git(tmp, "clone", "-q", "--depth=1", "--branch", "docs-tip", `file://${src}`, old);
+  check("a shallow clone fetches the missing base and skips a docs-only change", run(old, base, docs), 0);
+  check("redeploying the live commit builds, so a changed secret takes effect", run(src, site, site), 1);
   const gone = "1".repeat(40);
   check("a base that cannot be found builds instead of skipping", run(src, gone, site), 1);
 } finally {

@@ -40,6 +40,11 @@ collect() {
 prev="${VERCEL_GIT_PREVIOUS_SHA:-}"
 curr="${VERCEL_GIT_COMMIT_SHA:-}"
 
+# Redeploying the live commit is how a changed secret takes effect: always build.
+if [[ -n "$prev" && "$prev" == "$curr" ]]; then
+  exit 1
+fi
+
 if [[ -n "$prev" && -n "$curr" ]]; then
   collect "$prev" "$curr"
 elif git rev-parse --verify HEAD^ >/dev/null 2>&1; then

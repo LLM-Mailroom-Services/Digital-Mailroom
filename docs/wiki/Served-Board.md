@@ -175,7 +175,7 @@ section's content) and recovers bodies previously corrupted by an old bug.
 | Secret | Purpose |
 | --- | --- |
 | `GITHUB_TOKEN` (or `MAILROOM_GH_TOKEN`) | GitHub token with `LLM-Mailroom-Services/Digital-Mailroom` Issues read/write (`stage/*`, `priority/*`, `kanban`, body, comments, assignees). The deployed production secret uses the gh-keyring token scoped to the repo. |
-| `BOARD_WRITE_KEY` | Shared key that unlocks editing. Use a long random value (`openssl rand -hex 32`). Unset = read-only board. Redeploy after changing it. |
+| `BOARD_WRITE_KEY` | Shared key that unlocks editing. Use a long random value (`openssl rand -hex 32`). Unset = read-only board. A change takes effect only after a redeploy: in Vercel choose **Redeploy** and clear **Use project's Ignore Build Step**, then check that the deployment is not marked Canceled. |
 | `MAILROOM_GITHUB_REPO` | Optional override of the repo the board reads/writes (default `LLM-Mailroom-Services/Digital-Mailroom`). |
 
 ## Deploy / redeploy

@@ -15,8 +15,8 @@
     },
     "llm-mailroom": {
       "branch": "main",
-      "synced_at": "2026-11-04T15:41:50Z",
-      "synced_sha": "00f6bef173d471b7a2d9121f0668e72942d4a48f",
+      "synced_at": "2026-12-24T01:52:51Z",
+      "synced_sha": "e4af0be0b128b196289738728eda527aa62239de",
       "url": "https://github.com/Exios66/llm-mailroom.git"
     },
     "local-mailroom-sandbox": {

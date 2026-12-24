@@ -258,13 +258,12 @@ class TestFieldTypesFromConfig:
         merger = field_types_for_class("merger_agreement")
         contract = field_types_for_class("contract")
         assert merger["parties"] == "entity_list:name"
-        # Dojo 0.28.0: the MAUD consideration is a closed label.
-        assert merger["merger_consideration"] == "label"
+        assert merger["merger_consideration"] == "name"
         assert merger["maud_clauses"] == "entity_list:free_text"
         assert merger["effective_time"] == "free_text"
         assert "cuad_family" not in merger
         assert "cuad_clauses" not in merger
-        assert contract["cuad_family"] == "label"  # Dojo 0.28.0 closed label
+        assert contract["cuad_family"] == "name"
         assert resolve_extract_class("merger_agreement") == "merger_agreement"
 
 
@@ -447,6 +446,6 @@ class TestJudgeGating:
 
 
 def test_taxonomy_scores_controlled_intents_as_label():
-    # Dojo 0.28.0 closed the merger vocabulary too (MERGER_INTENTS).
-    for doc in ("corporate_record", "correspondence", "insurance_claim", "merger_agreement"):
+    for doc in ("corporate_record", "correspondence", "insurance_claim"):
         assert get_field_types(doc)["intent"] == "label"
+    assert get_field_types("merger_agreement")["intent"] == "name"

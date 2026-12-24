@@ -1,7 +1,6 @@
-# no trailing slash: a worktree's .venv or data may be a symlink
-.venv
-venv
-data
+.venv/
+venv/
+data/
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -19,6 +18,3 @@ Thumbs.db
 .env
 .env.*
 !.env.example
-# v10 label output (model answers, journals, review CSVs) never goes to this public repo;
-# it checkpoints to the private HF repo Lucius-Morningstar/mailroom-dataset-v10-staging
-docs/reports/audits/v10_labels/

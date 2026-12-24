@@ -28,21 +28,10 @@ ALLOW_PATTERNS = [
 ]
 
 
-#: Records the Hub revision the local snapshot was downloaded at.
-REVISION_MARKER = DATA_DIR / ".hub_revision"
-
-
 def download_corpus(force: bool = False) -> Path:
-    """Download the pinned parquet configs, manifest, GT sidecar, and card to data/.
-
-    Reuse the local snapshot only when a ground-truth train parquet exists
-    and the revision marker matches ``REPO_REVISION``, unless ``force`` is true.
-    Write the revision marker after downloading and return ``DATA_DIR``.
-    Filesystem and Hub download errors propagate to the caller.
-    """
+    """Snapshot-download the pinned v9 parquet configs + manifest into data/."""
     marker = PARQUET_DIR / "ground_truth" / "train"
-    have = REVISION_MARKER.read_text(encoding="utf-8").strip() if REVISION_MARKER.is_file() else ""
-    if marker.exists() and list(marker.glob("*.parquet")) and have == REPO_REVISION and not force:
+    if marker.exists() and list(marker.glob("*.parquet")) and not force:
         return DATA_DIR
     snapshot_download(
         repo_id=REPO_ID,
@@ -51,23 +40,22 @@ def download_corpus(force: bool = False) -> Path:
         local_dir=DATA_DIR,
         allow_patterns=ALLOW_PATTERNS,
     )
-    REVISION_MARKER.write_text(REPO_REVISION + "\n", encoding="utf-8")
     return DATA_DIR
 
 
 def parse_manifest(path: Path = MANIFEST_PATH) -> dict:
     """Parse the flat manifest.txt into a dict (multi-line values joined)."""
     raw: dict[str, list[str]] = {}
-    last_key: str | None = None
     for line in path.read_text().splitlines():
         if not line.strip() or set(line.strip()) == {"="}:
             continue
         m = re.match(r"^(\w+)\s*:\s*(.*)$", line)
         if m:
-            last_key = m.group(1)
-            raw.setdefault(last_key, []).append(m.group(2).strip())
-        elif last_key is not None:
+            raw.setdefault(m.group(1), []).append(m.group(2).strip())
+        elif raw:
             raw[last_key].append(line.strip())
+            continue
+        last_key = m.group(1) if m else None
     return {k: " ".join(v) for k, v in raw.items()}
 
 
@@ -120,7 +108,7 @@ def load_jsonl() -> pd.DataFrame:
 
 
 def row_counts(df: pd.DataFrame, split_col: str = "split") -> dict:
-    out = {"total": len(df)}
+    out = {"total": int(len(df))}
     out.update({k: int(v) for k, v in df[split_col].value_counts().items()})
     return out
 
@@ -135,7 +123,7 @@ def validate_against_manifest() -> dict:
 
     blind = load_default()
     gt = load_ground_truth()
-    report["on_disk_rows"] = len(blind)
+    report["on_disk_rows"] = int(len(blind))
     report["manifest_rows_by_config"] = {
         "default": {"train": int((blind["split"] == "train").sum()),
                     "test": int((blind["split"] == "test").sum())},

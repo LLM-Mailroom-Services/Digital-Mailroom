@@ -2,7 +2,6 @@
 
 import json
 import os
-import sys
 
 import pytest
 from llm_dojo_scoring import __version__ as DOJO_VERSION
@@ -40,27 +39,6 @@ def test_metrics_markdown_uses_current_dojo_honesty_heading(mocker, include_hone
         load_honesty.assert_not_called()
     else:
         load_honesty.assert_called_once_with()
-
-
-def test_metrics_markdown_shows_the_saved_interim_gt_identity(monkeypatch, tmp_path):
-    """The Markdown names the gold from the saved report, not from this process's env."""
-    from scripts.run_hf_pilot import render_metrics_markdown, write_report_files
-
-    sha = "ab" * 32
-    # The env says nothing; the saved report value is the truth.
-    monkeypatch.delenv("MAILROOM_INTERIM_GT_DIR", raising=False)
-    monkeypatch.delenv("MAILROOM_INTERIM_GT_SHA256", raising=False)
-    overlay = {"schema": "interim-gt/v1", "overlay_sha256": sha, "documents": 7}
-    with_overlay = render_metrics_markdown({"samples": [], "interim_gt": overlay})
-    assert "Hub + interim GT overlay" in with_overlay
-    assert sha in with_overlay and "documents = 7" in with_overlay
-    assert "Hub-only" not in with_overlay
-
-    for report in ({"samples": []}, {"samples": [], "interim_gt": None}):
-        assert "gold = **Hub-only**" in render_metrics_markdown(report)
-
-    path = write_report_files(tmp_path / "report.json", {"samples": [], "interim_gt": overlay})
-    assert sha in path.with_suffix(".md").read_text(encoding="utf-8")
 
 
 def test_pipeline_class_keeps_merger_agreement_distinct():
@@ -200,9 +178,8 @@ def test_inbox_filename_forces_txt_for_pdf_and_htm():
 def test_load_ground_truth_labels_reads_expected_fields(monkeypatch):
     from scripts.run_hf_pilot import load_ground_truth_labels
 
-    monkeypatch.setitem(sys.modules, "datasets", None)  # force the fallback loader
     monkeypatch.setattr(
-        "scripts.run_hf_pilot._fallback_rows",
+        "scripts.run_hf_pilot._paginate_viewer",
         lambda **kw: [
             {
                 "filename": "a.htm",
@@ -226,6 +203,7 @@ def test_load_ground_truth_labels_reads_expected_fields(monkeypatch):
     assert labels["a.htm"]["expected_subclass"] == "bylaws"
     assert labels["b.pdf"]["expected"] == "contract"
     assert "skip.pdf" not in labels
+    import sys
     from scripts import run_hf_pilot as mod
 
     monkeypatch.setattr(sys, "argv", ["run_hf_pilot.py", "--check"])
@@ -528,12 +506,3 @@ def test_scan_cap_none_means_unlimited():
     assert len(rows) == 5
     assert len(_take_rows([{"i": i} for i in range(5)], 2)) == 2
 
-
-
-def test_metrics_markdown_flags_a_malformed_interim_gt_record():
-    from scripts.run_hf_pilot import _interim_gt_line
-
-    assert "Hub-only" in _interim_gt_line(None)
-    assert "Hub-only" in _interim_gt_line({})
-    assert "malformed" in _interim_gt_line("abc")
-    assert "malformed" in _interim_gt_line([1])

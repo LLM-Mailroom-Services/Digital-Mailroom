@@ -663,7 +663,7 @@ for _rid, _cls, _n, _rep, _conc, _cap, _wall, _ctx in _SAND032_TABLE:
         "sec_per_doc": {"low": 5.0, "likely": 15.0, "high": 60.0},
         "rationale": (
             "SAND-032 ladder / scale-out / sweep "
-            "(docs/design/specs/2026-09-27-qwen3-l4-serving-ladder-design.md)"
+            "(docs/superpowers/specs/2026-09-27-qwen3-l4-serving-ladder-design.md)"
         ),
     }
     SPECIALIST_LIMIT_BY_RUN[_rid] = _n
@@ -974,7 +974,7 @@ def validate_mapping(mapping: Mapping[str, Any] | None = None) -> list[str]:
 # The 2×L4 cells are NOT a per-replica-load twin of the 1×L4 cells (C8/2 = 4,
 # C16/2 = 8 per replica); the matched-load pairs are 1×L4 C8 vs 2×L4 C16 and
 # 1×L4 C16 vs 2×L4 C32 (8 and 16 per replica each). See
-# docs/design/sand42/experiment-design.md §3.
+# docs/SAND42-EXPERIMENT-DESIGN.md §3.
 #
 # C32 is the admitted amendment (SAND-047): 32 total = 16 per replica = the
 # engine's own ``max_num_seqs``, i.e. the admission ceiling, and the exact
@@ -1151,7 +1151,7 @@ SAND42_ONE_GPU_RUNS: frozenset[str] = SAND42_RUNS - SAND42_TWO_GPU_RUNS
 
 # Noise-floor leg: a second identical run of one cell on the same 50 documents, so
 # the run-to-run SD of the difference is re-measured on the SAND-042 draw before
-# any delta is quoted (docs/design/sand42/experiment-design.md §4).
+# any delta is quoted (docs/SAND42-EXPERIMENT-DESIGN.md §4).
 SAND42_NOISE_FLOOR_RUN = "sand42-noisefloor-correspondence-awq-1l4-c8"
 SPECIALIST_POSTURE[SAND42_NOISE_FLOOR_RUN] = {
     **SPECIALIST_POSTURE[sand42_run_id("1l4-c8", "correspondence")],
@@ -1336,61 +1336,3 @@ for _rid, _cls, _n, _variant, _cap, _wall in _SAND40_TABLE:
         )
     SPECIALIST_POSTURE[_rid] = _row
     SPECIALIST_LIMIT_BY_RUN[_rid] = _n
-
-
-# ── #214: window merge-rule calibration on the calibration split ──────────────
-# Two runs on ONE warm SAND-042 1×L4 fleet (config/runs/suites/sand214-windows.yaml):
-# contracts then merger agreements, each n=30 multi-window documents from the
-# runbook-v2 calibration split. Both inherit the SAND-042 1L4-c16 cell (client
-# concurrency 16 against max_num_seqs 16): the measured best 1×L4 throughput,
-# +23% contracts and +14% merger documents/min/GPU over c8 with no quality change
-# (reports/SAND42/SAND42-MASTER-SCORE-COST-CARD.md). A lower client concurrency
-# leaves batch slots empty and bills the same L4 for longer.
-# Merger swaps the frozen simplified stem (MAUD accuracy 0.027: it lists no
-# answers) for the frontrunner maud_v2, whose catalog is the scorer's own classes.
-SAND214_RUNS: dict[str, tuple[str, str, float, int]] = {
-    # run id: (doc_class, prompt_file, cost_cap_usd, max_wall_seconds)
-    "sand214-30-contracts-specialist-awq-1l4-windows": (
-        "contract", "contracts_specialist_v33_simplified", 1.00, 3600),
-    "sand214-30-merger-specialist-awq-1l4-windows": (
-        "merger_agreement", "merger_agreement_specialist_maud_v2", 1.70, 7200),
-    "sand214-30-contracts-specialist-awq-1l4-windows-r2": (
-        "contract", "contracts_specialist_v33_simplified", 1.00, 3600),
-    # Window-length arms: r2's draw and posture, smaller windows (suite sand214-window-length).
-    "sand214-30-contracts-specialist-awq-1l4-windows-c28k": (
-        "contract", "contracts_specialist_v33_simplified", 1.00, 3600),
-    "sand214-30-contracts-specialist-awq-1l4-windows-c16k": (
-        "contract", "contracts_specialist_v33_simplified", 1.00, 3600),
-}
-# r1 contracts lost a window on 5 of 30 documents to a decode that ran to the 8,192 cap
-# (chunk_call_failed). r2 adds the Qwen3 sampling and one length re-sample merger runs with;
-# decode stays 8,192 so a long but legitimate window is not cut.
-SAND214_LENGTH_FIX: dict[str, Any] = {k: SAND40_OPTIMIZED_KNOBS[k] for k in
-                                      ("top_p", "top_k", "presence_penalty", "length_retries")}
-# Window length: r2 runs 43,000-char windows with a 6,000-char overlap (14%). The arms keep
-# that overlap share so only the window length moves; r2 is the 43k arm. Shorter windows
-# mean more calls per document, each with less text to read and a shorter decode.
-SAND214_WINDOW_ARMS: dict[str, dict[str, int]] = {
-    "sand214-30-contracts-specialist-awq-1l4-windows-c28k": {"chunk_chars": 28000, "overlap_chars": 3900},
-    "sand214-30-contracts-specialist-awq-1l4-windows-c16k": {"chunk_chars": 16000, "overlap_chars": 2200},
-}
-SAND214_EXTRA_KNOBS: dict[str, dict[str, Any]] = {
-    "sand214-30-contracts-specialist-awq-1l4-windows-r2": SAND214_LENGTH_FIX,
-    **{rid: {**SAND214_LENGTH_FIX, **arm} for rid, arm in SAND214_WINDOW_ARMS.items()},
-}
-for _rid, (_cls, _prompt, _cap, _wall) in SAND214_RUNS.items():
-    SPECIALIST_POSTURE[_rid] = {
-        **SPECIALIST_POSTURE[sand42_run_id("1l4-c16", _cls)],
-        "prompt_file": _prompt,
-        "cost_cap_usd": _cap,
-        "max_wall_seconds": _wall,
-        **SAND214_EXTRA_KNOBS.get(_rid, {}),
-        "rationale": (
-            "#214 window merge-rule calibration: SAND-042 1L4-c16 posture, n=30 "
-            "multi-window documents from the runbook-v2 calibration split"
-            + (" — r2: Qwen3 sampling + one length re-sample" if _rid in SAND214_EXTRA_KNOBS else "")
-            + (f" — window-length arm: {SAND214_WINDOW_ARMS[_rid]['chunk_chars']:,}-char windows"
-               if _rid in SAND214_WINDOW_ARMS else "")
-        ),
-    }
-    SPECIALIST_LIMIT_BY_RUN[_rid] = 30

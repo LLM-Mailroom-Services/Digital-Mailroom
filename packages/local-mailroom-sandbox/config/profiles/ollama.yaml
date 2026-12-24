@@ -2,7 +2,7 @@
 name: ollama
 description: >-
   Local Ollama OpenAI-compatible server — the offline/CPU fallback profile
-  (`--profile ollama`). The experimental default is openrouter.
+  (`--profile ollama`). The sandbox default is modal-vllm.
 provider: ollama
 default_model: qwen3:8b
 judge_model: qwen3:8b

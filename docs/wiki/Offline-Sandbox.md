@@ -2,7 +2,7 @@
 
 `packages/local-mailroom-sandbox` is a **local-first experiment harness**
 around the governed LLM-Mailroom family. It does not reimplement the
-14-node graph — it activates profiles, patches config paths, and evals
+13-node graph — it activates profiles, patches config paths, and evals
 against the real pipeline (in the monorepo via `[tool.uv.sources]`; see
 [[Sub-Package-Sync]]).
 
@@ -18,8 +18,8 @@ pip install -e ".[dev]"
 cp config/.env.example .env
 
 # 2. Start services
-sandbox up --profile ollama                   # langfuse + ollama
-sandbox pull-models --profile ollama          # pull Ollama models
+sandbox up                                    # langfuse + ollama (default)
+sandbox pull-models                           # pull Ollama models
 
 # 3. Verify
 sandbox health
@@ -40,17 +40,17 @@ sandbox up --compose-profile langfuse --compose-profile ollama --compose-profile
 
 ## Provider profiles
 
-`config/profiles/*.yaml`. **`openrouter` is the default** and needs `OPENROUTER_API_KEY`; add `--profile ollama` for a fully offline run.
+`config/profiles/*.yaml` — **ollama is the sandbox default**; all offline first:
 
 | Profile | Provider | Default model | When to use |
 | --- | --- | --- | --- |
-| `ollama` | Ollama (`:11434`) | `qwen3:8b` | Offline; runs on a CPU |
-| `vllm-local` | vLLM (`:8000`) | `Qwen/Qwen3.5-9B` | Local GPU host |
-| `vllm-remote` | vLLM (`:18000` SSH) | `Qwen/Qwen3.5-9B` | Lab/remote GPU |
-| `modal-vllm` | Modal `*.modal.run` | `Qwen/Qwen3.5-9B` | Zero-infra remote GPU |
+| `ollama` | Ollama (`:11434`) | `qwen3:8b` | Default; CPU-capable |
+| `vllm-local` | vLLM (`:8000`) | `Qwen/Qwen3-8B` | Local GPU host |
+| `vllm-remote` | vLLM (`:18000` SSH) | `Qwen/Qwen3-8B` | Lab/remote GPU |
+| `modal-vllm` | Modal `*.modal.run` | `Qwen/Qwen3-8B` | Zero-infra remote GPU |
 | `llamacpp` | llama.cpp (`:8080`) | `qwen3-8b` | llama.cpp server |
 | `lmstudio` | LM Studio (`:1234`) | `qwen3-8b` | LM Studio |
-| `openrouter` | OpenRouter | `qwen/qwen3.5-9b` | Default; cloud API, spending is gated |
+| `openrouter` | OpenRouter | `qwen/qwen3.7-flash` | Opt-in cloud only |
 
 OpenRouter model ids are rewritten to local tags via the overlay —
 `DEFAULT_PROVIDER` alone is not enough.
@@ -75,7 +75,7 @@ leaf: `sandbox tunnel --profile vllm-remote plan`.)
 
 `data/fixtures/hf/docclass_mini.jsonl` — all 5 doc types with full
 mailroom-corpus ground-truth: `expected_subclass` + `expected_fields`
-from the ground-truth schema. See [[HF-Corpus]].
+from the 27-key GT schema. See [[HF-Corpus]].
 
 ---
 
@@ -92,8 +92,8 @@ from the ground-truth schema. See [[HF-Corpus]].
 | `phoenix` | Arize Phoenix | 6006 |
 | `llamacpp` | llama.cpp | 8080 |
 
-Images are **version-pinned** (ollama 0.33.2, vllm v0.29.0, phoenix
-version-20.4.0, minio by digest, langfuse 3.225.15, redis 7,
+Images are **version-pinned** (ollama 0.33.2, vllm v0.28.0, phoenix
+version-20.4.0, minio RELEASE.2025-09-07…, langfuse 3, redis 7,
 clickhouse 24-alpine, pgvector pg16).
 
 The sandbox image (`mailroom-sandbox:offline`) runs as **non-root** (uid
@@ -193,11 +193,11 @@ SANDBOX_LOCAL_LLM=1 pytest -v             # include live LLM tests
 
 ## Modal deployment (remote GPU)
 
-Modal SDK **1.6.4** (pinned) + vLLM **v0.29.0** (matches local compose pin).
+Modal SDK **1.5.5** (pinned) + vLLM **v0.28.0** (matches local compose pin).
 
 ```bash
 pip install -e ".[deploy]" && modal token new
-export MODAL_VLLM_MODEL=Qwen/Qwen3.5-9B MODAL_VLLM_GPU=L4 MODAL_VLLM_API_TOKEN=<secret>
+export MODAL_VLLM_MODEL=Qwen/Qwen3-8B MODAL_VLLM_GPU=L4 MODAL_VLLM_API_TOKEN=<secret>
 
 modal run deploy/modal_vllm.py::download_model   # pre-warm (CPU-only)
 modal deploy deploy/modal_vllm.py                # prints the URL
@@ -218,7 +218,7 @@ resolved config; `modal run deploy/modal_vllm.py --check` probes `/models`
 with bearer hints.
 
 Full deploy guide: [`deploy/README.md`](https://github.com/LLM-Mailroom-Services/Digital-Mailroom/blob/main/packages/local-mailroom-sandbox/deploy/README.md).
-Cost: L4 ≈ $0.80/hr warm, scale-to-zero after 120s.
+Cost: L4 ≈ $0.80/hr warm, scale-to-zero after 900s.
 
 ---
 

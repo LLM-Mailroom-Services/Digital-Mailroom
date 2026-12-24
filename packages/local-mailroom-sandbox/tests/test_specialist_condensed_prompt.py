@@ -13,8 +13,7 @@ BUDGET = LINEAGE["budget_chars"]
 BUDGET_BY_AGENT = LINEAGE.get("budget_chars_by_agent") or {}
 FROZEN = {"insurance_claims_specialist": "insurance_claims_specialist_simplified",
           "correspondence_specialist": "correspondence_specialist_simplified",
-          "corporate_records_specialist": "corporate_records_specialist_subclass_v2",
-          "contracts_specialist": "contracts_specialist_v33"}
+          "corporate_records_specialist": "corporate_records_specialist_subclass_v2"}
 # Tokens and rules every version must keep (the schema vocabulary the dojo scores against).
 REQUIRED = {
     "insurance_claims_specialist": ("claim_data_record", "Notice ID", "Fill Reference", "Total drug cost",
@@ -23,8 +22,6 @@ REQUIRED = {
                                   "attorney_demand", "never null"),
     "corporate_records_specialist": ("governance_rules", "corporate_action_approval", "entity_formation",
                                      "authority_delegation", "investor_rights", "never an SEC form", "owning company"),
-    "contracts_specialist": ("cuad_family", "cuad_clauses", "Notice Period To Terminate Renewal", "party_roles",
-                             "merger_consideration null", "plain dollar figure", "dispute_forum"),
 }
 VERSIONS = [(agent, v["version"]) for agent, row in LINEAGE["agents"].items() for v in row["versions"]]
 
@@ -62,10 +59,7 @@ def test_every_condensed_file_is_in_the_lineage():
     on_disk = {p.stem for p in prompts_dir().glob("*_specialist_condensed_v*.txt")}
     assert on_disk == listed
     for agent, row in LINEAGE["agents"].items():
-        if row.get("frontrunner_outside_lineage"):  # a deployed prompt that predates the lineage
-            assert (prompts_dir() / f"{row['frontrunner']}.txt").is_file(), agent
-        else:
-            assert row["frontrunner"] in listed
+        assert row["frontrunner"] in listed
 
 
 def test_compare_verdict_rule():
@@ -80,35 +74,3 @@ def test_compare_verdict_rule():
     # A partial candidate (one reference document missing) is rejected, however good the rest is.
     partial = cmp.compare(ref, {"a": item(0.95)}, max_mean_drop=0.02)
     assert partial["verdict"] == "reject" and partial["missing_from_candidate"] == 1
-
-
-def test_insurance_v7_names_the_property_bundle_inventory():
-    # The property supporting_documents label is the claim bundle's parts by these names; v3 had no rule.
-    text = (prompts_dir() / "insurance_claims_specialist_condensed_v7.txt").read_text(encoding="utf-8")
-    fnol = next(line for line in text.splitlines() if "FIRST NOTICE OF LOSS" in line)
-    for name in ("online claim form", "photo evidence", "invoice", "police confirmation"):
-        assert f'"{name}"' in fnol, name
-    v3 = (prompts_dir() / "insurance_claims_specialist_condensed_v3.txt").read_text(encoding="utf-8")
-    assert [a for a in v3.splitlines() if "FIRST NOTICE OF LOSS" not in a] == [
-        b for b in text.splitlines() if "FIRST NOTICE OF LOSS" not in b]  # one change: the FNOL brief
-
-
-def test_contracts_v4_states_the_guide_effective_date_rule_and_v3_stays_frozen():
-    # v3 is pinned by finished runs: its bytes never change. v4 is v3 with one line changed, the
-    # effective_date rule of the labeling guide and schema_guide (#532): a date the agreement is
-    # only dated, made or entered into as of is the agreement_date, not the effective_date.
-    import hashlib
-
-    v3_path = prompts_dir() / "contracts_specialist_condensed_v3.txt"
-    assert hashlib.sha256(v3_path.read_bytes()).hexdigest() == (
-        "3df2cf5ce63faed8400147cc3ab81a7a8bd2c17329de05cea48a1fcbca197b35")
-    v3 = v3_path.read_text(encoding="utf-8").splitlines()
-    v4 = (prompts_dir() / "contracts_specialist_condensed_v4.txt").read_text(encoding="utf-8").splitlines()
-    changed = [i for i, (a, b) in enumerate(zip(v3, v4, strict=True)) if a != b]
-    assert len(changed) == 1 and "effective_date:" in v4[changed[0]]
-    line = v4[changed[0]]
-    assert "the dated-as-of date fills both" in v3[changed[0]] and "fills both" not in line
-    for phrase in ("a defined Effective Date or a stated effective or commencement date",
-                   "null when the agreement is only dated, made or entered into as of a date",
-                   "(that is the agreement_date)", "when only an event sets it", "never the expiration_date"):
-        assert phrase in line, phrase

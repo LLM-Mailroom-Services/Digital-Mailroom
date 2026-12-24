@@ -6,8 +6,7 @@ Mailroom exposes a FastAPI server on port 8000 by default.
 
 ```bash
 PYTHONPATH=src python -m api.main
-# or direct uvicorn (no startup bind guard; without MAILROOM_API_TOKEN every
-# token-protected route answers 503 to requests that arrive off loopback):
+# or
 PYTHONPATH=src uvicorn api.main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -214,30 +213,13 @@ Resolve a document on the REVIEW / RECONSIDER siding. Accepts **JSON** (The-Mail
 
 | Field                               | Type   | Required                      | Description                                                                              |
 | ----------------------------------- | ------ | ----------------------------- | ---------------------------------------------------------------------------------------- |
-| `decision`                          | string | Yes, unless `resolution` is sent | `approved` or `rejected`; inferred from a `resolution` (see below)                    |
+| `decision`                          | string | Yes                           | `approved` or `rejected`                                                                 |
 | `notes`                             | string | No                            | Reviewer notes                                                                           |
 | `disposition`                       | string | No                            | `resume` (default), `record`, `requeue`, or `complete`                                   |
 | `doc_type`                          | string | No                            | Reroute classification (The-Mailroom REVIEW desk). Alias of `override_doc_type`          |
 | `override_doc_type`                 | string | No                            | Legacy alias for `doc_type`                                                              |
 | `contract_subtype` / `doc_subclass` | string | No                            | Optional subtype overrides (stamped on inbox sidecar for `requeue`)                      |
-| `extracted_data`                    | object | For `complete` if none parked | Human-finished extraction payload. **Legacy `disposition=complete` with NO `resolution` only** — there it replaces the parked fields. With any `resolution` it is refused with `400`: post edits as `field_corrections` instead. |
-| `resolution`                        | string | No                            | The reviewer's decision stated directly: `approve_as_is`, `correct`, `reclassify` or `reject`. Only with `disposition=resume` (default) or `complete`; see [Explicit resolutions](#explicit-resolutions). |
-| `field_corrections`                 | object | For `resolution=correct`      | Field edits merged over the parked fields (a JSON object, or a JSON string in a form field). Refused with every other resolution. |
-| `reject_reason`                     | string | For `resolution=reject`       | One of `not_a_legal_document`, `duplicate`, `unreadable`, `out_of_scope`, `wrong_matter`, `spam`, `other`. Free text goes in `notes`. |
-| `reviewer`                          | string | No                            | Who decided. Falls back to the `X-Reviewer` header, then `human_reviewer`; control characters are stripped and the value is cut at 120 characters. Recorded in `human_label` and as the audit actor. |
-
-#### Explicit resolutions
-
-A request with a `resolution` is checked before anything moves. Any violation below returns `400` with the reason. Without a `resolution` the legacy `decision` + `disposition` mapping applies (`approved` + `complete` is `correct` or `approve_as_is`, `approved` + `resume` re-extracts, `rejected` rejects).
-
-| `resolution`    | Required                                                        | Refused                                                                                   | Effect |
-| --------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------ |
-| `approve_as_is` | Nothing; parked fields pick the archive route                   | `field_corrections`; `reject_reason`; a changed `doc_type` (use `reclassify`); a changed subtype/subclass when fields are parked | Parked fields are validated against the class schema and archived, no specialist LLM call. With no parked fields (a sorter-stage park) it only confirms the class and re-extracts. |
-| `correct`       | Non-empty `field_corrections`                                   | `reject_reason`; a changed `doc_type` or, with parked fields, a changed subtype/subclass (use `reclassify`) | `field_corrections` are merged over the parked fields, validated, and archived with no specialist LLM call. |
-| `reclassify`    | `doc_type` (or `override_doc_type`), `doc_subclass` or `contract_subtype` that changes the class | `field_corrections`; `reject_reason`                                                      | Class override written to the manifest, then fresh extraction under the new class. |
-| `reject`        | `reject_reason`                                                 | `field_corrections`                                                                       | Manifest `FAILED`, file to the failed bin. |
-
-**Decision inference:** `decision` may be left out with a `resolution`: it becomes `rejected` for `reject` and `approved` for the others. An explicit `decision` that contradicts the resolution (`reject` with `approved`, or any other resolution with `rejected`) returns `400`. `extracted_data` is refused with any `resolution` (see the field table). Every accepted resolution is returned and stored as `human_label` (with a snapshot of the model's output taken before the override); `record` and `requeue` write only an audit entry and create no label.
+| `extracted_data`                    | object | For `complete` if none parked | Human-finished extraction payload. Optional when the parked manifest already has fields. |
 
 **Dispositions → bins:**
 
@@ -266,7 +248,7 @@ A request with a `resolution` is checked before anything moves. Any violation be
 
 * `400`: Invalid decision/disposition, or resume/complete on non-review stage
 * `404`: Manifest or source file not found
-* `409`: Another resolve for this document is already in flight, or approve/resume without classification (set `doc_type` / `override_doc_type` or requeue)
+* `409`: Approve/resume without classification (set `doc_type` / `override_doc_type` or requeue)
 
 Use the visualizer REVIEW desk buttons (Approve / Reject / Requeue + type/subtype selects) rather than hand-typed curls. The visualizer proxies through `MAILROOM_PIPELINE_URL` → this endpoint. Producer try-it-out: `http://localhost:8000/docs`.
 
@@ -577,7 +559,7 @@ All errors follow a consistent format:
 | `413`  | Upload exceeds `MAILROOM_MAX_UPLOAD_BYTES`                          |
 | `429`  | Upload rate limit exceeded (`MAILROOM_UPLOAD_RATE` per 60 s window) |
 | `500`  | Internal server error / database unavailable                        |
-| `503`  | Ingestion paused / dependency unavailable / no live API token and the request arrived off loopback |
+| `503`  | Ingestion paused / dependency unavailable                           |
 
 ***
 
@@ -610,7 +592,7 @@ The Mailroom API is versioned under `/v1`. Unversioned routes remain as aliases 
 * Prefer `/v1/...` for all new integrations. Unversioned routes will be removed after the deprecation window (see `CHANGELOG.md`).
 * Do not depend on undocumented response fields — only fields documented in this reference are stable.
 * Breaking changes are announced in `CHANGELOG.md` under the "Breaking changes" section of the release.
-* Every management endpoint except `GET /health` and `GET /v1/health` requires `Authorization: Bearer $MAILROOM_API_TOKEN` (or a token from `MAILROOM_API_TOKENS`), including `GET /matters/{matter_id}` and `GET /v1/matters/{matter_id}`. `MAILROOM_API_TOKEN_REVOKED` subtracts retired keys. With no live token, those endpoints answer only requests that arrive on a loopback address (`127.0.0.0/8`, `::1`, `localhost`); anything else gets `503`, however the server was started. A request carrying `Forwarded`, `Via`, `X-Forwarded-*`, `X-Real-IP`, `True-Client-IP` or `CF-Connecting-IP` also gets `503`, because a reverse proxy on the same host reaches the API over loopback. So does one whose `Host` or `Origin` is not loopback, or that carries `Sec-Fetch-Site: cross-site` (DNS rebinding, a page on another site). A proxy that rewrites `Host` to loopback and adds none of those headers still looks local, so always set a token behind a proxy.
+* Every management endpoint except `GET /health` and `GET /v1/health` requires `Authorization: Bearer $MAILROOM_API_TOKEN` (or a token from `MAILROOM_API_TOKENS`), including `GET /matters/{matter_id}` and `GET /v1/matters/{matter_id}`. `MAILROOM_API_TOKEN_REVOKED` subtracts retired keys.
 
 ### `/v1` layout
 

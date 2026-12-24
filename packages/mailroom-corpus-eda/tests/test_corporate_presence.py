@@ -14,6 +14,7 @@ import pytest
 
 from mailroom_eda import corporate_presence as cp
 from mailroom_eda import gt_presence as gp
+from mailroom_eda import v9_1_revision as rev  # for the superset interplay
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -257,7 +258,7 @@ class TestRelabelRow:
     def test_blank_where_company_unparseable_no_entity_pin(self):
         row = self._base_row()
         row["gt_fields"]["subject_matter"] = "Grounded sentence without a template tail."
-        new, _changes = cp.relabel_row(row)
+        new, changes = cp.relabel_row(row)
         new_gt = new["gt_fields"]
         assert "entity_name" not in new_gt
         presence = json.loads(new_gt["gt_presence"])

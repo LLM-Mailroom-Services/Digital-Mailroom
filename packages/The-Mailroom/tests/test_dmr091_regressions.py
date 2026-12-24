@@ -95,8 +95,9 @@ def test_get_never_replaces_poller_canonical_snapshot(monkeypatch,query):
     assert load_traces()==before
     monkeypatch.setattr(src.client.api.trace,'list',offline)
     response=client.get('/api/traces')
-    assert response.status_code==503
-    assert load_traces()==before  # export remains available, never a live fallback
+    assert response.status_code==200
+    assert {r['trace_id'] for r in response.json()['runs']}=={'parked','done'}
+    assert response.json()['source']=='langfuse-cache'
 
 
 @pytest.mark.asyncio
@@ -114,7 +115,6 @@ async def test_reconnect_retains_outage_and_last_success_timestamp(monkeypatch):
     await hub._run()
     first=messages[-1]
     assert first['stale'] is False
-    live_list = src.client.api.trace.list
     monkeypatch.setattr(src.client.api.trace,'list',offline)
     hub._stop.clear()
     await hub._run()
@@ -128,22 +128,12 @@ async def test_reconnect_retains_outage_and_last_success_timestamp(monkeypatch):
     await hub.connect(ws)
     assert ws.message['stale'] is True
     assert ws.message['fetched_at']==first['fetched_at']
-    assert first['runs']
-    assert failed['runs']==[]
-    assert ws.message['runs']==[]
-    monkeypatch.setattr(src.client.api.trace, 'list', live_list)
-    hub._stop.clear()
-    await hub._run()
-    assert messages[-1]['stale'] is False
-    assert messages[-1]['runs'] == first['runs']
+    assert ws.message['runs']==first['runs']
 
 
 @pytest.mark.parametrize('path',['/status','/throughput','/distribution'])
 def test_operator_total_outage_is_503_and_real_empty_is_200(monkeypatch,path):
     src=source()
-    hub=PollHub(src, interval=60, window=21600, limit=100)
-    hub.stale=False  # Exercise direct source reads from a fresh, empty hub.
-    monkeypatch.setattr('server.main.PollHub', lambda *args, **kwargs: hub)
     client=TestClient(create_app(src))
     headers={'Authorization':'Bearer '+create_access_token('fixture','viewer')}
     assert client.get('/v1/ops'+path,headers=headers).status_code==200

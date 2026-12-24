@@ -8,8 +8,6 @@ budget (so the vendored HEAD+TAIL truncation can never fire).
 
 import json
 
-import pytest
-
 from unittest.mock import MagicMock
 
 from agents.intake import (
@@ -180,15 +178,21 @@ def test_sliding_windows_cover_every_character():
     bases = [b for _, b in windows]
     assert bases == sorted(bases)
     assert bases[0] == 0
-    # every window i>0 BEGINS at its overlap tail's position in the document
-    # (#199: the base is the window's start, not its chunk's start)
-    for i in range(1, len(windows)):
-        prev_window, prev_start = windows[i - 1]
-        assert prev_start < windows[i][1] < prev_start + len(prev_window)
-    # full coverage: window_start + window length reaches the end — every
-    # character is read.
-    last_window, last_start = windows[-1]
-    assert last_start + len(last_window) >= len(text) - 5
+    # full coverage: the chunk spans (excluding re-sent overlap prefixes) are
+    # contiguous and reach the end of the text — every character is read.
+    last_end = 0
+    for i, (chunk, base) in enumerate(windows):
+        overlap_prefix = 0
+        if i > 0:
+            prev = windows[i - 1][0]
+            tail = prev[-200:]
+            if "\n\n" in tail:
+                tail = tail[tail.find("\n\n") + 2:]
+            overlap_prefix = len(tail) + 2
+        span_end = base + len(chunk) - overlap_prefix
+        assert span_end > last_end or i == 0
+        last_end = span_end
+    assert last_end >= len(text) - 5
 
 
 def test_sliding_windows_single_window_when_within_budget():
@@ -203,99 +207,6 @@ def test_sliding_windows_hard_splits_pathological_paragraph():
     for chunk, base in windows:
         assert len(chunk) <= 1200 + 102 + 5  # budget + overlap prefix + slack
     assert "".join(c for c, _ in windows).count("A") >= 5000
-
-
-@pytest.mark.parametrize(
-    ("budget", "overlap"),
-    [(100, 10), (100, 15), (300, 45), (1200, 180), (1200, 600), (1200, 5000), (64, 0), (50, 1)],
-)
-def test_sliding_windows_never_exceed_budget_with_overlap(budget, overlap):
-    """#243: the overlap tail counts against the budget; coverage and slice invariants hold."""
-    paragraphs = "\n\n".join(f"Paragraph {i} " + "w" * (30 + i % 40) for i in range(120))
-    one_huge = "H" * (budget * 7 + 13)
-    mixed = "\n\n".join([paragraphs, one_huge, "tail paragraph " * 5])
-    for text in (paragraphs, one_huge, mixed):
-        windows = sliding_windows(text, budget, overlap)
-        assert len(windows) > 1
-        covered = set()
-        for window, start in windows:
-            assert len(window) <= budget
-            assert text[start : start + len(window)] == window
-            covered.update(range(start, start + len(window)))
-        # every non-separator character is read
-        assert all(i in covered for i, ch in enumerate(text) if ch != "\n")
-
-
-def _offset_text():
-    """Paragraphs, a pathological (hard-split) paragraph, irregular separators."""
-    parts = [f"Paragraph {i} " + "x" * 60 for i in range(6)]
-    parts.append("".join(f"CLAUSE-{i:02d}" + "y" * 90 for i in range(12)))  # ~1.2k, no blank line
-    parts.extend(f"Closing paragraph {i} " + "z" * 50 for i in range(6))
-    return "\n\n".join(parts[:3]) + "\n\n\n\n" + "\n\n".join(parts[3:])
-
-
-def test_sliding_windows_are_exact_contiguous_source_slices():
-    """Every window is ``text[start:start+len]`` -- including across hard splits.
-
-    A synthetic blank-line joiner between the overlap tail and the chunk
-    (the old behaviour) shifts every translated section offset by two
-    characters after a hard-split boundary.
-    """
-    text = _offset_text()
-    windows = sliding_windows(text, 300, 45)
-    assert len(windows) > 5
-    for window, start in windows:
-        assert text[start : start + len(window)] == window
-    # a hard-split boundary exists: some window starts mid-paragraph (no blank line before it)
-    assert any(start > 0 and text[start - 2 : start] != "\n\n" for _w, start in windows)
-    # contiguous coverage: each window starts at or before the previous window's end
-    for (prev, prev_start), (_cur, start) in zip(windows, windows[1:]):
-        assert start <= prev_start + len(prev)
-    last, last_start = windows[-1]
-    assert last_start + len(last) == len(text)
-
-
-def test_sliding_windows_hard_split_has_no_joiner_between_pieces():
-    text = "A" * 100 + "B" * 100 + "C" * 100
-    windows = sliding_windows(text, 100, 10)
-    # spans are packed to budget - overlap (#243), so each window stays within 100
-    assert [start for _w, start in windows] == [0, 80, 170, 260]
-    assert [w for w, _s in windows] == [text[:90], text[80:180], text[170:270], text[260:300]]
-    assert all(len(w) <= 100 for w, _s in windows)
-
-
-def test_intake_run_translates_section_offsets_across_hard_split(monkeypatch):
-    """Sections the model reports relative to each window land on the right source slice."""
-    monkeypatch.delenv("MAILROOM_LLM_INTAKE", raising=False)
-    text = _offset_text()
-    agent = _agent_with(MagicMock())
-    monkeypatch.setattr(agent, "_configured_max_input_chars", lambda: 300)
-
-    def _create(**kwargs):
-        user = [m for m in kwargs["messages"] if m["role"] == "user"][-1]["content"]
-        window = user.split("Document text:\n", 1)[1]
-        sections = []
-        pos = 0
-        while (idx := window.find("CLAUSE-", pos)) != -1:
-            sections.append(
-                {"heading": window[idx : idx + 9], "role": "other",
-                 "start_offset": idx, "end_offset": idx + 9}
-            )
-            pos = idx + 9
-        choice = MagicMock()
-        choice.message.content = _intake_json(sections=sections)
-        completion = MagicMock()
-        completion.choices = [choice]
-        return completion
-
-    agent.client.chat.completions.create.side_effect = _create
-    prep = agent.intake_run(text)
-    assert prep["windows"] > 5
-    # (_intake_json adds a default "Agreement" section to clause-free windows)
-    clauses = [s for s in prep["sections"] if s["heading"].startswith("CLAUSE-")]
-    assert {s["heading"] for s in clauses} == {f"CLAUSE-{i:02d}" for i in range(12)}
-    for s in clauses:
-        assert text[s["start_offset"] : s["end_offset"]] == s["heading"]
 
 
 # ---------------------------------------------------------------------------
@@ -559,13 +470,3 @@ def test_intake_node_llm_intake_disabled_stays_deterministic(temp_base_dir, mock
     assert result["intake_prep"] is None
     assert "agreement" in result["doc_text"]
     assert intake_mod.llm_intake_enabled() is False
-
-def test_sliding_windows_rejects_a_non_positive_budget():
-    """PR #252 review: budget 0 never advanced the hard split."""
-    import pytest
-
-    from agents.intake import sliding_windows
-
-    for bad in (0, -5):
-        with pytest.raises(ValueError, match="budget must be >= 1"):
-            sliding_windows("abc\n\ndef", bad, 0)

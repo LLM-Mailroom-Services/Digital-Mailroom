@@ -188,12 +188,12 @@ def test_live_snapshot_subject_threads_reconstructed_and_separate(
     corr = [r for r in snapshot_rows if r.get("expected") == "correspondence"]
     rows = [{**r, "metadata": snapshot_metadata.get(r["filename"])} for r in corr]
     with_subject = sum(1 for r in rows if mt.normalize_subject(mt._row_subject(r)))
-    # v9.3.1 snapshot truth (verified on the pinned corpus): 974/1,000
+    # v9 snapshot truth (verified on the pinned corpus): 498/1,000
     # correspondence rows carry a non-degenerate subject extracted from the
-    # doc_text RFC822 header block, which v9.3.1 restored from the CMU maildir
-    # (v9.3: 498, when most rows had no header); the rest are subjectless or
-    # Re:/Fwd:-only degenerate.
-    assert with_subject == 974, f"subject extraction degraded: {with_subject}/1000"
+    # doc_text RFC822 header block (291 llm_zero_shot / 149 aeslc_join /
+    # 29 manual / 29 heuristic intent rows); the rest are genuinely
+    # subjectless or Re:/Fwd:-only degenerate.
+    assert with_subject == 498, f"subject extraction degraded: {with_subject}/1000"
     out = mt.enrich_rows(rows)
     constructions = {r["matter_construction"] for r in out}
     assert constructions <= {"heuristic_reconstructed", ""}
@@ -237,7 +237,7 @@ def test_subject_thread_ids_stable_across_processes(snapshot_rows, snapshot_meta
         "for r in m.enrich_rows(rows) if r['matter_construction'])))\n"
     )
     result = subprocess.run(
-        [sys.executable, "-c", code], check=False, capture_output=True, text=True, timeout=600,
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=600,
         cwd=tests_dir,
     )
     assert result.returncode == 0, result.stderr[-2000:]
@@ -300,9 +300,7 @@ def test_live_snapshot_relation_ids_resolve_and_symmetric(
     out = mt.enrich_rows(rows)
     known = {r["document_id"] for r in out if r.get("document_id")}
     assigned = [r for r in out if r["matter_construction"]]
-    # v9.3.1 text: 40 rows in 16 threads. The published matter relations still hold the 23
-    # rows threaded on the v9.3 text; reconciling them is a label change for a later release.
-    assert len(assigned) == 40, len(assigned)
+    assert len(assigned) == 23, len(assigned)
     rel: dict[str, set[str]] = {}
     for row in assigned:
         targets = [str(x) for x in row["related_document_ids"]]

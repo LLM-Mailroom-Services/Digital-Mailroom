@@ -29,7 +29,7 @@ Optional extras, only when you need them:
 | `[pipeline]` | langchain stack (vendored mailroom's live paths) | live mailroom agent calls |
 | `[hf]` | `huggingface_hub`, `pyarrow` (also in `[dev]`) | `sandbox datasets pull`, `hf-pilot` |
 | `[observability]` | Langfuse SDK + OTEL | live tracing (`trace.sink: langfuse`) |
-| `[deploy]` | Modal SDK 1.6.4 (pinned) | `sandbox run --job-mode modal`, `deploy/modal_vllm.py` |
+| `[deploy]` | Modal SDK 1.6.2 (pinned) | `sandbox run --job-mode modal`, `deploy/modal_vllm.py` |
 | `[notebooks]` | Jupyter + pandas/matplotlib | `sandbox up --compose-profile jupyter` |
 
 The family code is **already vendored and tracked** (`vendor/llm-mailroom`
@@ -37,7 +37,7 @@ and `vendor/llm-dojo-scoring`, at the commits recorded in each `VENDOR.md`) — 
 
 ## 1. The command surface at a glance
 
-```text
+```
 sandbox up | down | health | pull-models | fetch-deps | cutover
        | agents list|show | pipeline watcher|api
        | pilot | hf-pilot
@@ -46,12 +46,11 @@ sandbox up | down | health | pull-models | fetch-deps | cutover
        | profiles | tunnel plan|up|status|down
        | run preflight|start|status|resume|cancel|list
        | prompts list|show
-       | subagents list|show|sync|doctor|preflight|dispatch-check|checkpoint
 ```
 
 Shared flags (accepted before or after subcommands — see §2):
 
-```text
+```
 --profile NAME         # SANDBOX_PROFILE env works too
 --model TAG            # override EVERY agent's model
 --agent-model NAME=TAG # surgical per-agent override (repeatable, wins last)
@@ -70,27 +69,24 @@ sandbox tunnel plan --profile vllm-remote
 sandbox run preflight --profile modal-vllm --config config/runs/x.yaml
 ```
 
-## 3. Serving bring-up (OpenRouter is the default)
-
-Set `OPENROUTER_API_KEY` privately before using live OpenRouter commands. Viewing
-saved logs and mock runs requires no key. Live experiments retain their budget
-and human-initials gates.
+## 3. Serving bring-up (Modal vLLM is the default)
 
 ```bash
-sandbox up -d                           # compose: Langfuse
-sandbox health --profile openrouter     # probe the selected API provider
-sandbox runbook show serve              # explicit Modal GPU lifecycle
+sandbox runbook show serve              # DEFAULT: prewarm → deploy → point → verify → teardown
+sandbox up -d                           # compose: Langfuse (select langfuse and jupyter explicitly to run both)
+sandbox health                          # provider /v1/models + chat + langfuse + phoenix
 ```
 
-- For Modal, follow the serve runbook, export `VLLM_BASE_URL` (or
-  `MODAL_WORKSPACE`), and use `--profile modal-vllm` on subsequent commands.
-- Offline / CPU-only: `sandbox up -d --compose-profile ollama && sandbox pull-models --profile ollama`,
-  then use `--profile ollama` or set `SANDBOX_PROFILE=ollama` in the shell or `.env`.
-- A profile flag applies to one invocation. `SANDBOX_PROFILE` supplies the
-  persistent default. Experiment creation supports OpenRouter and Modal; another
-  selected profile requires an explicit supported `--provider`.
-- `health` exits 1 when the selected endpoint is unavailable. Langfuse and Phoenix
-  are reported but do not change the exit code.
+- The endpoint is Modal (`modal-vllm`); export `VLLM_BASE_URL` (or
+  `MODAL_WORKSPACE`) after `modal deploy`, as the runbook does.
+- Offline / CPU-only: `sandbox up -d --compose-profile ollama && sandbox pull-models --profile ollama`
+  then add `--profile ollama` to later commands (or set `SANDBOX_PROFILE=ollama`,
+  in the shell or `.env`). Without it `pull-models` only prints the Modal prewarm
+  command.
+- `health` exits 1 with a JSON report when the provider endpoint is down (no
+  traceback) and prints a hint when the Modal endpoint URL is unset. Langfuse and
+  Phoenix are reported in the JSON but do not change the exit code.
+- No Docker daemon / no Ollama → clean one-line errors, exit 1.
 
 ## 4. Vendored family (self-containment)
 
@@ -124,7 +120,7 @@ sandbox prompts show sorter --variant sorter_local_v0   # local variant stem
 ```bash
 sandbox datasets prepare                # offline: load/clean fixtures → data/runtime/prepared/ (no network)
 sandbox datasets pull                   # LIVE pinned FULL Hub pull (NETWORK):
-#   Lucius-Morningstar/mailroom-dataset@ff4ca546 (v9.3; data revision 7fd99b40) ground_truth train+test
+#   Lucius-Morningstar/mailroom-dataset@bc9eab28 (v9.1; data revision ed7576b6) ground_truth train+test
 #   (3,302 rows) → data/cache/…, sha256-verified. Required for 20/40/100-per-class.
 sandbox datasets sample --per-class 40  # offline draw from that cache (merger cap 152)
 sandbox datasets pull --max-rows 50 --config ground_truth --split test --revision <sha-or-tag>
@@ -243,15 +239,13 @@ modal app logs -f sandbox-vllm
 ## 11. Canonical workflows
 
 **Offline smoke (CI / no LLM / no network):**
-
 ```bash
 pip install -e ".[dev]" && sandbox datasets prepare \
   && sandbox pilot --mock && sandbox eval sorter --mock \
   && sandbox run preflight --config config/runs/examples/example.yaml --mock
 ```
 
-**Modal remote GPU (explicit profile):**
-
+**Modal remote GPU (default profile):**
 ```bash
 pip install -e ".[deploy]" && modal token new
 sandbox runbook show serve        # the full lifecycle script (prewarm → deploy → point → verify → teardown)
@@ -259,27 +253,26 @@ sandbox runbook show serve        # the full lifecycle script (prewarm → deplo
 export MODAL_VLLM_MODEL=Qwen/Qwen3.5-9B MODAL_VLLM_GPU=L4 MODAL_VLLM_API_TOKEN=$(openssl rand -hex 24)
 modal run deploy/modal_vllm.py::download_model && modal deploy deploy/modal_vllm.py
 export VLLM_BASE_URL=https://<ws>--sandbox-vllm-serve.modal.run/v1 VLLM_API_KEY=$MODAL_VLLM_API_TOKEN
-sandbox health --profile modal-vllm && sandbox run start --config … --job-mode modal
+sandbox health && sandbox run start --config … --job-mode modal
 ```
 
 **Local Ollama (offline opt-out):**
-
 ```bash
 SANDBOX_PROFILE=ollama sandbox up -d --compose-profile ollama
 sandbox pull-models --profile ollama && sandbox health --profile ollama \
   && sandbox pilot --local --profile ollama
 ```
 
-**Provider notes:** the default is `openrouter`; `modal-vllm`, `ollama`, `vllm-local`,
-`vllm-remote`, `llamacpp` and `lmstudio` are explicit
+**Provider notes:** the default is `modal-vllm`; `ollama`, `vllm-local`,
+`vllm-remote`, `llamacpp`, `lmstudio` and `openrouter` are explicit
 alternatives. `sandbox profiles` marks the active default, and `--profile`
 after the subcommand always wins.
 
 ## 12. Verification
 
 ```bash
-.venv/bin/python -m pytest -q tests/test_provider_credentials.py -n 0 --no-cov  # focused offline check; full suite in CI
-sandbox health --profile modal-vllm   # after the serve runbook: provider reachable, exit 0 (Langfuse/Phoenix are reported, not gated)
+.venv/bin/python -m pytest -q        # network-free; live LLM tests need SANDBOX_LOCAL_LLM=1
+sandbox health                       # after the serve runbook: provider reachable, exit 0 (Langfuse/Phoenix are reported, not gated)
 ```
 
 ## 13. Troubleshooting (DMR-058 CLI sweep findings)
@@ -293,4 +286,4 @@ sandbox health --profile modal-vllm   # after the serve runbook: provider reacha
 | `sandbox tunnel up --profile X` cannot connect | Check the SSH host, port, and credentials for profile `X` (see §2) |
 | `run status --config …` demands `--run-id` | fixed (DMR-058): `--config` resolves the run_id; still passes an explicit `--run-id` to override |
 | `sandbox up` prints a Python traceback | fixed (DMR-058): compose/ollama/ssh failures are one-line errors, exit 1 |
-| `fetch-deps` wiped part of `vendor/` | fixed (DMR-058): layout-aware + validates before touching the tracked tree; an empty or misdetected workspace package now also refuses the refresh |
+| `fetch-deps` wiped part of `vendor/` | fixed (DMR-058): layout-aware + validates before touching the tracked tree |

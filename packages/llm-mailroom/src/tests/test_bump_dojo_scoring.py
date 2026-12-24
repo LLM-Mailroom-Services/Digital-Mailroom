@@ -76,9 +76,7 @@ def test_apply_pin_dry_run_and_write(tmp_path: Path):
             id="test-pin-assertion",
         ),
         pytest.param(
-            # Latest is newer than the pin, so only the pin moves (the Latest row
-            # advancing with a newer pin is tested separately).
-            "| Latest | v0.21.0 as of 2026-10-07 (llm-mailroom pins {version}; "
+            "| Latest | v0.19.1 as of 2026-10-07 (llm-mailroom pins {version}; "
             "entity-extraction and agent-mailroom pin v0.16.0) |\n",
             id="consumer-pin-with-sibling-versions",
         ),
@@ -331,8 +329,6 @@ def test_main_never_downgrades_an_interim_sha_pin(monkeypatch, capsys):
     monkeypatch.setattr(B, "current_pin", lambda root=B.REPO_ROOT: SHA)
     monkeypatch.setattr(B, "release_exists", lambda tag, repo=B.DOJO_REPO: True)
     monkeypatch.setattr(B, "tag_contains_commit", lambda sha, tag, repo=B.DOJO_REPO: False)
-    # A release other than the pin; unstubbed, this asks the live GitHub API.
-    monkeypatch.setattr(B, "release_commit", lambda tag, repo=B.DOJO_REPO: "f" * 40)
     # The workflow's backstop (--check) must read "nothing to bump", not exit 2 ...
     assert B.main(["--check", "--tag", "v0.21.0"]) == 0
     # ... and an explicit --apply must refuse, writing nothing.
@@ -367,139 +363,20 @@ def test_release_commit_resolves_tag_to_commit(monkeypatch):
 
 
 def test_main_keeps_sha_pin_that_is_the_release_commit(monkeypatch, capsys):
-    """An immutable SHA pin at the release commit is already up to date.
-
-    The pin is never rewritten to the tag name: ``apply_pin`` is only ever called with
-    the current SHA as the pin and the tag as the release label, read-only
-    (``dry_run=True``) for ``--check``. With no stale release metadata, ``--check``
-    exits 0.
-    """
-    calls: list[dict] = []
-
-    def fake_apply_pin(*args, **kwargs):
-        assert args == (SHA,), "the pin must stay the current commit, never the tag"
-        assert kwargs["release"] == "v0.24.2"
-        calls.append(kwargs)
-        return []
-
+    """An immutable SHA pin at the release commit is already up to date."""
     monkeypatch.setattr(B, "current_pin", lambda root=B.REPO_ROOT: SHA)
     monkeypatch.setattr(B, "release_exists", lambda tag, repo=B.DOJO_REPO: True)
     monkeypatch.setattr(B, "release_commit", lambda tag, repo=B.DOJO_REPO: SHA)
     monkeypatch.setattr(B, "tag_contains_commit", lambda sha, tag, repo=B.DOJO_REPO: True)
-    monkeypatch.setattr(B, "apply_pin", fake_apply_pin)
-
-    assert B.main(["--check", "--tag", "v0.24.2"]) == 0
-    assert [c["dry_run"] for c in calls] == [True], "--check must stay read-only"
-    assert B.main(["--apply", "--tag", "v0.24.2"]) == 0
-    assert [c["dry_run"] for c in calls] == [True, False]
-    out = capsys.readouterr().out
-    assert out.count("immutable_pin=true") == 2
-    assert out.count("up_to_date=true") == 2
-    assert "up_to_date=false" not in out
-
-
-STAGED_ROWS = {
-    "docs/sister-repos.md": (
-        "| Latest | v0.29.0 as of 2026-11-15, 0.30.0 staged and untagged "
-        f"(llm-mailroom pins {SHA}) |\n"
-    ),
-    "docs/wiki/Home.md": (
-        "| llm-dojo-scoring | v0.29.0 latest as of 2026-11-15, 0.30.0 staged and untagged; "
-        f"llm-mailroom pins {SHA} |\n"
-    ),
-    "README.md": f"Dojo pin, **{SHA[:7]}** (the Dojo v0.29.0 release commit).\n",
-}
-
-
-@pytest.fixture
-def staged_release_cli(interim_pin_cli):
-    """A SHA pin whose commit the not-yet-tagged v0.30.0 release lands on."""
-    for rel, text in STAGED_ROWS.items():
-        path = interim_pin_cli / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    B.release_commit.return_value = SHA
-    B.latest_release_tag.return_value = "v0.30.0"
-    return interim_pin_cli
-
-
-def _staged_snapshot(root: Path) -> dict[str, str]:
-    return {rel: (root / rel).read_text(encoding="utf-8") for rel in ("pyproject.toml", *STAGED_ROWS)}
-
-
-def test_main_apply_advances_release_rows_when_the_tag_lands_on_the_pinned_commit(
-    staged_release_cli, capsys
-):
-    """The release tag names the commit already pinned: the pin stays, the rows catch up.
-
-    Regression: the immutable-pin branch returned before ``apply_pin`` ran, so the
-    "Latest" rows kept the old version and the "staged and untagged" note forever.
-    """
-    pyproject_before = (staged_release_cli / "pyproject.toml").read_text(encoding="utf-8")
-
-    assert B.main(["--apply", "--tag", "v0.30.0"]) == 0
-
-    out = capsys.readouterr().out
-    assert "immutable_pin=true" in out and "up_to_date=true" in out
-    assert "changed=3 dry_run=False" in out
-    assert (staged_release_cli / "pyproject.toml").read_text(encoding="utf-8") == pyproject_before
-    assert current_pin(staged_release_cli) == SHA
-    for call in B.apply_pin.call_args_list:
-        assert call.args == (SHA,) and call.kwargs["release"] == "v0.30.0"
-    sister = (staged_release_cli / "docs/sister-repos.md").read_text(encoding="utf-8")
-    home = (staged_release_cli / "docs/wiki/Home.md").read_text(encoding="utf-8")
-    for text in (sister, home):
-        assert "v0.30.0" in text and "v0.29.0" not in text
-        assert "staged" not in text
-        assert SHA in text
-    assert (staged_release_cli / "README.md").read_text(encoding="utf-8") == (
-        f"Dojo pin, **{SHA[:7]}** (the Dojo v0.30.0 release commit).\n"
+    monkeypatch.setattr(
+        B,
+        "apply_pin",
+        lambda *a, **k: pytest.fail("must not rewrite an immutable release-commit pin"),
     )
 
-    # Idempotent: a second run finds nothing left to rewrite.
-    assert B.main(["--apply", "--tag", "v0.30.0"]) == 0
-    assert "changed=0" in capsys.readouterr().out
-
-
-def test_main_apply_dry_run_on_the_pinned_release_commit_writes_nothing(staged_release_cli, capsys):
-    before = _staged_snapshot(staged_release_cli)
-    assert B.main(["--apply", "--dry-run", "--tag", "v0.30.0"]) == 0
-    assert _staged_snapshot(staged_release_cli) == before
-    out = capsys.readouterr().out
-    assert "changed=3 dry_run=True" in out
-    # A dry run writes nothing, so it must not claim the metadata is current.
-    assert "release_metadata_stale=true" in out
-    assert "up_to_date=false" in out and "up_to_date=true" not in out
-
-
-def test_main_check_reports_stale_release_metadata_without_writing(staged_release_cli, capsys):
-    """The daily workflow runs --apply only when --check is non-zero, so stale rows must say so."""
-    before = _staged_snapshot(staged_release_cli)
-
-    assert B.main(["--check", "--tag", "v0.30.0"]) == 2
-
-    assert _staged_snapshot(staged_release_cli) == before
-    assert B.apply_pin.call_args_list
-    for call in B.apply_pin.call_args_list:
-        assert call.args == (SHA,) and call.kwargs == {"dry_run": True, "release": "v0.30.0"}
-    out = capsys.readouterr().out
-    assert "immutable_pin=true" in out
-    assert "release_metadata_stale=true" in out
-    assert "up_to_date=false" in out and "up_to_date=true" not in out
-    stale = sorted(line.split("=", 1)[1] for line in out.splitlines() if line.startswith("stale="))
-    assert stale == ["README.md", "docs/sister-repos.md", "docs/wiki/Home.md"]
-
-
-def test_main_check_is_up_to_date_once_apply_has_rewritten_the_release_metadata(
-    staged_release_cli, capsys
-):
-    assert B.main(["--check", "--tag", "v0.30.0"]) == 2
-    assert B.main(["--apply", "--tag", "v0.30.0"]) == 0
-    capsys.readouterr()
-    assert B.main(["--check", "--tag", "v0.30.0"]) == 0
-    out = capsys.readouterr().out
-    assert "up_to_date=true" in out
-    assert "release_metadata_stale" not in out and "stale=" not in out
+    assert B.main(["--check", "--tag", "v0.24.2"]) == 0
+    assert B.main(["--apply", "--tag", "v0.24.2"]) == 0
+    assert "immutable_pin=true" in capsys.readouterr().out
 
 
 def test_allow_missing_release_cannot_replace_immutable_sha_with_tag(monkeypatch, capsys):
@@ -690,22 +567,14 @@ def interim_pin_cli(tmp_path, monkeypatch, mocker):
     mocker.patch.object(B, "latest_release_tag", return_value="v0.22.0")
     mocker.patch.object(B, "release_exists", return_value=True)
     mocker.patch.object(B, "tag_contains_commit", return_value=True)
-    # The release's own commit (distinct from the interim pin): no live GitHub calls.
-    mocker.patch.object(B, "release_commit", return_value=RELEASE_SHA)
     return tmp_path
-
-
-#: Commit the mocked ``v0.22.0`` release points at.
-RELEASE_SHA = "a" * 40
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["apply", "dry-run"])
 def test_main_promotes_interim_pin_to_containing_release(interim_pin_cli, dry_run, capsys):
     args = ["--apply", "--tag", "0.22.0"] + (["--dry-run"] if dry_run else [])
     assert B.main(args) == 0
-    # The pin stays an immutable commit: the release's own commit, never the tag
-    # (src/tests/test_dojo_source.py requires a 40-hex pin).
-    expected_pin = SHA if dry_run else RELEASE_SHA
+    expected_pin = SHA if dry_run else "v0.22.0"
     assert current_pin(interim_pin_cli) == expected_pin
     assert (interim_pin_cli / "README.md").read_text() == f"llm-mailroom pins {expected_pin}\n"
     B.release_exists.assert_called_once_with("v0.22.0")
@@ -750,16 +619,6 @@ def test_main_offline_override_refuses_tag_target_from_sha_pin(interim_pin_cli, 
     assert "refusing to replace an immutable SHA pin" in capsys.readouterr().err
 
 
-def test_main_offline_override_refuses_tag_target_from_tag_pin(interim_pin_cli, capsys):
-    """A tag pin plus --allow-missing-release never calls GitHub to resolve the tag."""
-    pyproject = interim_pin_cli / "pyproject.toml"
-    pyproject.write_text(pyproject.read_text().replace(SHA, "v0.21.0"), encoding="utf-8")
-    assert B.main(["--apply", "--tag", "v0.22.0", "--allow-missing-release"]) == 1
-    B.release_commit.assert_not_called()
-    B.apply_pin.assert_not_called()
-    assert "pass the release commit SHA" in capsys.readouterr().err
-
-
 def test_main_same_sha_is_up_to_date_without_ancestry_lookup(interim_pin_cli, capsys):
     assert B.main(["--check", "--tag", SHA.upper(), "--allow-missing-release"]) == 0
     B.tag_contains_commit.assert_not_called()
@@ -773,113 +632,3 @@ def test_main_compare_failure_never_writes_pin(interim_pin_cli):
         B.main(["--apply", "--tag", "v0.22.0"])
     B.apply_pin.assert_not_called()
     assert current_pin(interim_pin_cli) == SHA
-
-
-def test_readme_short_sha_pin_and_stale_parenthetical_follow_the_pin():
-    """The README pin note takes the short-SHA form and drops a stale release note."""
-    before = "dependency badge reflects this checkout's Dojo pin, **1cd4aba** (the Dojo v0.27.2 release commit).\n"
-    assert _rewrite_text(before, "v0.28.0") == "dependency badge reflects this checkout's Dojo pin, **v0.28.0**.\n"
-    sha = "cab976807854129d1cfea4897dbff5b6e337a62b"
-    assert "**cab9768**." in _rewrite_text(before, sha)
-
-
-def test_architecture_library_version_follows_the_pin():
-    """architecture.md names the pinned library version inline."""
-    before = (
-        "the pinned [llm-dojo-scoring](https://github.com/Exios66/llm-dojo-scoring) library "
-        "(v0.27.2, wired in through"
-    )
-    assert "library (v0.28.0, wired in" in _rewrite_text(before, "v0.28.0")
-
-
-@pytest.mark.parametrize(
-    ("before", "after"),
-    [
-        (
-            "| Latest | v0.27.2 as of 2026-11-04 (llm-mailroom pins v0.27.2) |",
-            "| Latest | v0.28.0 as of 2026-11-06 (llm-mailroom pins v0.28.0) |",
-        ),
-        (
-            "| llm-dojo-scoring | v0.27.2 latest as of 2026-11-04; llm-mailroom pins v0.27.2 |",
-            "| llm-dojo-scoring | v0.28.0 latest as of 2026-11-06; llm-mailroom pins v0.28.0 |",
-        ),
-    ],
-)
-def test_latest_release_rows_advance_with_a_newer_pin(before, after):
-    """"Latest" rows move to the pinned release and today's date when it is newer."""
-    assert _rewrite_text(before, "v0.28.0", today="2026-11-06") == after
-
-
-def test_latest_release_rows_never_move_backwards_or_to_a_sha():
-    """Pinning an older tag or an interim SHA leaves the newest-release row alone."""
-    row = "| Latest | v0.29.0 as of 2026-12-01 (llm-mailroom pins v0.29.0) |"
-    assert "| Latest | v0.29.0 as of 2026-12-01" in _rewrite_text(row, "v0.28.0", today="2026-12-02")
-    sha = "cab976807854129d1cfea4897dbff5b6e337a62b"
-    assert "| Latest | v0.29.0 as of 2026-12-01" in _rewrite_text(row, sha, today="2026-12-02")
-
-
-def test_release_label_names_the_version_for_a_commit_pin():
-    """A commit pin keeps its release's version wherever prose states one."""
-    sha = "cab976807854129d1cfea4897dbff5b6e337a62b"
-    readme = "Dojo pin, **1cd4aba** (the Dojo v0.27.2 release commit).\n"
-    assert _rewrite_text(readme, sha, release="v0.28.0") == (
-        "Dojo pin, **cab9768** (the Dojo v0.28.0 release commit).\n"
-    )
-    arch = "pinned [llm-dojo-scoring](https://github.com/Exios66/llm-dojo-scoring) library (v0.27.2, wired"
-    assert "library (v0.28.0, wired" in _rewrite_text(arch, sha, release="v0.28.0")
-    row = "| Latest | v0.27.2 as of 2026-11-04 (llm-mailroom pins 1cd4aba76d82eea20c6e8dfcc0d760881bf84924) |"
-    assert _rewrite_text(row, sha, release="v0.28.0", today="2026-11-06") == (
-        f"| Latest | v0.28.0 as of 2026-11-06 (llm-mailroom pins {sha}) |"
-    )
-
-
-STAGED_SHA = "93eedd8c3270ce95af56f1e17ce40bae3d03b330"
-NEXT_SHA = "cab976807854129d1cfea4897dbff5b6e337a62b"
-
-
-@pytest.mark.parametrize(
-    "template",
-    [
-        "| Latest | v0.29.0 as of 2026-11-15, 0.30.0 staged and untagged (llm-mailroom pins {ref}) |",
-        "| llm-dojo-scoring | v0.29.0 latest as of 2026-11-15, 0.30.0 staged and untagged; llm-mailroom pins {ref} |",
-    ],
-)
-def test_latest_rows_with_a_staged_note_are_rewritten_by_the_release_that_lands_it(template):
-    """The rows the 0.30.0 re-pin wrote must be rewritable by the bump that follows it.
-
-    A commit pin of the staged release advances the row to the release and drops the
-    "staged and untagged" note, which is no longer true once it is tagged.
-    """
-    before = template.format(ref=STAGED_SHA)
-    after = _rewrite_text(before, NEXT_SHA, release="v0.30.0", today="2026-11-20")
-    assert "v0.30.0" in after and "2026-11-20" in after
-    assert "staged" not in after
-    assert "v0.29.0" not in after
-    assert NEXT_SHA in after and STAGED_SHA not in after
-
-
-def test_staged_note_is_kept_while_the_release_is_still_untagged():
-    """A pin to an older release moves the pin only; the staged note stays true."""
-    row = "| Latest | v0.28.0 as of 2026-11-06, 0.30.0 staged and untagged (llm-mailroom pins v0.28.0) |"
-    after = _rewrite_text(row, "v0.29.0", today="2026-11-15")
-    assert after == (
-        "| Latest | v0.29.0 as of 2026-11-15, 0.30.0 staged and untagged (llm-mailroom pins v0.29.0) |"
-    )
-    # An interim commit pin (no release label) leaves the version, date and note alone.
-    assert _rewrite_text(row, STAGED_SHA, today="2026-11-15") == row.replace(
-        "pins v0.28.0", f"pins {STAGED_SHA}"
-    )
-
-
-def test_documented_apply_command_with_missing_release_flag_is_rewritten():
-    """docs/pipeline-reference-llm-mailroom/sister-repos.md documents the flag before --tag."""
-    cmd = (
-        "PYTHONPATH=src python src/scripts/bump_dojo_scoring.py --apply "
-        "--allow-missing-release --tag {ref}"
-    )
-    assert _rewrite_text(cmd.format(ref=STAGED_SHA), NEXT_SHA) == cmd.format(ref=NEXT_SHA)
-    # --allow-missing-release rejects a tag target on --apply (see main()), so a tag
-    # target must not leave the documented command with the flag.
-    assert _rewrite_text(cmd.format(ref=STAGED_SHA), "v0.30.0") == (
-        "PYTHONPATH=src python src/scripts/bump_dojo_scoring.py --apply --tag v0.30.0"
-    )

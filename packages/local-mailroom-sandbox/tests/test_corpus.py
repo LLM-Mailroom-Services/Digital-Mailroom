@@ -7,7 +7,6 @@ import json
 import pytest
 
 from mailroom_sandbox.corpus import (
-    CorpusRefusal,
     _normalize_subclass,
     _stable_key,
     load_hf_rows,
@@ -97,22 +96,6 @@ def test_content_sha_mismatch_raises(tmp_path):
     src = _rows_fixture(tmp_path, rows)
     with pytest.raises(ValueError):
         prepare_subset(DatasetSpec(local_path=src), tmp_path / "x.jsonl")
-
-
-@pytest.mark.parametrize("provider", ["file", "huggingface"])
-@pytest.mark.parametrize("keep_raw", [False, True])
-def test_truth_rows_refuses_duplicate_normalized_ids(tmp_path, monkeypatch, provider, keep_raw):
-    from mailroom_sandbox import corpus
-
-    rows = [{"id": "d1", "doc_text": "one", "expected": "contract"},
-            {"document_id": "d1", "doc_text": "two", "expected": "correspondence"}]
-    if provider == "file":
-        spec = DatasetSpec(local_path=_write_fixture(tmp_path, rows))
-    else:
-        spec = DatasetSpec(revision=FAMILY_HF_REVISION)
-        monkeypatch.setattr(corpus, "load_hf_rows", lambda spec: rows)
-    with pytest.raises(ValueError, match="duplicate document id: 'd1'"):
-        corpus.truth_rows(spec, ["d1"], keep_raw=keep_raw)
 
 
 def test_select_rows_buckets_deterministic():
@@ -266,57 +249,6 @@ def test_load_hf_rows_merges_and_verifies(monkeypatch, tmp_path):
         assert r["expected"] in {"insurance_claim", "contract"}
         assert r["doc_text"]
         assert r["source_revision"] == FAMILY_HF_REVISION
-
-
-def test_load_hf_rows_reads_the_cache_when_the_tree_cannot_be_listed(monkeypatch, tmp_path):
-    """A pinned sha with cached shards loads offline (HF_HUB_OFFLINE=1 / no network)."""
-    import huggingface_hub
-
-    _stub_hub(monkeypatch, tmp_path)
-    cached = huggingface_hub.hf_hub_download
-    calls = []
-
-    def offline(*a, **k):
-        raise OSError("offline mode is enabled")
-
-    def local_only(repo, filename, revision=None, repo_type=None, **kw):
-        calls.append(kw.get("local_files_only"))
-        return cached(repo, filename, revision=revision, repo_type=repo_type)
-
-    monkeypatch.setattr(huggingface_hub, "list_repo_files", offline)
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", local_only)
-    rows = load_hf_rows(DatasetSpec(provider="huggingface", revision=FAMILY_HF_REVISION))
-    assert len(rows) == 3
-    assert calls and all(calls)
-
-
-@pytest.mark.parametrize("config", ["", "ground_truth", "default"])
-def test_load_hf_rows_offline_refuses_an_uncached_ground_truth_shard(monkeypatch, tmp_path, config):
-    """Offline, a cached default shard without its ground_truth shard is refused, not read blind."""
-    import huggingface_hub
-
-    _stub_hub(monkeypatch, tmp_path)
-    cached = huggingface_hub.hf_hub_download
-
-    def default_only(repo, filename, revision=None, repo_type=None, **kw):
-        if "ground_truth" in filename:
-            raise FileNotFoundError(filename)
-        return cached(repo, filename, revision=revision, repo_type=repo_type)
-
-    monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", default_only)
-    with pytest.raises(CorpusRefusal, match="not in the local cache"):
-        load_hf_rows(DatasetSpec(provider="huggingface", revision=FAMILY_HF_REVISION, config=config))
-
-
-def test_load_hf_rows_offline_refuses_a_moving_revision(monkeypatch, tmp_path):
-    import huggingface_hub
-
-    _stub_hub(monkeypatch, tmp_path)
-    monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
-    monkeypatch.setattr("mailroom_sandbox.corpus._resolve_revision", lambda repo, rev: "main")
-    with pytest.raises(OSError):
-        load_hf_rows(DatasetSpec(provider="huggingface", revision="main"))
 
 
 def test_normalize_rows_maps_hub_gt_fields(monkeypatch, tmp_path):
@@ -711,89 +643,3 @@ def test_single_class_bucket_draws_are_nested():
     assert len(d20) == 20 and len(d50) == 50 and len(d100) == 100
     assert d20 <= d50 <= d100
     assert all(i.startswith("d") for i in d100)
-
-
-def test_normalize_keeps_control_labels_and_unscores_a_bundle_class():
-    frag = {"id": "CAL-cut-a", "doc_text": "Part of a", "expected_doc_class": "contract", "expected_subclass": "x",
-            "expected_document_form": "fragment_or_excerpt", "control": "cut", "derived_from": ["DOC-a"],
-            "class_label_scored": True}
-    join = {**frag, "id": "CAL-join-a-b", "expected_document_form": "multiple_documents", "control": "join",
-            "derived_from": ["DOC-a", "DOC-b"], "class_label_scored": False}
-    plain = {"id": "DOC-c", "doc_text": "Whole", "expected_doc_class": "contract", "expected_subclass": "x"}
-    f, j, p = normalize_rows([frag, join, plain])
-    assert {k: f[k] for k in ("expected_document_form", "control", "derived_from", "class_label_scored")} == {
-        "expected_document_form": "fragment_or_excerpt", "control": "cut", "derived_from": ["DOC-a"],
-        "class_label_scored": True}
-    assert f["expected_doc_class"] == "contract"
-    # a bundle has no one true class: no truth class (so SHF-007 leaves it unscored), placeholders kept
-    assert j["expected_doc_class"] is None and j["expected_subclass"] is None
-    assert (j["placeholder_doc_class"], j["placeholder_subclass"]) == ("contract", "x")
-    assert not set(p) & {"control", "class_label_scored", "placeholder_doc_class"}
-
-
-def test_renormalizing_a_locked_bundle_keeps_its_placeholders():
-    join = {"id": "CAL-join-a-b", "doc_text": "A then B", "expected_doc_class": "contract", "expected_subclass": "x",
-            "expected_document_form": "multiple_documents", "control": "join", "derived_from": ["DOC-a", "DOC-b"],
-            "class_label_scored": False}
-    (locked,) = normalize_rows([join])
-    (again,) = normalize_rows([locked])  # a locked dataset reused as local JSONL input
-    assert again["expected_doc_class"] is None and again["expected_subclass"] is None
-    assert (again["placeholder_doc_class"], again["placeholder_subclass"]) == ("contract", "x")
-
-
-def _contract(i: int, cuad: dict, **fields) -> dict:
-    return {"id": f"k{i}", "filename": f"k{i}.txt", "doc_text": f"contract {i}", "expected": "contract",
-            "expected_subclass": "service", "expected_fields": {"cuad_clause_labels": cuad, **fields}}
-
-
-def test_field_label_fallback_draws_contracts_without_cuad_truth(tmp_path, monkeypatch):
-    """task_gt_min_field_labels: an empty-CUAD contract qualifies on the labels its overlay gives it."""
-    import mailroom_sandbox.corpus as corpus
-
-    gold = {"Agreement Date": ["May 1, 2005"]}
-    rows = [_contract(0, gold), _contract(1, {}),
-            _contract(2, {}, parties=["Acme Corp"]),
-            _contract(3, {}, parties=["Acme Corp"], agreement_date="2005-05-01")]
-    src = _rows_fixture(tmp_path, rows)
-
-    def drawn(**kw):
-        dest = tmp_path / "d.jsonl"
-        prov = prepare_subset(DatasetSpec(local_path=src, require_task_gt=True, **kw), dest)
-        return {json.loads(line)["id"] for line in dest.read_text().splitlines() if line}, prov
-
-    ids, prov = drawn()
-    assert ids == {"k0"} and "task_gt_field_label_rows" not in prov  # the strict rule is unchanged
-    ids, prov = drawn(task_gt_min_field_labels=2)
-    assert ids == {"k0", "k3"}
-    assert prov["task_gt_field_label_rows"] == {"eligible": 1, "drawn": 1}
-    assert drawn(task_gt_min_field_labels=1)[0] == {"k0", "k2", "k3"}
-
-    # The count reads the spec's own label overlay, applied to copies: k1 qualifies only through it,
-    # and the drawn row takes the overlay once, after the draw.
-    real = corpus.apply_label_overlays
-    calls = []
-
-    def overlay(chosen, meta, **kw):
-        calls.append([r["id"] for r in chosen])
-        for r in chosen:
-            if r["id"] == "k1":
-                r["expected_fields"] = {**r["expected_fields"], "parties": ["B"], "governing_law": "New York"}
-        return real(chosen, meta, **kw)
-
-    monkeypatch.setattr(corpus, "apply_label_overlays", overlay)
-    ids, prov = drawn(task_gt_min_field_labels=2)
-    assert ids == {"k0", "k1", "k3"} and prov["task_gt_field_label_rows"] == {"eligible": 2, "drawn": 2}
-    assert calls[0] == ["k1", "k2", "k3"]  # only the empty-CUAD contracts, before the draw
-
-
-def test_field_label_fallback_refuses_without_shf016(monkeypatch):
-    """Without SHF-016 a CUAD-empty contract scores on CUAD only: the draw refuses, never falls back."""
-    import pytest
-
-    import mailroom_sandbox.corpus as corpus
-    from mailroom_sandbox import scoring_hotfixes as sh
-
-    real = sh.enabled
-    monkeypatch.setattr(sh, "enabled", lambda fid: False if fid == "SHF-016" else real(fid))
-    with pytest.raises(ValueError, match="SHF-016"):
-        corpus.field_labelled_ids([_contract(1, {})], {}, object(), 2)

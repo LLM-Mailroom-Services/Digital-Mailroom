@@ -154,20 +154,16 @@ def schema_keys_for(doc_type: str, doc_subclass: str | None = None) -> frozenset
     registry errors propagate; pipeline schema lookup errors use fallbacks.
     """
     resolved = str(doc_type or "").strip()
-    if "corporate_record" in resolved and doc_subclass:
+    if resolved == "corporate_record" and doc_subclass:
         from llm_dojo_scoring.corporate_record_schema import entity_field_types
 
-        return _FALLBACK_SCHEMA_KEYS["corporate_record"] | frozenset(entity_field_types(doc_subclass))
+        return _FALLBACK_SCHEMA_KEYS[resolved] | frozenset(entity_field_types(doc_subclass))
     try:
         from schemas.documents import get_extraction_schema
 
         model = get_extraction_schema(resolved)
         if model is not None:
-            from mailroom_sandbox import schema_extensions
-
-            # A sandbox schema extension is a requested field, not an extra key.
-            return (frozenset(model.model_fields) | frozenset(schema_extensions.field_types(resolved))) - {
-                "confidence", "reasoning"}
+            return frozenset(model.model_fields) - {"confidence", "reasoning"}
     except Exception:
         pass
     if resolved in _FALLBACK_SCHEMA_KEYS:
@@ -278,7 +274,7 @@ def _pydantic_valid(
     can be loaded. Corporate registry and core schema lookup errors outside
     the import guard propagate.
     """
-    if "corporate_record" in str(doc_type or "").strip() and doc_subclass:
+    if str(doc_type or "").strip() == "corporate_record" and doc_subclass:
         from llm_dojo_scoring.corporate_record_schema import entity_field_types
 
         # The core Pydantic model ignores extension keys. Their source schema
@@ -307,18 +303,7 @@ def _pydantic_valid(
     if model is None:
         return None
     try:
-        model_payload = dict(payload)
-        # Dojo permits null for inapplicable corporate list fields; the legacy
-        # core Pydantic model requires lists. Both representations mean empty.
-        if "corporate_record" in str(doc_type or "").strip() and doc_subclass:
-            from llm_dojo_scoring.schemas.corporate_record_schema import corporate_record_json_schema
-
-            properties = corporate_record_json_schema(doc_subclass)["properties"]
-            for key in ("signatories", "keywords"):
-                allowed = properties[key].get("type", [])
-                if key in model_payload and model_payload[key] is None and "null" in allowed:
-                    model_payload[key] = []
-        model.model_validate(model_payload)
+        model.model_validate(dict(payload))
         return True
     except Exception:
         return False
@@ -356,7 +341,7 @@ def assess_extraction_payload(
             # known schema (or unknown doc type → any dict that parsed).
             schema_valid = bool(payload) and (not keys or not extra or set(public) & keys)
         else:
-            schema_valid = bool(typed) and ("corporate_record" not in str(doc_type or "").strip() or not extra)
+            schema_valid = bool(typed)
     elif payload is not None and parse_error:
         # Flagged parse_error: never schema_valid, even if a dict remains.
         schema_valid = False

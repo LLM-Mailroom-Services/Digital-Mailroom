@@ -20,12 +20,12 @@ INSTALL = (
 )
 BADGES = (
     "python-3.11%2B-blue",
-    "LangGraph-14--node%20state%20machine-4C8CBF",
+    "LangGraph-13--node%20state%20machine-4C8CBF",
     "LLM-OpenRouter%20%7C%20Ollama%20%7C%20vLLM-8A2BE2",
     "tracing-Langfuse%20%7C%20Braintrust%20%7C%20Phoenix-F5A623",
     "storage-SQLite--first-lightgrey",
     f"dojo-{pin_label(current_pin(REPO))}-6f42c1",
-    "release-v0.9.3-2EA043",
+    "release-v0.9.1-2EA043",
     "contributor-Exios66-blue",
     "contributor-grantmooslin-blue",
     "org-LLM--Mailroom--Services-24292F",

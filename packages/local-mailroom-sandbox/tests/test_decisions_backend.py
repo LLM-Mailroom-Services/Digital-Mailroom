@@ -16,73 +16,6 @@ def test_decisions_model_detection():
     assert not db.is_decisions_model(None)
 
 
-@pytest.mark.parametrize("model", ["typesafe/jev-1.14", "typesafe/jev-1.13", "liquid/d1.2", "upstage/solar-decide",
-                                   "google/gemini-decision-1", "perplexity/pplx-decider-v1.2",
-                                   "typesafe/jev-1.14-20261014"])
-def test_catalog_models_are_decisions_models(model):
-    assert db.is_decisions_model(model)
-
-
-@pytest.mark.parametrize("model", ["typesafe/jev-router", "~typesafe/jev-latest", "typesafe/jev-latest",
-                                   "~liquid/d1-latest", "openai/gpt-6-luna-decisions-latest", "qwen/qwen3.7-flash",
-                                   "typesafe/jev-9.9", "", "jev-1.13.0"])
-def test_chat_models_aliases_and_unknown_ids_are_refused(model):
-    assert not db.is_decisions_model(model)
-
-
-@pytest.mark.parametrize("model", [f"{DECISIONS}:nitro", f"{DECISIONS}:floor", "typesafe/jev-1.14:nitro",
-                                   "perplexity/pplx-decider-v1.3:free"])      # the last is itself listed with its variant
-def test_a_variant_suffix_is_accepted_on_a_listed_id(model):
-    assert db.is_decisions_model(model)
-    assert not db.decision_model(f"{DECISIONS}:nitro")                       # lookup stays exact: a variant is never priced as its base
-
-
-@pytest.mark.parametrize("model", ["~typesafe/jev-latest:free", "typesafe/jev-latest:free", "~typesafe/jev-1.14:nitro",
-                                   "openai/gpt-6-luna-decisions-latest:nitro", "typesafe/jev-router:nitro",
-                                   "openai/gpt-6-luna:nitro", f"{DECISIONS}:", ":nitro", "typesafe/jev-9.9:free"])
-def test_aliases_and_unlisted_ids_stay_refused_with_a_variant(model):
-    assert not db.is_decisions_model(model)
-
-
-def test_a_variant_reviewer_freezes_but_an_alias_variant_does_not():
-    from mailroom_sandbox.context_fit import decision_document_chars
-
-    room = decision_document_chars(1_050_000)
-    spec = ReviewerSpec(backend="decisions", model=f"{DECISIONS}:nitro", questions="reviewer_decisions_v4.1.0",
-                        classes={"contract": 0.78}, max_input_chars=room)
-    assert spec.model == f"{DECISIONS}:nitro"
-    assert spec.max_input_chars == room
-    assert db.decision_model(f"{DECISIONS}:nitro") is None  # a variant is still not priced as its base
-    with pytest.raises(ValueError, match="Decisions-API model"):
-        ReviewerSpec(backend="decisions", model="~typesafe/jev-latest:free", questions="reviewer_decisions_v2",
-                     classes={"contract": 0.78})
-
-
-def test_jev_through_openrouter_decisions_freezes_but_the_router_does_not():
-    spec = ReviewerSpec(backend="decisions", model="typesafe/jev-1.14", questions="reviewer_decisions_v2",
-                        classes={"contract": 0.78})
-    assert spec.model == "typesafe/jev-1.14"
-    with pytest.raises(ValueError, match="Decisions-API model"):
-        ReviewerSpec(backend="decisions", model="typesafe/jev-router", questions="reviewer_decisions_v2",
-                     classes={"contract": 0.78})
-    with pytest.raises(ValueError, match="Decisions-API model"):
-        ReviewerSpec(backend="decisions", model="~typesafe/jev-latest", questions="reviewer_decisions_v2",
-                     classes={"contract": 0.78})
-
-
-def test_a_catalog_model_cannot_ride_a_chat_backend():
-    with pytest.raises(ValueError, match="backend decisions"):
-        ReviewerSpec(backend="local", model="typesafe/jev-1.14", classes={"contract": 0.78})
-
-
-def test_catalog_file_lists_pinned_decision_models_only():
-    catalog = db.decision_catalog()
-    assert "openai/gpt-6-luna-decisions" in catalog
-    assert not [m for m in catalog if m.startswith("~") or m.endswith("-latest")]
-    for row in catalog.values():
-        assert "/api/alpha/decisions" in row["endpoints"] and row["prompt"] >= 0
-
-
 def test_chat_model_cannot_be_the_decision_reviewer_by_default():
     with pytest.raises(ValueError, match="allow_chat_model"):
         ReviewerSpec(backend="api", model="openai/gpt-6-luna", classes={"contract": 0.9})
@@ -98,17 +31,6 @@ def test_decisions_model_needs_decisions_backend_and_questions():
         ReviewerSpec(backend="decisions", model=DECISIONS)
     spec = ReviewerSpec(backend="decisions", model=DECISIONS, questions="reviewer_decisions_v1")
     assert spec.classes == {}
-    from mailroom_sandbox.decision_backends import classify_window_chars
-
-    room = db.decision_window_chars(DECISIONS)
-    raised = ReviewerSpec(backend="decisions", model=DECISIONS, questions="reviewer_decisions_v4.1.0",
-                          max_input_chars=room)
-    assert raised.model_dump()["max_input_chars"] == room
-    assert classify_window_chars({"max_input_chars": 1_000_000}, room) == room
-    assert classify_window_chars({"max_input_chars": 1_000_000}, None) == 1_000_000
-    with pytest.raises(ValueError, match="exceeds"):
-        ReviewerSpec(backend="decisions", model=DECISIONS, questions="reviewer_decisions_v4.1.0",
-                     max_input_chars=room + 1)
     # Old reviewer blocks dump (and hash) exactly as before.
     assert ReviewerSpec(backend="jev", model="jev-1.13.0", classes={"contract": 0.9}).model_dump() == {
         "backend": "jev", "model": "jev-1.13.0", "classes": {"contract": 0.9}}
@@ -197,53 +119,6 @@ def test_live_reviewer_uses_the_activated_decisions_reviewer_from_a_worker_threa
     assert seen == {"model": DECISIONS, "n": 6, "cap": 120000}
 
 
-def test_decisions_usage_keeps_a_reported_cache_split():
-    from mailroom_sandbox.job import usage_capture as uc
-    from pipeline.limits import reset_run_usage
-
-    reset_run_usage()
-    uc.reset_usage()
-    db._record_usage(DECISIONS, {
-        "input_tokens": 1000, "output_tokens": 0, "cost": 0.01,
-        "prompt_tokens_details": {"cached_tokens": 400, "cache_write_tokens": 20},
-    })
-    note = uc.provider_calls()[0]
-    assert note["prompt"] == 1000 and note["completion"] == 0
-    assert note["cached"] == 400 and note["cache_write"] == 20
-    assert note["cost"] == pytest.approx(0.01)
-
-
-def test_activated_backend_sends_the_run_document_window(monkeypatch):
-    """The graph calls the backend activate() registers, so the run window has to be on it."""
-    from agents.decision_backend import get_decision_backend, register_decision_backend
-
-    from mailroom_sandbox.context_fit import decision_document_chars
-    from mailroom_sandbox.runtime import activate
-
-    room = decision_document_chars(1_050_000)
-    seen: dict[str, int] = {}
-
-    def fake_decide(text, *, model, questions, max_input_chars, qset=None, handoff=None):
-        seen["cap"] = max_input_chars
-        return {"doc_type": "contract", "doc_subclass": None, "confidence": 0.9}
-
-    monkeypatch.setattr(db, "decide", fake_decide)
-    previous = get_decision_backend()
-    try:
-        activate("ollama", load_env_file=False, reviewer=ReviewerSpec(
-            backend="decisions", model=DECISIONS, questions="reviewer_decisions_v4.1.0",
-            classes={"contract": 0.5}, max_input_chars=room,
-        ))
-        backend = get_decision_backend()
-        assert backend is not None
-        backend("AGREEMENT " * 20, ["contract"], {"contract": []})
-        assert seen["cap"] == room
-        assert seen["cap"] > 1_000_000  # above the question set's own cap
-    finally:
-        register_decision_backend(previous)
-        activate("ollama", load_env_file=False)
-
-
 def test_zero_output_tokens_are_still_recorded():
     """A Decisions call has no output tokens; the run's usage must still count its input.
 
@@ -255,19 +130,6 @@ def test_zero_output_tokens_are_still_recorded():
     db._record_usage(DECISIONS, {"input_tokens": 1234, "output_tokens": 0})
     summary = usage_summary()
     assert summary["prompt_tokens"] == 1234 and summary["calls"] == 1
-
-
-@pytest.mark.parametrize("bad", [float("inf"), float("nan"), "text"], ids=["inf", "nan", "text"])
-def test_an_unreadable_decisions_token_count_is_recorded_as_zero_not_raised(bad):
-    """``after_call`` has already priced this reply (at least its reservation) by the time it is recorded.
-
-    Raising here would fail a document whose answer arrived, and its retry would bill the call again."""
-    from pipeline.limits import reset_run_usage, usage_summary
-
-    reset_run_usage()
-    db._record_usage(DECISIONS, {"input_tokens": bad, "output_tokens": 7})
-    summary = usage_summary()
-    assert summary["prompt_tokens"] == 0 and summary["completion_tokens"] == 7 and summary["calls"] == 1
 
 
 def test_marker_subclass_takes_the_first_marker_in_order():
@@ -450,7 +312,7 @@ TAXONOMY = {
 }
 
 
-@pytest.mark.parametrize("stem", ["reviewer_decisions_v3.1.0", "reviewer_decisions_v3.2.0"])
+@pytest.mark.parametrize("stem", ["reviewer_decisions_v3.1.0"])
 @pytest.mark.parametrize("cls", sorted(TAXONOMY))
 def test_question_set_offers_every_taxonomy_subclass(stem, cls):
     block = db.load_question_set(stem)["subclass"][cls]
@@ -465,47 +327,6 @@ def test_taxonomy_table_matches_the_vendored_mailroom():
     assert set(TAXONOMY["correspondence"]) == set(inv.CORRESPONDENCE_TYPES)
 
 
-def test_v4_1_matches_the_classification_node_and_keeps_4_0_2_elsewhere():
-    """4.1.0 is the handoff-free sorter set aligned to sorter_condensed_v5 / sorter_guide.
-
-    Only the class and subclass criteria the production classifier states, and 4.0.2 got
-    wrong or omitted, change. document_form, abstain and the subclass gate stay 4.0.2.
-    """
-    old, new = db.load_question_set("reviewer_decisions_v4.0.2"), db.load_question_set("reviewer_decisions_v4.1.0")
-    assert new["version"] == "4.1.0"
-    assert not new.get("handoff")
-    corp = new["subclass"]["corporate_record"]["criteria"]
-    assert "never board_resolution" in corp["bylaws"]
-    assert "bylaw" not in corp["board_resolution"].lower()
-    assert "amendments are appended" in corp["articles_of_incorporation"]
-    assert "never rights_instrument" in corp["officer_certificate"]
-    assert "unit purchase option" in corp["rights_instrument"]
-    assert "asset purchase" in new["subclass"]["contract"]["criteria"]["supply"]
-    assert "termination" in new["subclass"]["contract"]["criteria"]["consulting"]
-    assert "arbitration demand" in new["subclass"]["correspondence"]["markers"]["demand"]
-    assert "unit purchase option" in new["doc_type"]["criteria"]["contract"]
-    assert "bylaws, never board_resolution" in new["subclass"]["corporate_record"]["instructions"]
-    for key in ("document_form", "abstain", "subclass_gate", "human_forms", "max_input_chars"):
-        assert new[key] == old[key]
-    # The request shape is unchanged: same question names, same option keys.
-    assert set(db.decision_questions(new)) == set(db.decision_questions(old))
-
-
-def test_v3_2_files_a_bylaw_amendment_under_bylaws():
-    """3.2.0 changes only the bylaws and board_resolution meanings: a bylaw amendment is bylaws,
-    never board_resolution (mailroom-dataset v10 corpus rule C)."""
-    old, new = db.load_question_set("reviewer_decisions_v3.1.0"), db.load_question_set("reviewer_decisions_v3.2.0")
-    crit = new["subclass"]["corporate_record"]["criteria"]
-    assert "amendment" in crit["bylaws"].lower() and "never board_resolution" in crit["bylaws"]
-    assert "bylaw" not in crit["board_resolution"].lower()
-    assert new["version"] == "3.2.0"
-    for key in ("bylaws", "board_resolution"):
-        old["subclass"]["corporate_record"]["criteria"].pop(key)
-        new["subclass"]["corporate_record"]["criteria"].pop(key)
-    old.pop("version"), new.pop("version")
-    assert old == new
-
-
 def test_v3_1_asks_insurance_liability_and_workers_comp():
     q = db.decision_questions(db.load_question_set("reviewer_decisions_v3.1.0"))
     options = set(q["subclass__insurance_claim"]["criteria"])
@@ -514,9 +335,7 @@ def test_v3_1_asks_insurance_liability_and_workers_comp():
 
 def test_saved_sorter_targets_are_consistent():
     """The patched targets (scripts/patch_sorter_handoff.py) never change the sorter input and
-    only correct a label on two sources, or by rule C (a title naming an amendment to the bylaws,
-    corrected to bylaws, the one deterministic rule that needs no reviewer), or by a user decision
-    on a named document (patch_sorter_handoff.USER_DECISIONS)."""
+    only correct a label on two sources."""
     import json
 
     from mailroom_sandbox.paths import repo_root
@@ -532,14 +351,7 @@ def test_saved_sorter_targets_are_consistent():
             assert r["sorter_doc_type"] == raw[r["id"]]["sorter_doc_type"]
             assert r["target_status"] in {"label", "label_normalized", "corrected", "unannotated", "ambiguous", "disputed"}
             if r["target_status"] == "corrected":
-                by_rule_c = any(e.startswith("rule C:") for e in r["target_evidence"])
-                by_user = any(e.startswith("user decision ") for e in r["target_evidence"])
-                assert by_rule_c or by_user or any("Decisions reviewer agrees" in e for e in r["target_evidence"])
-                if by_rule_c:
-                    assert r["label_doc_class"] == "corporate_record"
-                    assert (r["target_doc_class"], r["target_subclass"]) == ("corporate_record", "bylaws")
-                if by_user:
-                    assert r["id"] in ("DOC-cce54a03af3b1c4a", "DOC-8b2aaa4b6ea655be")  # USER_DECISIONS
+                assert any("Decisions reviewer agrees" in e for e in r["target_evidence"])
             if r["target_status"] == "unannotated":
                 assert r["target_doc_class"] == "merger_agreement" and r["target_subclass"] is None
                 assert r["use_for_class"] and not r["use_for_subclass"]
@@ -585,133 +397,3 @@ def test_api_reviewer_may_share_the_sorter_model_on_a_calibration_run_only():
     assert _api_reviewer_errors(RunSpec(task="sorter_reviewer", **common)) == []
     errs = _api_reviewer_errors(RunSpec(task="pipeline", **common))
     assert any("different model from the sorter" in e for e in errs)
-
-
-# --- card-shaped digit runs (#305 slice 100) ------------------------------------------------
-# OpenRouter's Decisions endpoint refuses a request whose document holds a card-shaped number
-# (403 "Request blocked by content filter: [CREDIT_CARD]"). Synthetic property-claim IBANs
-# ("IBAN: VLT00 8812 3456 7890 1234") tripped it on 7 of 8 documents; the refusal parked or
-# blinded the reviewer. Such numbers carry no classification signal, so they are masked first.
-
-@pytest.mark.parametrize("raw, masked", [
-    ("IBAN: VLT00 8812 3456 7890 1234 end", "IBAN: VLT00 #### #### #### #### end"),
-    ("card 4111-1111-1111-1111.", "card ####-####-####-####."),
-    ("tail 8812 3456 7890 1234 567", "tail #### #### #### #### ###"),
-])
-def test_card_shaped_numbers_are_masked(raw, masked):
-    assert db.mask_card_numbers(raw) == masked
-
-
-@pytest.mark.parametrize("text", [
-    "Date of Loss 2026-04-06, Date of Report 2026-04-07",
-    "Claim 268371333 policy PZ-PBI-6586132718 invoice 44928173",
-    "phone +1 555 123 4567, total $984.00",
-    "ref 12345678901234567890123",  # longer than any card number
-    "https://www.sec.gov/Archives/edgar/data/1528467/000152846712000004/x.htm",  # accession number
-    "Notice ID: 4111111111111111",  # an unbroken run passed the filter and may be an extracted field
-])
-def test_other_numbers_are_kept(text):
-    assert db.mask_card_numbers(text) == text
-
-
-def test_decide_masks_card_numbers_before_posting(monkeypatch):
-    sent = {}
-
-    def post(url, json, timeout, headers):
-        sent.update(json)
-        return _v3_response()
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
-    monkeypatch.setattr("httpx.post", post)
-    monkeypatch.setattr(db, "_record_usage", lambda model, usage: None)
-    qset = db.load_question_set("reviewer_decisions_v3.0.0")
-    db.decide("IBAN: VLT00 8812 3456 7890 1234", model=DECISIONS, questions=db.decision_questions(qset),
-              qset=qset, handoff=None, max_input_chars=1000)
-    assert sent["state"]["document"] == "IBAN: VLT00 #### #### #### ####"
-
-
-def test_decide_extraction_masks_card_numbers_before_posting(monkeypatch):
-    sent = {}
-
-    def fake_post(body, *, timeout, attempts):
-        sent.update(body)
-        return {"answers": {}, "usage": {}}
-
-    recorded = []
-    monkeypatch.setattr(db, "_post_decision", fake_post)
-    monkeypatch.setattr(db, "_record_usage", lambda model, usage, agent=None: recorded.append(agent))
-    monkeypatch.setattr(db, "gate_questions", lambda qset, doc_type, subclass: {})
-    handoff = {"doc_type": "insurance_claim",
-               "fields": {"iban": "VLT00 8812 3456 7890 1234", "claim_id": "CLM-2026-000123"},
-               "notes": ["paid to 8812-3456-7890-1234"]}
-    db.decide_extraction("IBAN: VLT00 8812 3456 7890 1234", handoff, model=DECISIONS, qset={"version": "t"})
-    assert sent["state"]["document"] == "IBAN: VLT00 #### #### #### ####"
-    sent_handoff = sent["state"]["extraction_handoff"]
-    assert sent_handoff["fields"] == {"iban": "VLT00 #### #### #### ####", "claim_id": "CLM-2026-000123"}
-    assert sent_handoff["notes"] == ["paid to ####-####-####-####"]
-    assert handoff["fields"]["iban"] == "VLT00 8812 3456 7890 1234"  # the caller's handoff is untouched
-    assert recorded == [db.EXTRACTION_GATE]
-
-
-def test_post_decision_counts_returned_calls_against_the_document_ceiling(monkeypatch):
-    """A 200 from the Decisions transport counts in the document scope like any other call.
-
-    Transport-error retries stay uncounted (the request returned nothing); ``attempts``
-    bounds them and ``record_failed_request`` ledgers the unknown spend."""
-    from mailroom_sandbox.job import api_budget, call_guard
-
-    class Resp:
-        status_code = 200
-        text = ""
-
-        @staticmethod
-        def json():
-            return {"model": DECISIONS, "answers": {}, "usage": {}}
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
-    monkeypatch.setattr("httpx.post", lambda *a, **k: Resp())
-    call_guard.arm(api_budget.ApiBudget(1000.0, 0.10, 0.0, [DECISIONS]), ceiling=1)
-    with call_guard.document() as doc:
-        db._post_decision({}, timeout=1, attempts=3)
-        assert doc["calls"] == 1
-        with pytest.raises(Exception, match="per-document ceiling"):
-            db._post_decision({}, timeout=1, attempts=3)
-    assert doc["refused"].startswith("call refused")
-
-
-def test_jev_request_is_recorded(monkeypatch):
-    """The Jev call records its prompt once and hands the same prompt to the agent."""
-    import random
-    import sys
-    import types
-
-    from mailroom_sandbox.job import read_ranges
-
-    rng = random.Random(5)
-    doc = "\n\n".join(f"Section {i}. " + rng.randbytes(40).hex() for i in range(20))
-    seen: dict = {}
-
-    class Picked:
-        doc_type = "contract"
-        doc_subclass = None
-
-    class Result:
-        output = Picked()
-        response = types.SimpleNamespace(provider_details={})
-
-    class FakeAgent:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def run_sync(self, prompt):
-            seen["prompt"] = prompt
-            return Result()
-
-    monkeypatch.setitem(sys.modules, "pydantic_ai", types.SimpleNamespace(Agent=FakeAgent))
-    backend = db.jev_backend("jev-1.13.0", max_input_chars=600)
-    out: list[dict] = []
-    with read_ranges.document("d1", doc, out.append):
-        backend(doc, ["contract", "memo"], {})
-    assert seen["prompt"] == doc[:600]
-    assert len(out) == 1 and out[0]["agent"] == "jev"
-    assert out[0]["ranges"] == [[0, 600]]

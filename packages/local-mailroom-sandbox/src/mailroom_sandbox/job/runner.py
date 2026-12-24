@@ -9,21 +9,19 @@ existing public eval runner at whole-run granularity.
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from typing import Any
 
-from mailroom_sandbox import console_log
 from mailroom_sandbox.eval import experiment_log
 from mailroom_sandbox.eval import runners as eval_runners  # noqa: F401
-from mailroom_sandbox.job.checkpoint import RunStore, refuse_rescore_execution, utc_now
+from mailroom_sandbox.job.checkpoint import RunStore, utc_now
 from mailroom_sandbox.job.metrics import lock_dataset_provenance, record_from_run, routed_gpu_fleet
 from mailroom_sandbox.eval.prompt_provenance import (
     resolve_logged_prompt_version,
     stamp_prompt_provenance,
 )
-from mailroom_sandbox.job.otel import current_context, job_span, record_span
+from mailroom_sandbox.job.otel import current_context, job_span
 from mailroom_sandbox.job.usage_capture import (
     merge_item_metrics,
     usage_from_pipeline,
@@ -122,61 +120,6 @@ def _score(task: str, expected: list[str], predicted: list[str]) -> dict[str, An
     return sc.score_classification(expected, predicted)
 
 
-ERRORED_PREDICTION = "__errored__"
-
-
-def _scored_pairs(task: str, expected: list[str], predicted: list[str], ok_by_index: dict[int, bool],
-                  n_rows: int) -> dict[str, Any]:
-    """Per-item run scores, dual reported (``docs/scoring-hotfixes.md``).
-
-    Raw (DMR-049 F4): only completed, ok rows are scored, so a failed row leaves the denominator,
-    and labels compare exactly.
-    SHF-005: a failed row is scored as a wrong prediction (``__errored__``), so timeouts and
-    parse failures cannot raise the accuracy; the raw value stays under ``raw_dojo``.
-    SHF-006/007: labels compare case-, hyphen- and whitespace-folded (``agents._fold``), as the
-    isolated sorter eval scores them, and a row with no truth class is left out and counted under
-    ``n_no_truth`` instead of scoring every answer wrong.
-    """
-    from mailroom_sandbox import scoring_hotfixes as sh
-    from mailroom_sandbox.eval.agents import _fold
-
-    ok_pairs = [(expected[i], predicted[i]) for i in range(n_rows)
-                if ok_by_index.get(i, False) and predicted[i] != ""]
-    raw_scores = _score(task, [e for e, _ in ok_pairs], [p for _, p in ok_pairs]) if ok_pairs else {}
-    on = sh.current_ids()
-    used: set[str] = set()
-    pairs = [(expected[i], predicted[i] if ok_by_index.get(i, False) and predicted[i] != "" else ERRORED_PREDICTION)
-             for i in range(n_rows)]
-    if "SHF-005" not in on:
-        pairs = [(e, p) for e, p in pairs if p != ERRORED_PREDICTION]
-    n_no_truth = 0
-    # SHF-006 and SHF-007 both define the no-truth drop (a row with no truth class is left out and
-    # counted), so either one turns it on; only SHF-007 folds the labels. Each is named in
-    # ``used`` when it is on and moved the score (docs/scoring-hotfixes.md).
-    drop_no_truth = bool(on & {"SHF-006", "SHF-007"})
-    if drop_no_truth:
-        kept = [(e, p) for e, p in pairs if str(e or "").strip()]
-        n_no_truth = len(pairs) - len(kept)
-        if "SHF-007" in on:
-            folded = [(_fold(e), p if p == ERRORED_PREDICTION else _fold(p)) for e, p in kept]
-            if folded != kept:
-                used.add("SHF-007")
-        else:
-            folded = kept
-        if n_no_truth:
-            used.update(on & {"SHF-006", "SHF-007"})
-        pairs = folded
-    fixed = _score(task, [e for e, _ in pairs], [p for _, p in pairs]) if pairs else {}
-    n_errored = sum(1 for _, p in pairs if p == ERRORED_PREDICTION)
-    if n_errored:
-        used.add("SHF-005")
-    if not used:
-        return sh.merge_dual(raw_scores, raw_scores, [])
-    fixed["n_errored_scored_wrong"] = n_errored
-    fixed["n_no_truth"] = n_no_truth
-    return sh.merge_dual(raw_scores, fixed, sorted(used))
-
-
 def _task_defaults(store: RunStore) -> dict[str, Any]:
     lock = store.read_lock() or {}
     return lock.get("job", {})
@@ -225,7 +168,6 @@ def _run_whole_run(
     model: str | None,
     profile: str | None,
     on_event: Any = None,
-    tracer: Any = None,
 ) -> dict[str, Any]:
     """Delegate a whole-run task to the existing public eval runner.
 
@@ -289,7 +231,6 @@ def _run_whole_run(
     max_wall = _max_wall_seconds(store)
     cost_cap = _cost_cap_usd(store)
     api_budget = _api_budget(store)
-    longest_first = bool(_task_defaults(store).get("longest_first"))
     gpu = _lock_gpu(store)
     replicas = _lock_replicas(store)
     gpu_fleet = _lock_fleet(store)
@@ -303,10 +244,9 @@ def _run_whole_run(
     startup_total = len(locked_rows or [])
     if target and task == "specialist" and locked_rows:
         startup_total = len(primary.rows_for_class(locked_rows, target))
-    prior_items = store.load_items()
     store.write_checkpoint(state="running", cursor=0, total=startup_total, remote=None)
     # The watchers time the SORTING stage from the latest start/resume.
-    store.append_event("resume" if prior_items else "start", task=task)
+    store.append_event("resume" if store.load_items() else "start", task=task)
 
     def _progress(done: int, total: int, ok: int, errors: int) -> None:
         store.write_checkpoint(state="running", cursor=done, total=total, remote=None)
@@ -318,57 +258,12 @@ def _run_whole_run(
             except Exception as exc:  # noqa: BLE001
                 _log.warning("on_event callback raised — --watch may stop updating: %s", exc)
 
-    # Whole-run tasks learn a document's timing only when it finishes: record its
-    # job.item span (and the pipeline's finished graph nodes as job.node children)
-    # then, under the caller's job.run span. A no-op without a tracer.
-    spans = _WholeRunSpans(tracer, current_context(tracer), task=task)
-    # Item ids already in items.jsonl, read once; row callbacks run on the main thread.
-    persisted: set[Any] = {i.get("item_id") for i in prior_items}
-    # S1: a resume replays every document an earlier attempt persisted (its stored answer is scored again,
-    # with no model call), so the delegates run and bill only the rest. A delegate that ignores ``replay``
-    # still re-runs a persisted row: that second bill has no item row and is kept as an event (once per attempt).
-    replay = {i["item_id"]: i for i in prior_items
-              if i.get("item_id") is not None and eval_runners.replayable(i)}
-    rebilled: set[Any] = set(persisted)
-    # Error rows a resume runs again: the new row replaces each one (see _persist_isolated_items).
-    failed_rows: set[Any] = {i["item_id"] for i in prior_items if i.get("item_id") is not None
-                             and not eval_runners.replayable(i)}
-
-    echo = console_log.DocEcho(store.run_id, api_budget)
-
-    def _row_sink(entry: dict[str, Any]) -> None:
-        already = entry.get("id") in persisted
-        error = entry.get("error") or (entry.get("score") or {}).get("parse_error")
-        if _persist_isolated_items(store, [entry], seen=persisted, rebilled=rebilled, failed=failed_rows):
-            spans.item(entry)
-        if entry.get("replayed"):
-            return  # replayed from items.jsonl: no new answer to echo (progress still moves)
-        echo(entry.get("id"), ok=not error, done=len(persisted), total=startup_total, row=entry,
-             error=error, rerun=already)
-
-    def _node_sink(record: dict[str, Any]) -> None:
-        store.append_node(record)
-        spans.node(record)
-
-    # Read-range records go to the run store only: never to spans or Langfuse. ``None`` turns
-    # recording off (``job.trace_reads: false``).
-    _trace_reads = _task_defaults(store).get("trace_reads", True) is not False
-    _read_sink = store.append_read if _trace_reads else None
-    _text_sink = store.write_doc_text if _trace_reads else None
-    # Every prompt the run sends (system text, output schema, Decisions questions, user-message
-    # edges) goes to prompts.jsonl for the floor, under the same switch as the read ranges.
-    from mailroom_sandbox.job import prompt_capture
-
-    prompt_capture.activate(store.append_prompt if _trace_reads else None,
-                            seen=store.prompt_text_hashes() if _trace_reads else None)
-
     def _isolated(agent: str, rows: list[dict[str, Any]] | None, progress: Any = None, **extra: Any) -> dict[str, Any]:
         return eval_runners.run_isolated_eval(
             agent,
             rows=rows,
             cold_boot_seconds=cold_boot_seconds,
             concurrency=concurrency,
-            longest_first=longest_first,
             max_wall_seconds=max_wall,
             cost_cap_usd=cost_cap,
             api_budget=api_budget,
@@ -376,9 +271,8 @@ def _run_whole_run(
             replicas=replicas,
             gpu_fleet=gpu_fleet,
             progress_cb=progress or _progress,
-            row_cb=_row_sink,
+            row_cb=lambda entry: _persist_isolated_items(store, [entry]),
             score_metadata=score_metadata,
-            replay=replay,
             **{**kwargs, **extra},
         )
 
@@ -422,15 +316,10 @@ def _run_whole_run(
                     "scores": {},
                 }
         elif task == "pipeline":
-            # job.max_retries and job.fail_fast apply per document: one that still raises after its
-            # retries is an error row carrying its billed usage, and only fail_fast stops the run on it.
             result = eval_runners.run_pipeline_eval(
-                connected=True, rows=locked_rows, replay=replay,
-                max_retries=_max_retries(store), fail_fast=_fail_fast(store), record_failures=True,
-                retry_billed=bool(_task_defaults(store).get("retry_billed_documents", False)),
-                row_cb=_row_sink,
-                progress_cb=_progress, node_cb=_node_sink, read_cb=_read_sink, text_cb=_text_sink,
-                max_wall_seconds=max_wall,
+                connected=True, rows=locked_rows,
+                row_cb=lambda entry: _persist_isolated_items(store, [entry]),
+                progress_cb=_progress, node_cb=store.append_node, max_wall_seconds=max_wall,
                 cost_cap_usd=cost_cap, api_budget=api_budget, gpu=gpu, replicas=replicas,
                 gpu_fleet=gpu_fleet, concurrency=concurrency, **kwargs)
         elif task == "extract":
@@ -451,7 +340,6 @@ def _run_whole_run(
                 rows=locked_rows,
                 cold_boot_seconds=cold_boot_seconds,
                 concurrency=concurrency,
-                longest_first=longest_first,
                 max_wall_seconds=max_wall,
                 cost_cap_usd=cost_cap,
                 api_budget=api_budget,
@@ -459,9 +347,8 @@ def _run_whole_run(
                 replicas=replicas,
                 gpu_fleet=gpu_fleet,
                 progress_cb=_progress,
-                row_cb=_row_sink,
+                row_cb=lambda entry: _persist_isolated_items(store, [entry]),
                 score_metadata=score_metadata,
-                replay=replay,
                 **kwargs,
             )
         elif task in _agent_task_names():
@@ -472,7 +359,6 @@ def _run_whole_run(
                 rows=locked_rows,
                 cold_boot_seconds=cold_boot_seconds,
                 concurrency=concurrency,
-                longest_first=longest_first,
                 max_wall_seconds=max_wall,
                 cost_cap_usd=cost_cap,
                 api_budget=api_budget,
@@ -480,43 +366,29 @@ def _run_whole_run(
                 replicas=replicas,
                 gpu_fleet=gpu_fleet,
                 progress_cb=_progress,
-                row_cb=_row_sink,
+                row_cb=lambda entry: _persist_isolated_items(store, [entry]),
                 score_metadata=score_metadata,
-                replay=replay,
                 **kwargs,
             )
         else:
             raise ValueError(f"task {task!r} is not runnable")
     except Exception as exc:  # noqa: BLE001
-        prompt_capture.deactivate()
-        # Documents that raised have no item row, so record their spans here.
-        spans.flush_unfinished(f"{type(exc).__name__}: {str(exc)[:512]}")
-        # Keep the documents already saved visible: the cursor is the persisted item
-        # count, not 0/0 (resume_cursor() would otherwise report a drift on resume).
-        saved = len(persisted)
-        saved_ok = sum(bool(i.get("ok")) for i in store.load_items()) if saved else 0
         store.write_checkpoint(
             state="failed",
-            cursor=saved,
-            total=max(startup_total, saved),
+            cursor=0,
+            total=0,
             last_error={"type": "whole-run", "message": f"{type(exc).__name__}: {str(exc)[:512]}", "at": utc_now(), "retryable": False},
         )
-        store.append_event("failed", "error", cursor=saved, last_error=str(exc)[:512])
+        store.append_event("failed", "error", cursor=0, last_error=str(exc)[:512])
         # SAND-089: a document that raised has no item row (a resume re-runs it), but its
         # billed tokens must still count against the API ceiling of a resumed run.
         if failed_usage := getattr(exc, "sandbox_failed_usage", None):
             from mailroom_sandbox.job.api_budget import FAILED_USAGE_EVENT
 
             store.append_event(FAILED_USAGE_EVENT, "warning", **failed_usage)
-        # The document that raised counts once: as its error row when it has one (pipeline
-        # record_failures), else as one more than the error rows.
-        unrecorded = 0 if getattr(exc, "sandbox_recorded", False) else 1
-        return {"state": "failed", "task": task, "error": str(exc)[:512], "cursor": saved,
-                "total": max(startup_total, saved), "ok": saved_ok, "errors": saved - saved_ok + unrecorded}
+        return {"state": "failed", "task": task, "error": str(exc)[:512], "ok": 0, "errors": 1}
 
-    prompt_capture.deactivate()
-    _persist_isolated_items(store, result.get("rows") if isinstance(result, dict) else None, seen=persisted,
-                            rebilled=rebilled, failed=failed_rows)
+    _persist_isolated_items(store, result.get("rows") if isinstance(result, dict) else None)
     scores = result.get("scores") or {}
     # The delegated runner reports how many rows it actually processed; fall
     # back to the locked dataset length when the runner has no n.
@@ -555,21 +427,11 @@ def _run_whole_run(
         record.setdefault("run_id", store.run_id)
     items = store.load_items()
     ok_items = [item for item in items if item.get("ok")]
-    engine_errors = [_engine_error(item) for item in ok_items]
-    if items and all((item.get("score") or {}).get("parse_error") or err
-                     for item, err in zip(ok_items, engine_errors)):
-        # Live-or-loud: nothing usable came back, whether the rows errored, every
-        # answer was unparseable, or the pipeline failed soft on every document
-        # (a missing key routes each one to review as ok). Same doctrine as the
-        # per-item path.
+    if items and all((item.get("score") or {}).get("parse_error") for item in ok_items):
+        # Live-or-loud: nothing usable came back, whether the rows errored or
+        # every answer was unparseable. The same doctrine as the per-item path.
         failed = next((item for item in items if not item.get("ok")), items[0])
-        engine_error = next((err for err in engine_errors if err), None)
-        if failed.get("error"):
-            message = str(failed["error"])
-        elif engine_error:
-            message = f"every document hit an engine error, e.g. {engine_error}"
-        else:
-            message = "every document's answer failed to parse"
+        message = str(failed.get("error") or "every document's answer failed to parse")
         last_error = {"type": "item", "message": message[:512], "at": utc_now(),
                       "item_id": failed.get("item_id"), "retryable": False}
         store.write_checkpoint(state="failed", cursor=processed, total=processed, remote=None, last_error=last_error)
@@ -581,9 +443,6 @@ def _run_whole_run(
     from mailroom_sandbox.job.dated_reports import maybe_write_run_reports
 
     maybe_write_run_reports(store, scores=scores if isinstance(scores, dict) else None)
-    from mailroom_sandbox.report_campaigns import maybe_build_campaign_reports
-
-    maybe_build_campaign_reports(store)
     from mailroom_sandbox.job.grid_cards import maybe_write_card
 
     maybe_write_card(store, scores=scores if isinstance(scores, dict) else None)
@@ -626,29 +485,12 @@ def _cost_cap_usd(store: RunStore) -> float | None:
 def _api_budget(store: RunStore):
     """SAND-089: the run's API token budget, seeded with tokens already spent.
 
-    That is every persisted item plus every paid call without an item row: a document that raised
-    (``FAILED_USAGE_EVENT``) and a document a resume billed again (``RERUN_USAGE_EVENT``).
+    That is every persisted item plus every document that raised after a paid call
+    (recorded as a ``FAILED_USAGE_EVENT``; it has no item row).
     """
-    from mailroom_sandbox.job import call_guard
     from mailroom_sandbox.job.api_budget import budget_for, usage_records
 
-    lock = store.read_lock() or {}
-    budget = budget_for(lock, usage_records(store))
-    # rb1 R01: the same budget bounds every API call while documents run (run_job disarms).
-    call_guard.arm(budget, call_guard.ceiling_for(lock))
-    return budget
-
-
-def _persist_unreported_charges(store: RunStore) -> None:
-    """S2: keep the armed budget's charges for failed, possibly billed requests, so a resume counts them."""
-    from mailroom_sandbox.job import call_guard
-    from mailroom_sandbox.job.api_budget import UNREPORTED_CHARGE_EVENT
-
-    budget = call_guard.current_budget()
-    usd = float(getattr(budget, "unreported_usd", 0.0) or 0.0) if budget is not None else 0.0
-    if usd > 0:
-        store.append_event(UNREPORTED_CHARGE_EVENT, "warning", kind="unreported_charge", unreported_usd=round(usd, 6))
-        budget.unreported_usd = 0.0  # written once, even if the guard is disarmed later than expected
+    return budget_for(store.read_lock() or {}, usage_records(store))
 
 
 def _max_wall_seconds(store: RunStore) -> int | None:
@@ -714,30 +556,6 @@ def _lock_mock(store: RunStore, default: bool) -> bool:
     return bool(_task_defaults(store).get("mock", default))
 
 
-def _refuse_mock_override(store: RunStore, mock: bool | None) -> None:
-    """Refuse ``mock=True`` on a live lock that registers Decisions-API models.
-
-    Activation builds the locked extraction gate and closed-field resolver from the lock's own
-    ``job.mock``, so a mock override would still call the Decisions API while skipping the API
-    budget. A mock run of such a spec is preflighted with ``job.mock: true`` instead.
-
-    Also refuse a live override (``mock=False``) of a mock oracle-routing pipeline lock
-    (``job.blind_routing: false``): activation reads oracle routing from the lock, so the live
-    graph would receive the ground truth (llm-mailroom #207). Preflight refuses such a live spec.
-    """
-    lock = store.read_lock() or {}
-    effective_mock = _lock_mock(store, False) if mock is None else bool(mock)
-    if (not effective_mock and lock.get("task") == "pipeline"
-            and (lock.get("job") or {}).get("blind_routing") is False):
-        raise ValueError("this lock routes on the ground truth (job.blind_routing: false), which only a mock "
-                         "run may do; a live run must be blind: preflight a spec without blind_routing: false")
-    if not mock or _lock_mock(store, False):
-        return
-    if lock.get("extraction_gate") or (lock.get("decision_slots") or {}).get("resolver"):
-        raise ValueError("this lock calls Decisions-API models (extraction_gate or decision_slots.resolver) "
-                         "and is not a mock run; a mock override would still call them: preflight a job.mock spec")
-
-
 def _fingerprint(store: RunStore) -> str:
     rows = store.dataset_rows()
     if not rows:
@@ -761,16 +579,9 @@ def _apply_prompt_overrides(store: RunStore) -> None:
 
 
 def _lock_gpu(store: RunStore) -> str | None:
-    """Modal GPU class from the lock's engine.modal block (e.g. ``L4``).
-
-    #266: only a GPU engine actually bills one — every engine spec carries the
-    default ``ModalSpec(gpu="L4")`` block, so an engine that never touches a
-    GPU (``openrouter``) must not declare the default class.
-    """
+    """Modal GPU class from the lock's engine.modal block (e.g. ``L4``)."""
     engine = (store.read_lock() or {}).get("engine") or {}
     if not isinstance(engine, dict):
-        return None
-    if engine.get("kind") not in ("modal-vllm", "vllm-local", "vllm-remote"):
         return None
     modal = engine.get("modal") or {}
     if isinstance(modal, dict) and modal.get("gpu"):
@@ -778,223 +589,33 @@ def _lock_gpu(store: RunStore) -> str | None:
     return None
 
 
-class _WholeRunSpans:
-    """After-the-fact ``job.item`` / ``job.node`` spans for whole-run tasks.
-
-    ``node`` may be called from pipeline worker threads; ``item`` runs on the
-    main thread once a document is persisted. Finished and failed nodes are
-    buffered per document and emitted as children of that document's item span.
-    ``flush_unfinished`` closes documents that raised (they have no item row).
-    """
-
-    def __init__(self, tracer: Any, parent: Any, *, task: str) -> None:
-        import threading
-
-        self.tracer, self.parent, self.task = tracer, parent, task
-        self._lock = threading.Lock()
-        self._nodes: dict[str, list[dict[str, Any]]] = {}
-
-    def node(self, record: dict[str, Any]) -> None:
-        if self.tracer is None or record.get("status") not in {"done", "error"}:
-            return
-        with self._lock:
-            self._nodes.setdefault(str(record.get("doc")), []).append(record)
-
-    def item(self, entry: dict[str, Any]) -> None:
-        if self.tracer is None:
-            return
-        try:
-            self._emit(entry)
-        except Exception as exc:  # noqa: BLE001 — tracing never fails a paid run
-            _log.warning("whole-run span emit failed for %s: %s", entry.get("id"), exc)
-
-    def flush_unfinished(self, error: str) -> None:
-        """Emit a failed job.item for every document that reported nodes but never finished."""
-        if self.tracer is None:
-            return
-        with self._lock:
-            pending = list(self._nodes)
-        for doc in pending:
-            try:
-                self._emit({"id": doc, "error": error}, finished=False)
-            except Exception as exc:  # noqa: BLE001 — tracing never fails a paid run
-                _log.warning("whole-run span emit failed for %s: %s", doc, exc)
-
-    def _emit(self, entry: dict[str, Any], *, finished: bool = True) -> None:
-        item_id = str(entry.get("id"))
-        latency_ms = float(entry.get("latency_ms") or 0.0)
-        with self._lock:
-            nodes = self._nodes.pop(item_id, [])
-        timed = [n for n in nodes if n.get("ts")]
-        starts = [int((float(n["ts"]) - float(n.get("ms") or 0) / 1000.0) * 1e9) for n in timed]
-        if isinstance(entry.get("finished_at_ns"), int) and isinstance(entry.get("started_at_ns"), int):
-            # The evaluator's own execution window: excludes the wait before main-thread scoring.
-            start_ns, end_ns = entry["started_at_ns"], entry["finished_at_ns"]
-        else:
-            # No window reported: a finished document ends now; one that raised ends at its last node.
-            end_ns = time.time_ns() if finished or not timed else max(int(float(n["ts"]) * 1e9) for n in timed)
-            start_ns = end_ns - int(latency_ms * 1e6)
-            if starts:
-                start_ns = min(start_ns, *starts)
-        pred = entry.get("pred") if isinstance(entry.get("pred"), dict) else {}
-        score = entry.get("score") if isinstance(entry.get("score"), dict) else {}
-        error = entry.get("error")
-        attrs: dict[str, Any] = {
-            "item_id": item_id,
-            "task": self.task,
-            "job.ok": not error and not score.get("parse_error"),
-            "job.error": str(error)[:512] if error else None,
-            "job.latency_ms": latency_ms,
-            "gen_ai.usage.input_tokens": entry.get("prompt_tokens"),
-            "gen_ai.usage.output_tokens": entry.get("completion_tokens"),
-            "job.llm_calls": entry.get("llm_calls"),
-            "mailroom.doc_type": pred.get("doc_type"),
-            "mailroom.stage": pred.get("stage"),
-            "mailroom.review_causes": ",".join(map(str, pred.get("review_causes") or [])) or None,
-            "job.node_count": len(nodes) or None,
-        }
-        for key in ("class_correct", "stage_correct", "overall_extraction_score", "extraction_f1"):
-            if isinstance(score.get(key), (int, float)) and not isinstance(score.get(key), bool):
-                attrs[f"score.{key}"] = score[key]
-        ctx = record_span(self.tracer, "job.item", parent=self.parent, start_ns=start_ns, end_ns=end_ns,
-                          attrs=attrs, error=attrs["job.error"] if not attrs["job.ok"] else None)
-        for n in nodes:
-            n_end = int(float(n["ts"]) * 1e9)
-            n_start = n_end - int(float(n.get("ms") or 0) * 1e6)
-            failed = n.get("status") == "error"
-            record_span(self.tracer, "job.node", parent=ctx, start_ns=n_start, end_ns=n_end,
-                        error=f"node {n.get('node')} failed" if failed else None, attrs={
-                "item_id": item_id,
-                "node": n.get("node"),
-                "node.status": n.get("status"),
-                "agent": n.get("agent"),
-                "model": n.get("model"),
-                "stage": n.get("stage"),
-                "step": n.get("step"),
-                "node.ms": n.get("ms"),
-                "decisions": json.dumps(n.get("decisions")) if n.get("decisions") else None,
-            })
-
-
-#: Pipeline ``error_message`` prefixes for an agent call that raised (vendored
-#: ``graph/build_graph.py``). Text-extraction failures are document problems and
-#: route to review as designed, so they are not listed.
-_ENGINE_ERROR_PREFIXES = ("classification error:", "re-classification error:", "transient provider error:")
-#: The matching ``escalation_reason`` prefixes, for items without ``error_message``.
-_ENGINE_ESCALATION_PREFIXES = ("classification failed (", "re-classification failed (")
-
-
-def _engine_error(item: dict[str, Any]) -> str | None:
-    """The engine exception a pipeline document failed soft on, or None.
-
-    The graph converts an agent exception into a review-routed result, so the
-    item is ``ok``. A run where every document did this never reached a model.
-    """
-    pred = item.get("pred")
-    if not isinstance(pred, dict):
-        return None
-    message = pred.get("error_message")
-    if isinstance(message, str) and message.startswith(_ENGINE_ERROR_PREFIXES):
-        return message[:300]
-    reason = pred.get("escalation_reason")
-    if isinstance(reason, str) and reason.startswith(_ENGINE_ESCALATION_PREFIXES):
-        return reason.split(";", 1)[0][:300]
-    return None
-
-
-def _persist_isolated_items(
-    store: RunStore, rows: list[dict[str, Any]] | None, *, seen: set[Any] | None = None,
-    rebilled: set[Any] | None = None, failed: set[Any] | None = None,
-) -> int:
+def _persist_isolated_items(store: RunStore, rows: list[dict[str, Any]] | None) -> int:
     """SAND-032: isolated specialist runs wrote no items.jsonl — per-doc rows
-    are the evidence the reports and offline BT rows are built from.
-
-    ``seen`` is the caller's running set of persisted item ids (updated in
-    place), so a per-document callback does not reload the growing file each
-    time. Without it the file is read once for this call.
-
-    ``rebilled`` holds the ids persisted by an earlier attempt that this attempt may bill again (a delegate
-    that ignores ``replay`` re-runs every locked row). A ``replayed`` row was not billed again, so it never
-    counts. A repeat of one with token usage is not written as an item (the first row stays
-    the evidence) but is kept as a ``RERUN_USAGE_EVENT``, so a later resume's API budget still counts it. Each id
-    is recorded once per attempt.
-
-    ``failed`` holds the ids an earlier attempt persisted as error rows. A resume runs those again, and
-    the new row replaces the error row (``RunStore.replace_item``); the error row's billed usage is kept
-    as a ``FAILED_USAGE_EVENT``.
-    """
+    are the evidence the reports and offline BT rows are built from."""
     if not rows:
         return 0
-    if seen is None:
-        seen = {i.get("item_id") for i in store.load_items()}
+    seen = {i.get("item_id") for i in store.load_items()}
     written = 0
     for row in rows:
         item_id = row.get("id")
-        if item_id in seen and failed is not None and item_id in failed and not row.get("replayed"):
-            # A resume ran a document again that an earlier attempt stored as an error row: the new
-            # row replaces it. The error row's billed usage becomes a failed-usage event first, so a
-            # later resume's budget still counts that spend.
-            from mailroom_sandbox.job.api_budget import FAILED_USAGE_EVENT
-
-            failed.discard(item_id)
-            if rebilled is not None:
-                rebilled.discard(item_id)
-            old = next((i for i in store.load_items() if i.get("item_id") == item_id), None) or {}
-            billed = {k: old[k] for k in _BILLED_ITEM_KEYS if old.get(k)}
-            if billed:
-                store.append_event(FAILED_USAGE_EVENT, "warning", item_id=item_id, replaced=True, **billed)
-            store.replace_item(item_id, _isolated_item(row))
-            written += 1
-            continue
         if item_id in seen:
-            if rebilled is not None and item_id in rebilled and not row.get("replayed"):
-                rebilled.discard(item_id)
-                usage = {k: row[k] for k in ("prompt_tokens", "completion_tokens", "llm_calls") if row.get(k)}
-                if usage:
-                    from mailroom_sandbox.job.api_budget import RERUN_USAGE_EVENT
-
-                    store.append_event(RERUN_USAGE_EVENT, "info", item_id=item_id, **usage)
             continue
-        store.append_item(_isolated_item(row))
+        store.append_item(
+            {
+                "item_id": item_id,
+                "ok": not row.get("error") and not (row.get("score") or {}).get("parse_error"),
+                "error": row.get("error"),
+                "pred": row.get("pred"),
+                "score": row.get("score"),
+                "latency_ms": row.get("latency_ms"),
+                "prompt_tokens": row.get("prompt_tokens"),
+                "completion_tokens": row.get("completion_tokens"),
+                "ts": utc_now(),
+            }
+        )
         seen.add(item_id)
         written += 1
     return written
-
-
-#: Item keys holding what a document billed (moved to an event when its error row is replaced).
-_BILLED_ITEM_KEYS = ("prompt_tokens", "completion_tokens", "llm_calls", "usage_by_agent", "call_usage",
-                     "cached_tokens", "cache_write_tokens", "reported_cost_usd")
-
-
-def _isolated_item(row: dict[str, Any]) -> dict[str, Any]:
-    """The ``items.jsonl`` row of one whole-run document."""
-    item_id = row.get("id")
-    return {
-        "item_id": item_id,
-        "ok": not row.get("error") and not (row.get("score") or {}).get("parse_error"),
-        "error": row.get("error"),
-        "pred": row.get("pred"),
-        "score": row.get("score"),
-        "latency_ms": row.get("latency_ms"),
-        "prompt_tokens": row.get("prompt_tokens"),
-        "completion_tokens": row.get("completion_tokens"),
-        **merge_item_metrics(reads=row.get("reads")),
-        # The call count prices tiered models per call (autoresearch read a missing count as
-        # one call, which put a document's whole prompt in the top price tier).
-        **({"llm_calls": row["llm_calls"]} if row.get("llm_calls") else {}),
-        **({"usage_by_agent": row["usage_by_agent"]} if row.get("usage_by_agent") else {}),
-        # Per-call (prompt, completion) tokens, so a tiered price applies to each call.
-        **({"call_usage": row["call_usage"]} if row.get("call_usage") else {}),
-        **({"cached_tokens": int(row["cached_tokens"])} if row.get("cached_tokens") is not None else {}),
-        **({"cache_write_tokens": int(row["cache_write_tokens"])} if row.get("cache_write_tokens") is not None else {}),
-        **({"reported_cost_usd": float(row["reported_cost_usd"])}
-           if isinstance(row.get("reported_cost_usd"), (int, float)) and not isinstance(row.get("reported_cost_usd"), bool)
-           else {}),
-        # The evaluator's execution window; ``ts`` is when the row was persisted, which can
-        # trail the answer while the main thread drains results.
-        **{k: row[k] for k in ("started_at_ns", "finished_at_ns") if isinstance(row.get(k), int)},
-        "ts": utc_now(),
-    }
 
 
 def _lock_replicas(store: RunStore) -> int:
@@ -1154,8 +775,6 @@ def run_job(
     """
     if not dry_run:
         store.verify_generation()
-        _refuse_mock_override(store, mock)
-        refuse_rescore_execution(store)
     if dry_run:
         return _run_job(store, task=task, model=model, profile=profile, mock=mock, dry_run=True,
                         max_items=max_items, tracer=tracer, on_event=on_event)
@@ -1165,97 +784,15 @@ def run_job(
         from mailroom_sandbox.runtime import activate, locked_runtime
 
         lock = store.read_lock() or {}
-        # Direct execution and remote workers may bypass preflight. Do not resume
-        # a checkpoint whose execution or scoring basis predates the hotfix locks.
-        checkpoint = store.read_checkpoint()
-        started = (bool(store.load_items()) or bool(checkpoint and
-                   (checkpoint.get("state") != "prepared" or checkpoint.get("cursor") != 0)))
-        if started:
-            missing = [key for key in ("vendor_hotfixes", "scoring_hotfixes") if key not in lock]
-            if missing:
-                raise RuntimeError(
-                    f"cannot resume a checkpoint without locked {', '.join(missing)}: "
-                    "execution or scoring bases could mix; archive and re-lock the run"
-                )
-        from mailroom_sandbox.dependency_sources import verify_locked
-
-        verify_locked(lock)
-        from mailroom_sandbox.job.preflight import context_fit_resume_detail
-
-        # Run-id resume skips preflight. A price-sheet or overlay edit must not
-        # change the windows a stamped run already froze. Legacy locks have no stamp.
-        fit_detail = context_fit_resume_detail(lock)
-        if fit_detail:
-            raise RuntimeError(fit_detail)
         with locked_runtime(lock, store.read_prompt_lock() or {}), locked_pipeline_provider(lock):
             activate()
-            verify_locked_hotfixes(lock)
-            verify_spend_guard(lock)
-            from mailroom_sandbox.provider_pins import set_run_context
-
-            # R01 ledger rows name their run and are kept in the run store whatever SANDBOX_SERVED_LOG says.
-            set_run_context(store.run_id, lock.get("spec_hash"), log_path=store.dir / "served.jsonl")
-            try:
-                summary = _run_job(store, task=task, model=model, profile=profile, mock=mock, dry_run=False,
-                                   max_items=max_items, tracer=tracer, on_event=wrapped)
-            finally:
-                set_run_context(None)
-                from mailroom_sandbox.job import call_guard
-
-                _persist_unreported_charges(store)
-                call_guard.disarm()
+            summary = _run_job(store, task=task, model=model, profile=profile, mock=mock, dry_run=False,
+                               max_items=max_items, tracer=tracer, on_event=wrapped)
     except BaseException:
         finish({"state": "failed"})
         raise
     finish(summary if isinstance(summary, dict) else None)
     return summary
-
-
-def verify_spend_guard(lock: dict[str, Any]) -> None:
-    """Refuse a run with an API budget when the per-call spend guard is not installed.
-
-    ``runtime.activate`` installs the provider-pin wrappers that guard every API call against
-    ``job.api_cost_cap_usd`` and the per-document call ceiling, but only warns when that fails. Without
-    them the cap is checked between documents only, so a capped run stops here, before any call.
-    """
-    from mailroom_sandbox.job.api_budget import budget_for
-
-    if budget_for(lock) is None:
-        return
-    from mailroom_sandbox.provider_pins import spend_guard_missing
-
-    missing = spend_guard_missing()
-    if missing:
-        raise RuntimeError(
-            "the per-call API spend guard is not installed (" + ", ".join(missing) + "), so "
-            "job.api_cost_cap_usd would be checked between documents only; refusing to start. "
-            "See the 'provider pins not applied' warning above."
-        )
-
-
-def verify_locked_hotfixes(lock: dict[str, Any]) -> None:
-    """Refuse to execute a locked run on hotfix code other than the code preflight locked.
-
-    Preflight gates the hotfixes where it runs; execution may happen elsewhere (the Modal job
-    worker runs this function from its deployed image). Activation only logs a pipeline hotfix it
-    could not apply, and a scoring fix that is not current silently drops out of the headline, so
-    the executing process re-runs both checks and compares each hotfix set with the lock's.
-    Locks from before the hotfix layer record no set and run as before.
-    """
-    from mailroom_sandbox import scoring_hotfixes, vendor_hotfixes
-    from mailroom_sandbox.job.preflight import _hotfix_change, _hotfix_check, _scoring_hotfix_check
-
-    for key, describe, check in (("vendor_hotfixes", vendor_hotfixes.describe, _hotfix_check),
-                                 ("scoring_hotfixes", scoring_hotfixes.describe, _scoring_hotfix_check)):
-        if key not in lock:
-            continue
-        if lock[key] != (current := describe()):
-            raise RuntimeError(f"{key}: this process carries hotfix code other than the locked set "
-                               f"({_hotfix_change(lock[key], current)}; redeploy the job worker from the "
-                               "locking checkout, or re-lock with --force)")
-        result = check()
-        if not result["ok"]:
-            raise RuntimeError(f"{key}: a locked hotfix is not in effect here: {result['detail']}")
 
 
 def _run_job(
@@ -1292,9 +829,6 @@ def _run_job(
         return {"state": "dry_run", "task": task, "n": len(rows), "cursor": 0, "total": len(rows)}
     if store.terminal():
         return store.summary()
-    if max_items is not None and task not in PER_ITEM_TASKS:
-        # A whole-run task scores every locked row in one call; an ignored cap bills them all.
-        raise ValueError(f"max_items is not applied by task {task!r}; lock a smaller dataset instead")
 
     # Whole-run tasks delegate to the existing public eval runner; the locked
     # dataset may legitimately be empty for serving-only tasks (local_vs_api),
@@ -1305,8 +839,7 @@ def _run_job(
 
         if task not in known_tasks():
             raise ValueError(f"task {task!r} is not runnable; have {sorted(known_tasks())}")
-        return _run_whole_run(store, task, mock=mock, model=model, profile=profile, on_event=on_event,
-                              tracer=tracer)
+        return _run_whole_run(store, task, mock=mock, model=model, profile=profile, on_event=on_event)
 
     if not rows:
         store.write_checkpoint(state="done", cursor=0, total=0, remote=None)
@@ -1335,10 +868,6 @@ def _run_job(
     total = len(rows)
     store.resume_cursor()
     pending = [i for i in range(len(rows)) if i not in completed]
-    if _task_defaults(store).get("longest_first"):
-        # Longest-processing-time-first: the long tail of a chunked run is its longest document
-        # running alone. Stable sort, so equal lengths keep the drawn order.
-        pending.sort(key=lambda i: -len(str(rows[i].get("doc_text") or "")))
     if max_items is not None:
         pending = pending[:max_items]
 
@@ -1354,7 +883,6 @@ def _run_job(
     cost_cap = _cost_cap_usd(store)
     max_wall = _max_wall_seconds(store)
     api_budget = None if mock else _api_budget(store)
-    echo = console_log.DocEcho(store.run_id, api_budget)
     cap_abort_reason: str | None = None
     cap_abort_type: str | None = None
 
@@ -1423,7 +951,6 @@ def _run_job(
         error: str | None,
         latency_ms: float,
         usage: dict[str, Any] | None = None,
-        in_flight: int = 0,
     ) -> bool:
         """Persist one result (always from the calling thread) and return ok.
 
@@ -1480,7 +1007,6 @@ def _run_job(
                 )
         if api_budget is not None:
             api_budget.add_usage(item)
-        echo(item_id, ok=ok, done=done_count, total=total, row=item, error=error, latency_ms=latency_ms)
         # DMR-078: cost / wall abort guards (Modal warm-GPU wall × $/hr).
         if not mock and cap_abort_reason is None:
             wall_s = time.perf_counter() - run_started
@@ -1496,10 +1022,8 @@ def _run_job(
                     f"cost_cap_usd={cost_cap} exceeded "
                     f"(est_gpu_usd={est:.4f} at wall={wall_s:.1f}s) — aborting"
                 )
-            elif api_budget is not None and (reason := api_budget.exceeded(in_flight=in_flight)):
-                # SAND-089: token spend on API-billed agents. #267: documents
-                # already started but not yet recorded count at the mean
-                # finished-document cost, like the other two guard paths.
+            elif api_budget is not None and (reason := api_budget.exceeded()):
+                # SAND-089: token spend on API-billed agents.
                 cap_abort_type = "api_cost_cap"
                 cap_abort_reason = reason
         return ok
@@ -1608,7 +1132,7 @@ def _run_job(
                             0.0,
                             {},
                         )
-                    ok = _record(index, value, error, latency_ms, usage, in_flight=len(futures))
+                    ok = _record(index, value, error, latency_ms, usage)
                     if cap_abort_reason:
                         stopped = True
                     elif fail_fast and not ok:
@@ -1672,7 +1196,18 @@ def _run_job(
             "errors": error_count,
             "last_error": first_error,
         }
-    scores = _scored_pairs(task, expected, predicted, ok_by_index, len(rows))
+    # Score only completed, ok rows — a failed row must never count as a wrong
+    # prediction, and the error count is reported explicitly (DMR-049 F4).
+    scored_pairs = [
+        (expected[i], predicted[i])
+        for i in range(len(rows))
+        if ok_by_index.get(i, False) and predicted[i] != ""
+    ]
+    scores = (
+        _score(task, [e for e, _ in scored_pairs], [p for _, p in scored_pairs])
+        if scored_pairs
+        else {}
+    )
     if error_count:
         scores["error_count"] = error_count
     wall_seconds = round(time.perf_counter() - run_started, 3)
@@ -1685,9 +1220,6 @@ def _run_job(
     from mailroom_sandbox.job.dated_reports import maybe_write_run_reports
 
     maybe_write_run_reports(store, scores=scores, wall_seconds=wall_seconds)
-    from mailroom_sandbox.report_campaigns import maybe_build_campaign_reports
-
-    maybe_build_campaign_reports(store)
     from mailroom_sandbox.job.grid_cards import maybe_write_card
 
     maybe_write_card(store, scores=scores, wall_seconds=wall_seconds)

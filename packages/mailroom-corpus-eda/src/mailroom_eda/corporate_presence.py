@@ -48,18 +48,17 @@ from __future__ import annotations
 import ast
 import json
 import re
-from collections.abc import Iterator, Mapping
-from typing import Any
+from typing import Any, Iterator, Mapping
 
 __all__ = [
     "CORPORATE_BASE_KEYS",
-    "CORPORATE_ENTITY_CORE_KEYS",
     "CORPORATE_ENTITY_KEYS",
-    "CORPORATE_PRESENCE_KEYS",
+    "CORPORATE_ENTITY_CORE_KEYS",
     "CORPORATE_SUBCLASS_ENTITY_KEYS",
+    "CORPORATE_PRESENCE_KEYS",
     "RECORD_TYPES",
-    "SUBCLASS_CORE_APPLICABLE",
     "SUBCLASS_INTENTS",
+    "SUBCLASS_CORE_APPLICABLE",
     "SUBCLASS_ORDER",
     "SUBCLASS_RECORD_TYPES",
     "company_from_template",
@@ -68,8 +67,8 @@ __all__ = [
     "normalize_subclass",
     "relabel_row",
     "relabel_rows",
-    "subclass_for",
     "subject_conflicts",
+    "subclass_for",
 ]
 
 # ---------------------------------------------------------------------------
@@ -303,7 +302,7 @@ def core_applicable_for_subclass(subclass: Any) -> frozenset[str]:
 # relabel equivalents — faithful EDA port of corporate_record_relabel
 # ---------------------------------------------------------------------------
 
-_TEMPLATE_RE = re.compile(r"^\s*\S+ of (?P<company>.+?)\s*\(CIK\s*\d+\)\s*\(SEC EDGAR exhibit[^)]*\)", re.DOTALL)
+_TEMPLATE_RE = re.compile(r"^\s*\S+ of (?P<company>.+?)\s*\(CIK\s*\d+\)\s*\(SEC EDGAR exhibit[^)]*\)", re.S)
 # Trailing ``(TICK)`` / ``(TICK, TICK-PA)`` and EDGAR ``/UT/`` state suffixes are
 # filer metadata, not part of the legal name. Country / entity-form codes are not.
 _TICKER_RE = re.compile(r"\s*\((?:[A-Z][A-Z0-9.\-]{0,5})(?:\s*,\s*[A-Z][A-Z0-9.\-]{0,5})*\)\s*$")
@@ -327,25 +326,25 @@ _PHRASE = {
 }
 
 _TEMPLATE_MARK = "(SEC EDGAR exhibit"
-_ID_KEYWORD = re.compile(r"^(EX-[\w.\-()]+|\d{10}-\d{2}-\d{6}|S-1(/A)?|8-K|10-[KQ](/A)?)$", re.IGNORECASE)
+_ID_KEYWORD = re.compile(r"^(EX-[\w.\-()]+|\d{10}-\d{2}-\d{6}|S-1(/A)?|8-K|10-[KQ](/A)?)$", re.I)
 _CIK_KEYWORD = re.compile(r"\(CIK \d+\)")
 
 #: Title cues per subclass, matched against *prose* ``subject_matter`` only
 #: (template subject_matter just echoes the subclass label).
 _SUBJECT_CUES: dict[str, re.Pattern[str]] = {
-    "bylaws": re.compile(r"\bby-?laws\b", re.IGNORECASE),
+    "bylaws": re.compile(r"\bby-?laws\b", re.I),
     "articles_of_incorporation": re.compile(
-        r"certificate of incorporation|articles of incorporation|memorandum and articles", re.IGNORECASE
+        r"certificate of incorporation|articles of incorporation|memorandum and articles", re.I
     ),
-    "powers_of_attorney": re.compile(r"power of attorney|powers of attorney", re.IGNORECASE),
+    "powers_of_attorney": re.compile(r"power of attorney|powers of attorney", re.I),
     "rights_instrument": re.compile(
         r"\bwarrants?\b|registration rights|rights agreement|purchase option|"
-        r"subscription agreement|specimen", re.IGNORECASE
+        r"subscription agreement|specimen", re.I
     ),
-    "indenture": re.compile(r"\bindenture\b", re.IGNORECASE),
-    "officer_certificate": re.compile(r"(officer|secretary)'?s?'? certificate", re.IGNORECASE),
-    "subsidiary_list": re.compile(r"\bsubsidiaries\b", re.IGNORECASE),
-    "board_resolution": re.compile(r"\bminutes\b|\bresolutions?\b|written consent", re.IGNORECASE),
+    "indenture": re.compile(r"\bindenture\b", re.I),
+    "officer_certificate": re.compile(r"(officer|secretary)'?s?'? certificate", re.I),
+    "subsidiary_list": re.compile(r"\bsubsidiaries\b", re.I),
+    "board_resolution": re.compile(r"\bminutes\b|\bresolutions?\b|written consent", re.I),
 }
 
 
@@ -491,7 +490,7 @@ def _coerce_gt_fields(raw: Any) -> dict[str, Any]:
     else:
         raise TypeError(f"gt_fields must be a mapping or string, got {type(raw).__name__}")
     if not isinstance(obj, Mapping):
-        raise ValueError(f"gt_fields must decode to a mapping, got {type(obj).__name__}")  # noqa: TRY004  (callers treat ValueError as bad input)
+        raise ValueError(f"gt_fields must decode to a mapping, got {type(obj).__name__}")
     return {str(k): _parse_json_container(v) for k, v in obj.items()}
 
 
@@ -539,7 +538,9 @@ def _is_empty_value(value: Any) -> bool:
         return not stripped or stripped.lower() in _NULL_TOKENS
     if value is None:
         return True
-    return bool(isinstance(value, (list, dict, tuple, set)) and len(value) == 0)
+    if isinstance(value, (list, dict, tuple, set)) and len(value) == 0:
+        return True
+    return False
 
 
 def _is_populated_value(v: Any) -> bool:

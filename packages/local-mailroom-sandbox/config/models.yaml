@@ -1,6 +1,6 @@
 # OpenRouter champion ids → local serving tags.
 # Used by overlay rewrite and matrix cells so local vs API runs stay comparable.
-# Hosted-catalog sunset (2026-10-10) inventory: docs/archive/openrouter-sunset-audit.md
+# Hosted-catalog sunset (2026-10-10) inventory: docs/openrouter-sunset-audit.md
 
 # SAND-077: the default Modal+vLLM model is Qwen/Qwen3.5-9B (online FP8 on L4).
 # OpenRouter defaults to the SAME open weights (qwen/qwen3.5-9b, HF id
@@ -97,15 +97,12 @@ map:
     llamacpp: qwen3-14b
     lmstudio: qwen3-14b
     openrouter: qwen/qwen3.5-27b
-  # qwen/qwen-3-7b has NO valid OpenRouter id: the hosted qwen3-8b-class ids
-  # retired on 2026-10-10 (docs/archive/openrouter-sunset-audit.md) and this
-  # legacy slug is not in the catalog either, so the row is local-only
-  # (ollama / llamacpp / lmstudio) plus its Modal vLLM leg.
   qwen/qwen-3-7b:
     ollama: qwen3:7b
     vllm: Qwen/Qwen3-8B
     llamacpp: qwen3-7b
     lmstudio: qwen3-7b
+    openrouter: qwen/qwen-3-7b
   deepseek/deepseek-v4-flash:
     ollama: deepseek-r1:8b
     vllm: deepseek-ai/DeepSeek-R1-Distill-Qwen-7B
@@ -215,7 +212,7 @@ modal_models:
     tp_size: 1
     notes: "L4 workhorse for the Granite program (SAND-027). First-party FP8
       (compressed-tensors W8A8), auto-detected by vLLM. Pair with OpenRouter
-      `ibm-granite/granite-4.2-8b` ($0.06/$0.15 per 1M). Serve with the native
+      `ibm-granite/granite-4.2-8b` ($0.06/$0.25 per 1M). Serve with the native
       `granite` reasoning parser (`granite_thinking_parser` needs vLLM >= 0.30
       and crash-loops pinned v0.29.0); no tool parser (extract uses no tools)."
   ibm-granite/granite-4.2-8b:
@@ -298,15 +295,6 @@ modal_models:
     notes: "DMR-056: use the PUBLISHED Qwen/Qwen3-32B-FP8 checkpoint
       (auto-detected; A100 = weight-only Marlin). AWQ ~19GB has no KV room on
       L4. A100-80GB+."
-  Qwen/Qwen3-32B-FP8:
-    gpu: H100
-    quantization: ""
-    max_model_len: 32768
-    tp_size: 1
-    notes: "Ground-truth labeler posture (SAND-045 revision, sandbox-vllm-gt-labeler).
-      Published FP8 checkpoint (auto-detected; no forced --quantization), native
-      W8A8 on Hopper. ~33GB weights leaves KV room for 8 x 32k fp8 sequences.
-      Open weights."
   Qwen/Qwen3-32B-AWQ:
     gpu: A100-80GB
     quantization: awq

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="Mailroom Observatory: a live, accessible view of the llm-mailroom legal-document pipeline. Watch runs in real time or replay a stored trace.">
+<meta name="description" content="Mailroom Observatory: a live, accessible view of the llm-mailroom legal-document pipeline. Watch runs in real time or replay a stored Langfuse trace.">
 <title>Mailroom Observatory</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%236b2d32'/%3E%3Crect x='7' y='8' width='18' height='16' fill='%23f6f1e8'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/live/static/css/app.css?v=0.5.1-dmr095">
@@ -16,7 +16,7 @@
   <div class="brand-block">
     <p class="eyebrow">llm-mailroom · hosted edition</p>
     <h1>Mailroom Observatory</h1>
-    <p class="lede">A public operations desk for the pipeline — live traces from the configured backends, or a paced replay of any past run. This is not the local pixel console, the terminal TUI, or the GitHub Pages snapshot.</p>
+    <p class="lede">A public operations desk for the pipeline — live Langfuse traces, or a paced replay of any past run. This is not the local pixel console, the terminal TUI, or the GitHub Pages snapshot.</p>
   </div>
   <div class="status-block">
     <p id="source-status" class="source-status" role="status" aria-live="polite">Connecting to the trace source…</p>
@@ -54,7 +54,7 @@
   <section id="view-pipeline" class="view" aria-labelledby="pipeline-heading">
     <div class="view-head">
       <h2 id="pipeline-heading">Live pipeline</h2>
-      <p>Each tray is a station. Documents arrive from the configured trace backends and sit in the tray that matches their current stage. Activate a card to inspect the full trace, or start a replay from History. Replay controls stay pinned above the desk so they remain visible after the view switches to Pipeline.</p>
+      <p>Each tray is a station. Documents arrive from Langfuse and sit in the tray that matches their current stage. Activate a card to inspect the full trace, or start a replay from History. Replay controls stay pinned above the desk so they remain visible after the view switches to Pipeline.</p>
       <fieldset class="filters">
         <legend class="sr-only">Filter pipeline cards</legend>
         <label><input type="radio" name="pipe-filter" value="all" checked> All</label>
@@ -85,7 +85,7 @@
   <section id="view-review" class="view" hidden aria-labelledby="review-heading">
     <div class="view-head">
       <h2 id="review-heading">Human review queue</h2>
-      <p>Runs waiting on a person. Read the parked file, then approve the fields as-is, correct them, re-extract under a new class, reject with a reason, record the decision for the audit chain, or requeue to the inbox. Requires <code>MAILROOM_PIPELINE_URL</code> and token on the visualizer. Same list as <code>/api/review-queue</code>.</p>
+      <p>Runs waiting on a person. Correct the doc type or subtype, read the parked file, then Approve (resume extract), Record (audit only), or Requeue (inbox). Requires <code>MAILROOM_PIPELINE_URL</code> and token on the visualizer. Same list as <code>/api/review-queue</code>.</p>
     </div>
     <div id="review-list"></div>
   </section>
@@ -101,7 +101,7 @@
   <section id="view-matters" class="view" hidden aria-labelledby="matters-heading">
     <div class="view-head">
       <h2 id="matters-heading">Matters</h2>
-      <p>Trace sessions grouped as matters. Open a run to inspect it.</p>
+      <p>Langfuse sessions grouped as matters. Open a run to inspect it.</p>
     </div>
     <div id="matters-list"></div>
   </section>
@@ -147,14 +147,13 @@
 </dialog>
 
 <footer class="site-footer">
-  <p>Hosted Observatory · same configured trace backends as the local pixel console and <code>mailroom-tui</code> · nothing on this page is fabricated.</p>
+  <p>Hosted Observatory · same Langfuse project as the local pixel console and <code>mailroom-tui</code> · nothing on this page is fabricated.</p>
   <p id="edition-note"><a href="/">Local pixel console</a> (this host, when the process is <code>mailroom-web</code>) · GitHub Pages is a separate static snapshot and is not this site.</p>
 </footer>
 
 <script src="/live/static/js/debug.js?v=0.5.1-dmr095"></script>
 <script src="/live/static/js/client.js?v=0.5.1-dmr095"></script>
 <script src="/static/js/dojo-update.js?v=0.5.1-dmr095"></script>
-<script src="/static/js/review_plan.js?v=0.5.1-dmr095"></script>
 <script src="/live/static/js/bert_panels.js?v=0.5.1-dmr095"></script>
 <script src="/live/static/js/app.js?v=0.5.1-dmr095"></script>
 </body>

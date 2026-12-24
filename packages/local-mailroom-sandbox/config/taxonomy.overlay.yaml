@@ -41,60 +41,6 @@ cost_models:
     input_per_million: 0.0
     output_per_million: 0.0
 
-# Context fit (sandbox): the agents.* budgets below are sized for a 16k-token L4
-# window. On a long-context API route (providers), the listed agents instead get
-# (context_length - max_tokens - reserve_tokens) * chars_per_token, using the
-# model's context_length in config/api_prices.yaml. The chunk cap rises with
-# them, so a document is chunked only when it exceeds the model's real window.
-# The judge/arbiter source excerpts follow the fitted judge/arbiter budgets
-# (mailroom_sandbox.source_windows). Modal/vLLM/Ollama routes are unchanged.
-# The sorter, sorter_reviewer and intake are fitted too: the vendored sorter and
-# intake slide windows over the whole document at their budget, so an unfitted
-# 12k budget read a 380k-char merger in ~100 calls (rb1 R01 smoke). On an API
-# route every reader makes one call per document that fits the model.
-# Run agent_knobs still win.
-context_fit:
-  enabled: true
-  chars_per_token: 2.4
-  reserve_tokens: 8000
-  providers: [openrouter]
-  agents: [specialists, judge, arbiter, sorter, sorter_reviewer, intake]
-  # A fitted specialist writes the whole document's extraction in one reply, so its output cap
-  # rises too (within the model's max_completion_tokens; never on Modal/local routes, never over
-  # a run max_tokens knob). The 2-4k L4 caps below cut long JSON off and forced re-extractions.
-  output_tokens: 16384
-
-# Retry budgets (one retry per lane, not two). Before this block a document could run up to
-# four extractions, three judge passes and two arbiter calls before parking it for a person
-# (retry_max 1 from config/components.yaml, arbiter_retry_max 2, judge_max_passes 3, two
-# node-level transient re-runs on top of retry_chat_completion's own five attempts). These
-# apply to every provider route. A run's `confidence` block and a locked run's frozen block
-# still win; a lock with no frozen effective_confidence resumes on its earlier budgets
-# (routing_audit.legacy_thresholds), so HF-011 and HF-012 stay inert there.
-confidence:
-  # New runs diagnose a valid first extraction before a blind confidence reread,
-  # and both verification judges audit class-specific source facts. Frozen locks
-  # keep their recorded settings; changed hotfix code requires a fresh run lock.
-  judge_before_confidence_retry: true  # HF-038; archive floors and retry budgets still apply
-  judge_class_guidance: true          # HF-039; no extra call or forced verdict
-  judge_field_contract: true          # HF-041; both judges see the specialist's field definitions
-  specialist_field_definitions: true  # HF-020/HF-021; the corporate specialist reads every field's definition
-  skip_settled_verification: true     # HF-040; no judge/arbiter/boss call once a floor review is certain
-  judge_above_band: true              # HF-007; per class false + judge_band_high skips the judge above the band
-  retry_max: 1                    # one confidence/schema re-extraction (classify retries once anyway)
-  arbiter_retry_max: 1            # one arbiter fix-list re-extraction
-  judge_max_passes: 2             # = 1 + arbiter_retry_max: every arbiter retry is judged once
-  transient_retry_max: 1          # HF-012: node re-runs after a transient provider error
-  judge_exhausted_to_arbiter: true  # HF-011: a partial last pass gets the arbiter's final ruling
-  # HF-014/HF-015: on a context-fitted route (arbiter window widened, e.g. OpenRouter) an arbiter
-  # acceptance from a whole-source reading archives with its caveats, and a ruling with no
-  # re-extraction budget left is final. Inert on Modal/vLLM and local routes (16k excerpts).
-  arbiter_full_source: true
-  # HF-014's confidence floor: below `low`, an acceptance archives only at or above it. Unset, it
-  # is each class's own `low` band (so HF-014 then changes no route); a run may set it lower, e.g.
-  # arbiter_full_source_min_confidence: 0.5, to let the arbiter's ruling count below `low`. A floor
-  # above `low` changes nothing: the vendored route already archives an acceptance at `low`.
-
 # DMR-072: run-level limits — 900s was too high for idle; 600s holds L4
 # saturation bursts (queue + decode under concurrency 4–5). The vendored
 # 120s default cannot hold an L4 generation at all — the pin belongs HERE

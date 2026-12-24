@@ -12,14 +12,12 @@ and CI-safe.
 from __future__ import annotations
 
 import ipaddress
-from copy import deepcopy
-import logging
 import os
 import time
 import uuid
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping
 from urllib.parse import urlparse
 
 import llm_dojo_scoring
@@ -32,19 +30,13 @@ from mailroom_sandbox.job.checkpoint import RunStore
 from mailroom_sandbox.job.otel import resolve_sink
 from mailroom_sandbox.job.spec import (
     RunSpec,
-    archive_floor_mismatches,
-    core_hash,
     engine_base_url,
-    judge_core,
     resolve_run_id,
     run_dir,
     spec_core,
 )
 from mailroom_sandbox.prompt_registry import prompt_lock_block
 from mailroom_sandbox.prompt_versions import PromptSelectionError, selection_from_lock
-
-
-_log = logging.getLogger(__name__)
 
 
 def _versions() -> dict[str, Any]:
@@ -166,160 +158,17 @@ def _extraction_gate_lock(spec: RunSpec) -> dict[str, Any]:
             "question_set": qset}
 
 
-def vendored_decision_slots() -> Any:
-    """The vendored llm-mailroom ``graph/decision_slots.py``, loaded by path, or ``None`` when absent.
-
-    Its top level imports only the standard library and structlog, so ``parse_slots`` runs
-    without the pipeline on ``sys.path``.
-    """
-    import importlib.util
-
-    from mailroom_sandbox.runtime import resolve_mailroom_src
-
-    src = resolve_mailroom_src()
-    path = src / "graph" / "decision_slots.py" if src is not None else None
-    if path is None or not path.is_file():
-        return None
-    spec = importlib.util.spec_from_file_location("_sandbox_vendored_decision_slots", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)  # type: ignore[union-attr]
-    return module
-
-
-def _decision_slots_errors(spec: RunSpec) -> list[str]:
-    """A non-baseline ``decision_slots`` block needs a vendored llm-mailroom that has the slots,
-    a block that llm-mailroom's own ``parse_slots`` accepts, and a loadable resolver set."""
-    slots = spec.decision_slots
-    if slots is None:
-        return []
-    errs: list[str] = []
-    try:
-        module = vendored_decision_slots()
-    except Exception as exc:  # noqa: BLE001 - a broken vendored module is a preflight error
-        return [f"decision_slots: the vendored llm-mailroom graph/decision_slots.py does not load: {exc!r}"]
-    if module is None:
-        # An all-baseline block changes nothing, so an older vendor may run it.
-        return [] if slots.is_baseline() else [
-            "decision_slots: the vendored llm-mailroom has no decision slots (graph/decision_slots.py); "
-            "re-vendor llm-mailroom at a commit that includes them"]
-    try:
-        module.parse_slots(slots.slots())
-    except ValueError as exc:
-        errs.append(str(exc))
-    if slots.resolver is not None:
-        from mailroom_sandbox.decision_backends import CLOSED_FIELD_RESOLVER, load_question_set
-        from mailroom_sandbox.runtime import resolve_mailroom_src
-
-        try:
-            if load_question_set(slots.resolver.questions).get("kind") != CLOSED_FIELD_RESOLVER:
-                errs.append(f"decision_slots.resolver.questions {slots.resolver.questions!r} is not a "
-                            "closed_field_resolver question set")
-        except ValueError as exc:
-            errs.append(f"decision_slots.resolver.questions: {exc}")
-        src = resolve_mailroom_src()
-        if src is None or not (src / "agents" / "closed_field_resolver.py").is_file():
-            errs.append("decision_slots.resolver: the vendored llm-mailroom has no agents.closed_field_resolver; "
-                        "re-vendor llm-mailroom")
-    decisions_calls = slots.resolver is not None or spec.extraction_gate is not None
-    if decisions_calls and not spec.job.mock and not os.environ.get("OPENROUTER_API_KEY", "").strip():
-        errs.append("decision_slots call Decisions-API models: set OPENROUTER_API_KEY")
-    return errs
-
-
-def _keep_best_errors(spec: RunSpec) -> list[str]:
-    """``keep_best_attempt`` from any layer (overlay, components, the run) with ``judge: mode: correct``.
-
-    The run spec refuses its own block; this catches the flag arriving from the taxonomy overlay or
-    ``config/components.yaml``, which the spec never sees.
-    """
-    if spec.judge is None or spec.judge.mode != "correct":
-        return []
-    from mailroom_sandbox.job import routing_audit
-
-    block = routing_audit.effective_thresholds(spec.confidence)
-    where = [("confidence", block), *((f"confidence.by_class.{c}", b) for c, b in (block.get("by_class") or {}).items())]
-    named = [w for w, b in where if isinstance(b, Mapping) and b.get("keep_best_attempt") is True]
-    if not named:
-        return []
-    return [f"{', '.join(named)}.keep_best_attempt (from the overlay or components) keeps an earlier attempt, "
-            "but judge.mode correct applies fixes the attempt history does not hold; drop the flag or use "
-            "judge.mode verify"]
-
-
-_ARCHIVE_CHECK_FLAGS = ("judge_complete_archives", "arbiter_accept_archives", "judge_clears_low_confidence")
-
-
-def _archive_check_errors(spec: RunSpec) -> list[str]:
-    """llm-mailroom's archive-check flags need a vendored mailroom that reads them.
-
-    They ship with the decision slots (llm-mailroom #309); an older vendor ignores them, so a
-    "checks on" arm and a "checks off" arm would run the same route while the lock says otherwise.
-    """
-    blocks = [("confidence", spec.confidence)]
-    blocks += [(f"confidence.by_class.{name}", b) for name, b in (spec.confidence.get("by_class") or {}).items()]
-    named = [f"{where}.{key}" for where, block in blocks for key in _ARCHIVE_CHECK_FLAGS if key in block]
-    if not named:
-        return []
-    try:
-        module = vendored_decision_slots()
-    except Exception:  # noqa: BLE001 - _decision_slots_errors reports a broken module
-        module = None
-    if module is not None:
-        return []
-    return [f"{', '.join(named)}: the vendored llm-mailroom has no archive checks and would ignore "
-            "this; re-vendor llm-mailroom at a commit that includes them"]
-
-
-def _decision_slots_lock(spec: RunSpec) -> dict[str, Any]:
-    """The ``decision_slots`` block as locked: the slots verbatim, the resolver's question set frozen."""
-    import hashlib
-
-    from mailroom_sandbox.decision_backends import decisions_dir, load_question_set
-
-    block: dict[str, Any] = {"slots": spec.decision_slots.slots()}
-    resolver = spec.decision_slots.resolver
-    if resolver is not None:
-        path = decisions_dir() / f"{resolver.questions}.yaml"
-        block["resolver"] = {**resolver.model_dump(), "questions_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                             "question_set": load_question_set(resolver.questions)}
-    return block
-
-
-def _routing_identity_drift(existing: Mapping[str, Any]) -> str | None:
-    """Refuse resume when a locked 4.2.0 routing fingerprint no longer matches this checkout.
-
-    Locks that never recorded ``routing_sha256`` (published sets, older drafts) resume.
-    """
-    locked = (existing.get("reviewer") or {}).get("routing_sha256")
-    if not locked:
-        return None
-    from mailroom_sandbox.decision_backends import v42_routing_sha256
-
-    if locked != v42_routing_sha256():
-        return ("4.2.0 routing code changed since this run was locked; "
-                "pass --force to re-lock")
-    return None
-
-
 def _reviewer_lock(spec: RunSpec) -> dict[str, Any]:
     """The reviewer block as locked; a Decisions question set is frozen by content and hash."""
     block = spec.reviewer.model_dump()
     if spec.reviewer.backend == "decisions" and spec.reviewer.questions:
         import hashlib
 
-        from mailroom_sandbox.decision_backends import (
-            decisions_dir,
-            load_question_set,
-            uses_v42_routing,
-            v42_routing_sha256,
-        )
+        from mailroom_sandbox.decision_backends import decisions_dir, load_question_set
 
         path = decisions_dir() / f"{spec.reviewer.questions}.yaml"
         block["questions_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         block["question_set"] = load_question_set(spec.reviewer.questions)
-        # YAML hash does not cover apply_v42_rules. Lock that source when the set uses it.
-        if uses_v42_routing(block["question_set"]):
-            block["routing_sha256"] = v42_routing_sha256()
     if spec.reviewer.handoff_run:
         # Freeze the handoff (by document id) so a resumed run sees the same answers: the
         # sorter's on a reviewer calibration, the specialist's extraction on a gate run.
@@ -463,8 +312,8 @@ def _decisions_reviewer_errors(spec: RunSpec) -> list[str]:
             decision_questions(qset)
     except Exception as exc:  # noqa: BLE001 - every shape error is a preflight error
         errs.append(f"decision reviewer questions: {exc}")
-    # Modal job mode is supported (#308): the question set travels in the lock, and the worker
-    # receives OPENROUTER_API_KEY through its deploy Secret.
+    if spec.job.mode == "modal":
+        errs.append("decision reviewer backend decisions is not supported for modal jobs (use job.mode endpoint)")
     if not spec.job.mock and not os.environ.get("OPENROUTER_API_KEY", "").strip():
         errs.append("decision reviewer backend decisions needs OPENROUTER_API_KEY")
     if spec.reviewer.handoff_run:
@@ -480,204 +329,73 @@ def _decisions_reviewer_errors(spec: RunSpec) -> list[str]:
     return errs
 
 
-def _named_agent_errors(spec: RunSpec) -> list[str]:
-    if not spec.agent_models and not spec.agent_knobs:
-        return []
-    from mailroom_sandbox.agent_routes import known_agents
-
-    unknown = (set(spec.agent_models) | set(spec.agent_knobs)) - known_agents()
-    if not unknown:
-        return []
-    return [f"unknown or retired agents: {sorted(unknown)}"]
-
-
-def _confidence_class_errors(spec: RunSpec) -> list[str]:
-    named = spec.confidence.get("by_class")
-    if not named:
-        return []
-    from mailroom_sandbox.overlay import live_doc_classes
-
-    unknown = set(named) - set(live_doc_classes())
-    if not unknown:
-        return []
-    return [f"confidence.by_class: unknown or retired doc classes {sorted(unknown)}"]
-
-
-def _agent_route_errors(spec: RunSpec) -> list[str]:
-    if not spec.agent_routes:
-        return []
-    from mailroom_sandbox.agent_routes import validate
-    from mailroom_sandbox.services._exec import ServiceError
-
-    try:
-        validate(spec.agent_routes, credentials=not spec.job.mock)
-    except (ValueError, ServiceError) as exc:
-        return [str(exc)]
-    return []
-
-
-def _reviewer_class_errors(spec: RunSpec) -> list[str]:
-    if spec.reviewer is None:
-        return []
-    from mailroom_sandbox.overlay import live_doc_classes
-
-    live = live_doc_classes()
-    unknown = sorted(set(spec.reviewer.classes) - set(live))
-    if not unknown:
-        return []
-    return [f"decision reviewer classes {unknown} are not live taxonomy classes; valid: {sorted(live)}"]
-
-
-def _jev_backend_errors(spec: RunSpec) -> list[str]:
-    """Return the first Jev refusal in priority order; its conditions can coexist."""
-    reviewer = spec.reviewer
-    if reviewer is None or reviewer.backend != "jev":
-        return []
-    if spec.job.mock:
-        # A mock pipeline run patches the LLM clients but not the decision backend.
-        return ["decision reviewer backend jev would make live Jev calls in a mock run; use backend mock"]
-    if spec.job.mode == "modal":
-        # The Modal worker image excludes the decision extra.
-        return ["decision reviewer backend jev is not supported for modal jobs "
-                "(the Modal worker image has no decision extra); use endpoint mode or backend mock"]
-    if not os.environ.get("TYPESAFE_API_KEY", "").strip():
-        return ["decision reviewer backend jev needs TYPESAFE_API_KEY set (offline runs should use backend mock)"]
-    return []
-
-
-def _reviewer_backend_errors(spec: RunSpec) -> list[str]:
-    reviewer = spec.reviewer
-    if reviewer is None:
-        return []
-    if reviewer.backend == "local":
-        return _local_reviewer_errors(spec)
-    if reviewer.backend == "api":
-        return _api_reviewer_errors(spec)
-    if reviewer.backend == "decisions":
-        return _decisions_reviewer_errors(spec)
-    return []
-
-
-def _present_reviewer_task_errors(spec: RunSpec) -> list[str]:
-    reviewer = spec.reviewer
+def _engine_errors(spec: RunSpec) -> list[str]:
     errs: list[str] = []
-    if reviewer is not None and spec.task == "pipeline" and not reviewer.classes:
-        errs.append("decision reviewer on a pipeline run needs at least one class with a cutoff")
-    if reviewer is not None and spec.task == "extraction_gate" and not spec.job.mock and reviewer.backend != "decisions":
-        errs.append("a live extraction_gate run needs reviewer backend decisions; "
-                    f"{reviewer.backend!r} has no extraction-gate path")
-    return errs
+    if spec.agent_models or spec.agent_knobs:
+        from mailroom_sandbox.agent_routes import known_agents
+        unknown = (set(spec.agent_models) | set(spec.agent_knobs)) - known_agents()
+        if unknown:
+            errs.append(f"unknown or retired agents: {sorted(unknown)}")
+    if spec.agent_routes:
+        from mailroom_sandbox.agent_routes import validate
+        from mailroom_sandbox.services._exec import ServiceError
+        try:
+            validate(spec.agent_routes, credentials=not spec.job.mock)
+        except (ValueError, ServiceError) as exc:
+            errs.append(str(exc))
+    if spec.reviewer:
+        from mailroom_sandbox.overlay import live_doc_classes
 
-
-def _missing_reviewer_errors(spec: RunSpec) -> list[str]:
-    if spec.reviewer is not None or spec.job.mock:
-        return []
-    if spec.task == "extraction_gate":
-        return ["a live extraction_gate run needs a reviewer block: backend decisions with a Decisions-API "
-                "model, a kind: extraction_gate question set and reviewer.handoff_run"]
-    if spec.task == "sorter_reviewer" and _reviewer_route_bills_tokens(spec):
+        live = live_doc_classes()
+        unknown = sorted(set(spec.reviewer.classes) - set(live))
+        if unknown:
+            errs.append(f"decision reviewer classes {unknown} are not live taxonomy classes; valid: {sorted(live)}")
+        if spec.reviewer.backend == "jev" and spec.job.mock:
+            # A mock pipeline run patches the LLM clients but not the decision backend.
+            errs.append("decision reviewer backend jev would make live Jev calls in a mock run; use backend mock")
+        elif spec.reviewer.backend == "jev" and spec.job.mode == "modal":
+            # The Modal worker image excludes the decision extra.
+            errs.append("decision reviewer backend jev is not supported for modal jobs (the Modal worker image has no decision extra); use endpoint mode or backend mock")
+        elif spec.reviewer.backend == "jev" and not os.environ.get("TYPESAFE_API_KEY", "").strip():
+            errs.append("decision reviewer backend jev needs TYPESAFE_API_KEY set (offline runs should use backend mock)")
+        if spec.reviewer.backend == "local":
+            errs.extend(_local_reviewer_errors(spec))
+        if spec.reviewer.backend == "api":
+            errs.extend(_api_reviewer_errors(spec))
+        if spec.reviewer.backend == "decisions":
+            errs.extend(_decisions_reviewer_errors(spec))
+        if spec.task == "pipeline" and not spec.reviewer.classes:
+            errs.append("decision reviewer on a pipeline run needs at least one class with a cutoff")
+        if spec.task == "extraction_gate" and not spec.job.mock and spec.reviewer.backend != "decisions":
+            errs.append("a live extraction_gate run needs reviewer backend decisions; "
+                        f"{spec.reviewer.backend!r} has no extraction-gate path")
+    elif spec.task == "extraction_gate" and not spec.job.mock:
+        errs.append("a live extraction_gate run needs a reviewer block: backend decisions with a Decisions-API "
+                    "model, a kind: extraction_gate question set and reviewer.handoff_run")
+    elif spec.task == "sorter_reviewer" and not spec.job.mock and _reviewer_route_bills_tokens(spec):
         # A paid reviewer calibration must name its reviewer: without a reviewer block the
         # sorter_reviewer chat agent runs, which is how chat Luna was calibrated by mistake.
-        return ["a paid sorter_reviewer run needs a reviewer block: backend decisions with a Decisions-API model "
-                "(e.g. openai/gpt-6-luna-decisions) and questions, or backend api with allow_chat_model: true"]
-    return []
-
-
-def _judge_errors(spec: RunSpec) -> list[str]:
-    """Phase 4 ``judge: mode: correct``: priced, pinned judge models on OpenRouter, and the pool file.
-
-    Verify mode runs today's judge on the pipeline's judge model, so it adds nothing to check.
-    """
-    judge = spec.judge
-    if judge is None or judge.mode != "correct":
-        return []
-    from mailroom_sandbox import correcting_judge, provider_pins
-    from mailroom_sandbox.agent_routes import describe
-    from mailroom_sandbox.job.api_budget import unpriced
-
-    errs: list[str] = []
-    models = correcting_judge.judge_models(judge.model_dump())
-    errs += [f"judge model {model} has no price in config/api_prices.yaml" for model in unpriced(models)]
-    pins = provider_pins.load_pins()
-    errs += [f"judge model {model} has no provider pin in config/provider_pins.yaml (served model must match)"
-             for model in models if not ((pins.get(model) or {}).get("order"))]
-    provider = str((describe(spec).get("judge") or {}).get("provider") or "")
-    if provider != "openrouter":
-        errs.append(f"judge.mode correct calls its judge models on OpenRouter; profile {spec.profile!r} routes the "
-                    f"judge to {provider or 'nothing'}")
-    from mailroom_sandbox.judge_references import pool_path
-
-    if judge.reference_pool and not pool_path(judge.reference_pool).is_file():
-        errs.append(f"judge.reference_pool {judge.reference_pool} is not a file")
-    return errs
-
-
-def _openrouter_key_error(spec: RunSpec) -> list[str]:
-    # Without this, a keyless run fails soft on every document (review, ok) and spends nothing.
-    needs_key = spec.engine.kind == "openrouter" and not spec.job.mock
-    if needs_key and not os.environ.get("OPENROUTER_API_KEY", "").strip():
-        return ["engine kind openrouter needs OPENROUTER_API_KEY set in this shell"]
-    return []
-
-
-def _vllm_bound_errors(spec: RunSpec) -> list[str]:
+        errs.append("a paid sorter_reviewer run needs a reviewer block: backend decisions with a Decisions-API model "
+                    "(e.g. openai/gpt-6-luna-decisions) and questions, or backend api with allow_chat_model: true")
     vllm = spec.engine.vllm
-    errs: list[str] = []
     if vllm.max_model_len < 1:
         errs.append("max_model_len must be >= 1")
     if not 0.0 < vllm.gpu_memory_utilization <= 1.0:
         errs.append("gpu_memory_utilization must be in (0, 1]")
     if vllm.max_num_seqs < 1:
         errs.append("max_num_seqs must be >= 1")
+    if spec.engine.modal:
+        if spec.engine.modal.image_tag == "latest":
+            errs.append("modal image_tag must be pinned (never 'latest')")
+        if spec.engine.modal.max_containers < 1:
+            errs.append("modal max_containers must be >= 1 (cost guard)")
+        # Mock runs call no vLLM endpoint, so admission cannot serialize billed GPU time.
+        if not spec.job.mock and spec.engine.kind == "modal-vllm" and spec.job.concurrency > 1 and vllm.max_inputs < 1:
+            errs.append(
+                f"job.concurrency {spec.job.concurrency} needs engine.vllm.max_inputs >= 1: "
+                "with 0 Modal serves one request at a time while the GPU bills"
+            )
     return errs
-
-
-def _modal_admission_error(spec: RunSpec) -> str | None:
-    # Mock runs call no vLLM endpoint, so admission cannot serialize billed GPU time.
-    modal = spec.engine.modal
-    if modal is None or spec.job.mock or spec.engine.kind != "modal-vllm":
-        return None
-    if spec.job.concurrency <= 1 or spec.engine.vllm.max_inputs >= 1:
-        return None
-    return (f"job.concurrency {spec.job.concurrency} needs engine.vllm.max_inputs >= 1: "
-            "with 0 Modal serves one request at a time while the GPU bills")
-
-
-def _modal_engine_errors(spec: RunSpec) -> list[str]:
-    modal = spec.engine.modal
-    if modal is None:
-        return []
-    errs: list[str] = []
-    if modal.image_tag == "latest":
-        errs.append("modal image_tag must be pinned (never 'latest')")
-    if modal.max_containers < 1:
-        errs.append("modal max_containers must be >= 1 (cost guard)")
-    admission = _modal_admission_error(spec)
-    if admission:
-        errs.append(admission)
-    return errs
-
-
-def _engine_errors(spec: RunSpec) -> list[str]:
-    """Engine, route, and reviewer refusals, in the order preflight prints them."""
-    return [
-        *_named_agent_errors(spec),
-        *_confidence_class_errors(spec),
-        *archive_floor_mismatches(spec),
-        *_agent_route_errors(spec),
-        *_decision_slots_errors(spec),
-        *_judge_errors(spec),
-        *_archive_check_errors(spec),
-        *_keep_best_errors(spec),
-        *_reviewer_class_errors(spec),
-        *_jev_backend_errors(spec),
-        *_reviewer_backend_errors(spec),
-        *_present_reviewer_task_errors(spec),
-        *_missing_reviewer_errors(spec),
-        *_openrouter_key_error(spec),
-        *_vllm_bound_errors(spec),
-        *_modal_engine_errors(spec),
-    ]
 
 
 def _engine_summary(spec: RunSpec) -> str:
@@ -845,394 +563,6 @@ def record_cold_boot(store: RunStore, probe: Mapping[str, Any], *, run_id: str |
     return measurement
 
 
-def _extracts(spec: RunSpec) -> bool:
-    return spec.task in ("pipeline", "specialist") or spec.task.endswith("_specialist")
-
-
-def _run_knobs(spec: RunSpec, run_id: str | None) -> dict[str, Any]:
-    """The run ``agent_knobs`` snapshot: one resolution shared by the plan and the lock."""
-    from mailroom_sandbox.job.length_fix import with_length_fix_defaults
-    from mailroom_sandbox.job.specialist_posture import agent_knobs_for_run
-    from mailroom_sandbox.runtime import resolve_agent_knobs
-
-    knobs = resolve_agent_knobs(spec.agent_knobs or agent_knobs_for_run(run_id))
-    # #214: a pipeline run on self-hosted Qwen3 vLLM defaults the length-fix
-    # sampling for the chunked specialists it configured nothing for. Explicit
-    # or posture knobs always win; the merged map freezes into the lock.
-    return with_length_fix_defaults(knobs, spec)
-
-
-def _record_context_plan(report: dict[str, Any], spec: RunSpec, store: RunStore, knobs: dict[str, Any]) -> None:
-    """Attach the informational context plan; it never fails preflight.
-
-    ``knobs`` is the exact snapshot the lock holds (or will be written with).
-    """
-    if not _extracts(spec):
-        return
-    from mailroom_sandbox.job.context_plan import plan_for_spec
-
-    try:
-        rows = store.dataset_rows()
-        if spec.target:  # plan only what the runner will execute
-            from mailroom_sandbox.eval.primary import rows_for_class
-
-            rows = rows_for_class(rows, spec.target)
-        cp = plan_for_spec(spec, rows, knobs=knobs)
-    except Exception as exc:  # noqa: BLE001 — advisory only
-        _log.debug("context plan skipped", exc_info=exc)
-        report["checks"].append({"name": "context_plan", "ok": True, "detail": f"skipped: {exc}"})
-        return
-    report["context_plan"] = cp
-    warnings = cp["warnings"]
-    detail = f"{len(warnings)} warning(s): " + " | ".join(warnings) if warnings else "budgets fit every document"
-    report["checks"].append({"name": "context_plan", "ok": True, "detail": detail})
-
-
-def _api_reader(spec: RunSpec, agent: str) -> bool:
-    route = spec.agent_routes.get(agent)
-    return (route.provider if route is not None else spec.engine.kind) in ("openrouter", "api")
-
-
-def merger_reads_block(spec: RunSpec, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """Phase 5 part 2: the merger switches, the merger judge and whole-read equivalents per drawn merger.
-
-    The estimate per merger is sorter share + intake share + 1 (the main extraction read) + the
-    question-group excerpts' share + the gap retry's (at most one section read the size of the
-    largest group), each a fraction of the document's characters. ``errors`` names a merger
-    ``judge_max_passes: 0`` without ``job.merger.question_groups``: the vendored routers ignore 0,
-    so the run would still judge every merger. ``None`` for a run with no merger and no switch.
-    """
-    from mailroom_sandbox import merger_reads as mr
-    from mailroom_sandbox import merger_sections, merger_tables
-    from mailroom_sandbox.job.routing_audit import effective_thresholds, thresholds_for
-    from mailroom_sandbox.job.spec import MergerReadsSpec
-
-    mergers = [str(r.get("doc_text") or "") for r in rows if str(r.get("expected_doc_class") or "") == "merger_agreement"]
-    head = bool(spec.job.long_document_head)
-    if spec.task != "pipeline" or not (mergers or spec.job.merger is not None or head):
-        return None
-    switches = {**(spec.job.merger or MergerReadsSpec()).model_dump(), "long_document_head": head}
-    judge = thresholds_for(effective_thresholds(spec.confidence), "merger_agreement")
-    passes = judge.get("judge_max_passes")
-    errors = merger_judge_errors(spec)
-    rule: bool | None = None
-    if passes == 0:
-        from graph import route_spec
-
-        from mailroom_sandbox import vendor_hotfixes
-        from mailroom_sandbox.job.otel import locked_pipeline_provider
-
-        # Same import-time Langfuse warmup as _hotfix_check. Hold it to this run's sink.
-        with locked_pipeline_provider({"trace": {"sink": spec.trace.sink}}):
-            vendor_hotfixes.apply_hotfixes()
-        names = {r.name for node in ("extract", "retry_extract") for r in route_spec.route_rules(node)}
-        rule = switches["question_groups"] and _merger_judge_rule_name() in names
-    shares: dict[str, list[float]] = {k: [] for k in ("sorter", "intake", "groups", "gap_retry")}
-    for text in mergers:
-        chars = max(len(text), 1)
-        long_doc = head and len(text) > mr.HEAD_THRESHOLD
-        shares["sorter"].append(min(1.0, (mr.SORTER_HEAD + mr.SORTER_TAIL) / chars)
-                                if long_doc and _api_reader(spec, "sorter") else 1.0)
-        shares["intake"].append(min(1.0, mr.INTAKE_HEAD / chars) if long_doc and _api_reader(spec, "intake") else 1.0)
-        group = [sum(len(e.text) for e in merger_sections.question_excerpts(text, qs)[0]) / chars
-                 for qs in merger_tables.group_questions(int(switches["groups"])).values()] \
-            if switches["question_groups"] else []
-        shares["groups"].append(sum(group))
-        shares["gap_retry"].append(max(group, default=0.0) if switches["gap_retry"] else 0.0)
-    per = {k: round(sum(v) / len(v), 3) if v else 0.0 for k, v in shares.items()}
-    per["extract"] = 1
-    per["total"] = round(per["sorter"] + per["intake"] + 1 + per["groups"] + per["gap_retry"], 3)
-    return {"switches": switches,
-            "merger_judge": {"judge_max_passes": passes, "arbiter_retry_max": judge.get("arbiter_retry_max"),
-                             "retry_max": judge.get("retry_max"), "judge_rule": rule},
-            "estimate": {"mergers": len(mergers), "per_merger": per,
-                         "mean_chars": round(sum(map(len, mergers)) / len(mergers)) if mergers else 0,
-                         "note": "whole-document-read equivalents per merger; a low-confidence re-read "
-                                 "(retry_max) repeats the main read and the group reads (never the gap "
-                                 "retry, at most one a document)"},
-            "errors": errors}
-
-
-def merger_judge_errors(spec: RunSpec) -> list[str]:
-    """The spec-only refusal: a merger ``judge_max_passes: 0`` on a pipeline run without question groups.
-
-    It reads no dataset row, so nothing the estimate does can skip it (critical regressions 4 and 5).
-    """
-    from mailroom_sandbox.job.routing_audit import effective_thresholds, thresholds_for
-
-    if spec.task != "pipeline":
-        return []
-    passes = thresholds_for(effective_thresholds(spec.confidence), "merger_agreement").get("judge_max_passes")
-    if passes == 0 and not (spec.job.merger is not None and spec.job.merger.question_groups):
-        return ["confidence.by_class.merger_agreement.judge_max_passes 0 needs job.merger.question_groups "
-                "(HF-030's route rule): without it the vendored routers ignore 0 and still judge every merger"]
-    return []
-
-
-def _merger_judge_rule_name() -> str:
-    from mailroom_sandbox.merger_extract import MERGER_JUDGE_RULE
-
-    return MERGER_JUDGE_RULE
-
-
-def _record_merger_reads(report: dict[str, Any], spec: RunSpec, store: RunStore) -> bool:
-    """Attach the merger_reads block; False (preflight failed, no lock) only on its judge-routing error.
-
-    The refusal is computed from the spec alone, before the advisory estimate, so an estimate that
-    raises (an unreadable row, a locator error) never skips it.
-    """
-    refused = merger_judge_errors(spec)
-    try:
-        block = merger_reads_block(spec, store.dataset_rows())
-    except Exception as exc:  # noqa: BLE001 — the estimate is advisory; the refusal is not
-        _log.debug("merger_reads block skipped", exc_info=exc)
-        if refused:
-            report["status"] = "failed"
-            report["checks"].append({"name": "merger_reads", "ok": False, "detail": "; ".join(refused)})
-            return False
-        report["checks"].append({"name": "merger_reads", "ok": True, "detail": f"skipped: {exc}"})
-        return True
-    if block is None:
-        if refused:
-            report["status"] = "failed"
-            report["checks"].append({"name": "merger_reads", "ok": False, "detail": "; ".join(refused)})
-            return False
-        return True
-    report["merger_reads"] = block
-    if block["errors"]:
-        report["status"] = "failed"
-        report["checks"].append({"name": "merger_reads", "ok": False, "detail": "; ".join(block["errors"])})
-        return False
-    per = block["estimate"]["per_merger"]
-    on = [k for k, v in block["switches"].items() if v is True]
-    report["checks"].append({"name": "merger_reads", "ok": True, "detail": (
-        f"switches {', '.join(on) or 'off'}; merger judge_max_passes {block['merger_judge']['judge_max_passes']}; "
-        f"~{per['total']} whole-read equivalents per merger over {block['estimate']['mergers']} drawn")})
-    return True
-
-
-#: Decision-model tasks: the engine is the reviewer itself (see the engine/reviewer check above).
-_DECISION_MODEL_TASKS = ("sorter_reviewer", "extraction_gate")
-
-
-def _blocking_gaps(spec: RunSpec, gaps: list[str]) -> list[str]:
-    """Gaps that fail preflight without ``require``: an API reader this run calls, left short.
-
-    Only readers the task calls count (:func:`_task_readers`); a pipeline task calls them all.
-
-    A decision-model task on a non-chat backend (Decisions, Jev) calls no pipeline reader,
-    so the readers' unfitted budgets cannot truncate anything there.
-    """
-    reviewer = getattr(spec, "reviewer", None)
-    if spec.task in _DECISION_MODEL_TASKS and reviewer is not None and reviewer.backend != "api":
-        return []
-    excused = _explicit_input_knobs(spec)
-    return [gap for gap in _called_gaps(spec, gaps) if not _knob_excuses(gap, excused)]
-
-
-def _called_gaps(spec: RunSpec, gaps: list[str]) -> list[str]:
-    """The gaps of readers ``spec.task`` calls (every gap when it may call any reader)."""
-    called = _task_readers(spec.task)
-    return [gap for gap in gaps if called is None or gap.split(":", 1)[0] in called]
-
-
-#: Readers an isolated task calls. A task not listed (pipeline, chained, isolated,
-#: local_vs_api, specialist, extract, ...) may call any reader, so every gap blocks there.
-_SORTER_READERS = frozenset({"intake", "sorter", "sorter_reviewer"})
-_TASK_READERS: dict[str, frozenset[str]] = {
-    "sorter": _SORTER_READERS,
-    "sorter_vs_modernbert": _SORTER_READERS,
-    "sorter_reviewer": frozenset({"sorter", "sorter_reviewer"}),
-}
-
-
-def _task_readers(task: str) -> frozenset[str] | None:
-    """The readers ``task`` calls, or ``None`` when it may call any of them.
-
-    An agent-registered task (``eval.agents.SPECS``: ``judge``, ``contracts_specialist``, ...)
-    runs that one agent, so only its own gaps can truncate anything.
-    """
-    if task in _TASK_READERS:
-        return _TASK_READERS[task]
-    try:
-        from mailroom_sandbox.eval.agents import SPECS
-    except Exception:  # noqa: BLE001 - unknown: every reader may be called
-        return None
-    return frozenset({task}) if task in SPECS else None
-
-
-_KNOB_FIXABLE_GAPS = ("max_input_chars=", "has no context_length")
-_SOURCE_READERS = ("judge", "arbiter")  # context_fit._SOURCE_AGENTS: they read a source excerpt
-
-
-def _knob_excuses(gap: str, excused: set[str]) -> bool:
-    """An explicit ``max_input_chars`` knob excuses an input-budget gap, never a source window.
-
-    The knob sets the reader's input length; the 16k sliding source window is a separate
-    vendored constant the knob cannot widen, so that gap still blocks.
-    """
-    name = gap.split(":", 1)[0]
-    if name not in excused:
-        return False
-    if name in _SOURCE_READERS and "has no context_length" in gap:
-        # An unfitted judge/arbiter also keeps the 16k source excerpt; that gap is not
-        # emitted separately when the context is unknown, so this one must still block.
-        return False
-    return any(marker in gap for marker in _KNOB_FIXABLE_GAPS)
-
-
-def _explicit_input_knobs(spec: RunSpec) -> set[str]:
-    """Agents whose ``max_input_chars`` the run YAML sets in ``agent_knobs`` (not a posture default)."""
-    return {
-        str(name) for name, knob in (spec.agent_knobs or {}).items()
-        if isinstance(knob, dict) and knob.get("max_input_chars") is not None
-    }
-
-
-def _decision_blocks(spec: RunSpec) -> list[tuple[str, str, str]]:
-    """``(lane, model, question-set stem)`` for every Decisions-API request the run makes."""
-    out: list[tuple[str, str, str]] = []
-    reviewer = getattr(spec, "reviewer", None)
-    if reviewer is not None and reviewer.backend == "decisions" and reviewer.questions:
-        out.append(("reviewer", reviewer.model, reviewer.questions))
-    gate = getattr(spec, "extraction_gate", None)
-    if gate is not None:
-        out.append(("extraction_gate", gate.model, gate.questions))
-    resolver = getattr(getattr(spec, "decision_slots", None), "resolver", None)
-    if resolver is not None:
-        out.append(("closed_field_resolver", resolver.model, resolver.questions))
-    return out
-
-
-def _reviewer_override(spec: RunSpec, wanted: int | None) -> int | None:
-    """The reviewer's requested cap with a run's ``reviewer.max_input_chars`` applied.
-
-    Mirrors ``decision_backends.classify_window_chars`` where a spec carries that field:
-    the run's value raises the question set's cap and never lowers it, and it is the cap
-    when the set has none. A spec without the field keeps the set's cap.
-    """
-    extra = getattr(getattr(spec, "reviewer", None), "max_input_chars", None)
-    if not isinstance(extra, int) or isinstance(extra, bool) or extra < 1:
-        return wanted
-    return max(wanted, extra) if wanted else extra
-
-
-def _record_decision_windows(report: dict[str, Any], spec: RunSpec) -> bool:
-    """Record the model and input window of each Decisions lane (advisory).
-
-    A swapped decision model (Jev 1.14, Gemini Decision, ...) reads at most its own context:
-    ``decision_input_cap`` cuts a question set's ``max_input_chars`` to the model's window,
-    and this check says where that happens so a smaller window is never a surprise. The
-    reserve counts the lane's largest serialized questions, as execution does; the run's
-    handoff is unknown here, so each ``window_chars`` is an estimate that execution can
-    lower by the handoff's size.
-    """
-    blocks = _decision_blocks(spec)
-    if not blocks:
-        return True
-    from mailroom_sandbox.decision_backends import (
-        decision_input_cap,
-        decision_model,
-        lane_question_chars,
-        load_question_set,
-    )
-
-    rows, cut, refused = [], [], []
-    for lane, model, stem in blocks:
-        try:
-            qset = load_question_set(str(stem))
-        except Exception as exc:  # noqa: BLE001 - advisory: the lock step reports a bad stem
-            rows.append({"lane": lane, "model": model, "questions": stem, "error": str(exc)})
-            continue
-        try:
-            question_chars = lane_question_chars(lane, qset)
-        except Exception:  # noqa: BLE001 - questions that do not build: the default reserve still checks the window
-            question_chars = 0
-        caps = [qset.get("max_input_chars"), *((qset.get("max_input_chars_by_class") or {}).values())]
-        wanted = max(int(c) for c in caps if c) if any(caps) else None
-        if lane == "reviewer":
-            wanted = _reviewer_override(spec, wanted)
-        try:
-            # Sized like execution: the questions are counted; the run's handoff is not known yet.
-            window = decision_input_cap(model, wanted, question_chars=question_chars)
-        except ValueError as exc:  # a window too small to read the document: no request may go out
-            rows.append({"lane": lane, "model": model, "questions": stem, "question_chars": question_chars,
-                         "error": str(exc)})
-            refused.append(f"{lane}: {exc}")
-            continue
-        row = decision_model(model) or decision_model(str(model).split(":", 1)[0]) or {}
-        rows.append({"lane": lane, "model": model, "questions": stem, "context_length": row.get("context_length"),
-                     "max_input_chars": wanted, "question_chars": question_chars, "window_chars": window,
-                     "window_estimate": "excludes the run's handoff"})
-        if wanted and window < wanted:
-            cut.append(f"{lane} {model}: {stem} max_input_chars {wanted:,} cut to {window:,} "
-                       f"(the model's {row.get('context_length')}-token context)")
-    report["decision_windows"] = rows
-    if refused:
-        report["status"] = "failed"
-        report["checks"].append({"name": "decision_windows", "ok": False, "detail": "; ".join(refused)})
-        return False
-    detail = ("; ".join(cut) + " (longer documents are truncated; answers report truncated)") if cut else \
-        ", ".join(f"{r['lane']}={r['model']} ({r.get('window_chars') or '?'} chars)" for r in rows)
-    report["checks"].append({"name": "decision_windows", "ok": True, "detail": detail})
-    return True
-
-
-def _record_expanded_inputs(
-    report: dict[str, Any], spec: RunSpec, knobs: dict[str, Any], *, require: bool,
-) -> bool:
-    """Record each reader's expanded input length. Return whether preflight may continue.
-
-    A long-context API reader (OpenRouter) still on the short Modal/L4 budget fails the
-    run before a lock is written: HF-009 reads whole documents on API routes, so an
-    unfitted budget (say a model with no ``context_length`` on the price sheet) would
-    reject every longer document mid-run instead of reading it. Only readers the task
-    calls count (:func:`_task_readers`). The one exception is an input-budget gap of a
-    reader whose ``max_input_chars`` the run YAML sets in ``agent_knobs`` on purpose
-    (never a short source window, nor a judge or arbiter with no ``context_length``);
-    that gap is recorded and fails only under ``require`` (``job.require_expanded_inputs``
-    or ``sandbox run preflight --require-expanded-inputs``). A posture default is not a
-    run choice and is never excused. A Modal or local route has nothing to swap and
-    stays ok.
-    """
-    from mailroom_sandbox.context_fit import expansion_status
-    from mailroom_sandbox.job.context_plan import taxonomy_for_spec
-
-    try:
-        status = expansion_status(taxonomy_for_spec(spec, knobs))
-    except Exception as exc:  # noqa: BLE001 — the check must not hide a taxonomy error when required
-        _log.debug("expanded-input check skipped", exc_info=exc)
-        ok = not require
-        if not ok:
-            report["status"] = "failed"
-        report["checks"].append({"name": "expanded_inputs", "ok": ok, "detail": f"skipped: {exc}"})
-        return ok
-    report["expanded_inputs"] = status
-    gaps = status["gaps"]
-    applicable = [row for row in status["agents"] if row["expanded"] is not None]
-    if not applicable:
-        detail, ok = "no long-context route; input lengths stay on the local budget", True
-    elif require and (called := _called_gaps(spec, gaps)):
-        detail, ok = "; ".join(called), False
-    elif blocking := _blocking_gaps(spec, gaps):
-        detail = (
-            "API reader(s) would run on the short Modal/L4 budget (set the model's "
-            "context_length in config/api_prices.yaml, or an explicit agent_knobs "
-            "max_input_chars): " + "; ".join(blocking)
-        )
-        ok = False
-    elif gaps:
-        detail = f"not required; {len(gaps)} reader(s) on a run-set short budget: " + "; ".join(gaps)
-        ok = True
-    else:
-        shown = ", ".join(f"{row['agent']}={row['max_input_chars']}" for row in applicable if row["expanded"])
-        detail, ok = f"expanded input lengths on: {shown}", True
-    if not ok:
-        report["status"] = "failed"
-    report["checks"].append({"name": "expanded_inputs", "ok": ok, "detail": detail})
-    return ok
-
-
 def _modal_check(spec: RunSpec) -> bool:
     modal = spec.engine.modal
     if modal is None:
@@ -1269,179 +599,6 @@ def _takeover_foreign_store() -> bool:
     }
 
 
-def _git(path: Path, *args: str) -> str | None:
-    """One ``git -C path`` answer, or None when git or the checkout is unavailable."""
-    import subprocess
-
-    try:
-        out = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
-                             timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return (out.stdout.strip() or None) if out.returncode == 0 else None
-
-
-def package_checkout() -> dict[str, str | None]:
-    """The checkout the imported ``mailroom_sandbox`` package lives in (SAND-104, #312).
-
-    A worktree whose ``.venv`` links to another checkout's venv imports that
-    checkout's code. ``git_snapshot()`` reads the cwd, so it cannot show this.
-    ``SANDBOX_ROOT`` is deliberately ignored: this is where the code came from.
-    """
-    import mailroom_sandbox
-
-    here = Path(mailroom_sandbox.__file__).resolve().parent
-    root = next((p for p in here.parents if (p / "pyproject.toml").is_file() and (p / "src").is_dir()), here)
-    return {"path": str(root), "commit": _git(root, "rev-parse", "HEAD")}
-
-
-def _cwd_checkout() -> Path | None:
-    """The git checkout the run is launched from, or None outside one."""
-    top = _git(Path.cwd(), "rev-parse", "--show-toplevel")
-    return Path(top).resolve() if top else None
-
-
-def _allow_foreign_checkout() -> bool:
-    return os.environ.get("SANDBOX_ALLOW_FOREIGN_CHECKOUT", "").strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _hotfix_identity() -> dict[str, Any]:
-    from mailroom_sandbox import vendor_hotfixes
-
-    return vendor_hotfixes.describe()
-
-
-def _hotfix_check(spec: RunSpec | None = None) -> dict[str, Any]:
-    """Every sandbox hotfix still matches the vendored code it wraps (mailroom_sandbox.vendor_hotfixes).
-
-    Applying the hotfixes imports ``pipeline.watcher``, and that module fetches Langfuse score
-    configs as it loads. Do the import under the run's locked trace sink. A ``sink: none`` run
-    otherwise inherits ``OBSERVABILITY_PROVIDER=langfuse`` from the environment and logs
-    ``score_config_fetch_failed`` against a backend the run is not using.
-    """
-    from contextlib import nullcontext
-
-    from mailroom_sandbox import vendor_hotfixes
-    from mailroom_sandbox.job.otel import locked_pipeline_provider
-
-    sink = None if spec is None else {"trace": {"sink": spec.trace.sink}}
-    with locked_pipeline_provider(sink) if sink is not None else nullcontext():
-        status = vendor_hotfixes.apply_hotfixes()
-    stale = sorted(i for i, s in status.items() if s == "stale")
-    unavailable = sorted(i for i, s in status.items() if s != "applied" and s != "stale"
-                         and not (i == "HF-005" and s == "unavailable"))
-    detail = ", ".join(f"{i} {s}" for i, s in sorted(status.items())) or "none"
-    if stale:
-        return {"name": "vendor_hotfixes", "ok": False,
-                "detail": f"{detail}: the vendored target changed; re-validate or retire {', '.join(stale)} "
-                          "(docs/vendor-hotfixes.md)"}
-    if unavailable:
-        return {"name": "vendor_hotfixes", "ok": False,
-                "detail": f"{detail}: required hotfixes are not applied: {', '.join(unavailable)} "
-                          "(install the pipeline dependencies; docs/vendor-hotfixes.md)"}
-    return {"name": "vendor_hotfixes", "ok": True, "detail": detail}
-
-
-def _scoring_hotfix_identity() -> dict[str, Any]:
-    from mailroom_sandbox import scoring_hotfixes
-
-    return scoring_hotfixes.describe()
-
-
-def _scoring_hotfix_check() -> dict[str, Any]:
-    """Every scoring hotfix still matches the code it corrects (mailroom_sandbox.scoring_hotfixes)."""
-    from mailroom_sandbox import scoring_hotfixes
-
-    status = scoring_hotfixes.status(refresh=True)
-    stale = sorted(i for i, s in status.items() if s == "stale")
-    # An unavailable target also disables its fix (current_ids()), so the run would lock and
-    # report uncorrected metrics; it fails the check like a stale one.
-    missing = sorted(i for i, s in status.items() if s == "unavailable")
-    detail = ", ".join(f"{i} {s}" for i, s in sorted(status.items())) or "none"
-    if stale or missing:
-        why = []
-        if stale:
-            why.append(f"a scored target changed; re-validate or retire {', '.join(stale)}")
-        if missing:
-            why.append(f"a scored target could not be resolved for {', '.join(missing)}")
-        return {"name": "scoring_hotfixes", "ok": False,
-                "detail": f"{detail}: {'; '.join(why)} (docs/scoring-hotfixes.md)"}
-    return {"name": "scoring_hotfixes", "ok": True, "detail": detail}
-
-
-#: Vendored environment switches that change which model calls a document makes (or which model
-#: answers), read at call time and recorded nowhere in the lock. Set in the launching shell, one of
-#: them silently changes a locked run's routing, call count and cost (the judge lane, the intake
-#: pass, free-model substitution, page images in the prompt). Each maps to its vendored default.
-ROUTING_ENV_SWITCHES = {
-    "MAILROOM_JUDGE_VERIFY": "on",       # graph.routing.judge_gate / HF-007: the whole judge lane
-    "MAILROOM_JUDGE_HIGH_BAND": "on",    # HF-007: off restores the vendored judge band
-    "MAILROOM_LLM_INTAKE": "1",          # agents.intake: the LLM intake pass
-    "MAILROOM_LLM_FREE_ONLY": "",        # llm.client: refuses every non-free model
-    "MAILROOM_VISION_ENABLED": "",       # llm.vision: page images (taxonomy vision.enabled when unset)
-    "MAILROOM_VISION_MAX_PAGES": "",
-    "MAILROOM_VISION_DPI": "",
-    "MAILROOM_RELATIONS_LLM": "1",       # pipeline.relations: the post-archive relations LLM pass
-}
-
-
-def _pipeline_dotenv() -> Path | None:
-    """The ``.env`` the vendored pipeline loads at import (``pipeline.env.load_env``), if present.
-
-    It never overrides the shell, but it fills any switch the shell leaves unset, so a routing
-    switch written there changes the run just as an exported one does.
-    """
-    try:
-        spec = find_spec("pipeline.env")
-    except (ImportError, ValueError):
-        return None
-    if spec is None or not spec.origin:
-        return None
-    path = Path(spec.origin).resolve().parent.parent.parent / ".env"
-    return path if path.is_file() else None
-
-
-def _dotenv_switches(path: Path | None) -> dict[str, str]:
-    if path is None:
-        return {}
-    from dotenv import dotenv_values
-
-    values = dotenv_values(path)
-    return {name: str(values[name]) for name in ROUTING_ENV_SWITCHES if values.get(name) is not None}
-
-
-def _routing_env_check() -> dict[str, Any]:
-    """Refuse a run whose shell sets a routing switch the run lock would not record."""
-    dotenv = _pipeline_dotenv()
-    found = {name: os.environ[name] for name in ROUTING_ENV_SWITCHES if name in os.environ}
-    from_file = {name: v for name, v in _dotenv_switches(dotenv).items() if name not in found}
-    if not found and not from_file:
-        return {"name": "routing_env", "ok": True, "detail": "no routing environment switch is set"}
-    shown = ", ".join(f"{name}={value!r}" for name, value in sorted(found.items()))
-    if from_file:
-        listed = ", ".join(f"{name}={value!r}" for name, value in sorted(from_file.items()))
-        shown = ", ".join(x for x in (shown, f"{listed} (in {dotenv})") if x)
-    return {"name": "routing_env", "ok": False, "detail": (
-        f"{shown} set in the environment: these change the run's model calls but are not recorded in "
-        "its lock, so the lock would not describe what ran. Unset them, or set the behavior in the "
-        "run's config (for example confidence.judge_band_high or a confidence block) where it is locked")}
-
-
-def _checkout_check(package: Mapping[str, Any]) -> dict[str, Any]:
-    """Fail when the launch checkout and the imported code's checkout differ."""
-    cwd = _cwd_checkout()
-    code = Path(str(package["path"])).resolve()
-    if cwd is None:
-        return {"name": "checkout", "ok": True, "detail": f"code from {code} (cwd is not a git checkout)"}
-    if cwd == code:
-        return {"name": "checkout", "ok": True, "detail": f"code from {code}"}
-    detail = (f"code is imported from {code}, but the run is launched from {cwd}; the lock's git "
-              f"commit would name the wrong code. From a worktree, export PYTHONPATH=\"$PWD/src\"")
-    if _allow_foreign_checkout():
-        return {"name": "checkout", "ok": True, "detail": f"{detail} (accepted: SANDBOX_ALLOW_FOREIGN_CHECKOUT)"}
-    return {"name": "checkout", "ok": False, "detail": detail}
-
-
 def _prompt_summary(block: dict[str, Any]) -> str:
     agents = block.get("agents") or {}
     bits = [f"default={block.get('default', {}).get('source')}"]
@@ -1451,7 +608,6 @@ def _prompt_summary(block: dict[str, Any]) -> str:
 
 
 def _dataset_lock(prov: dict[str, Any], spec: RunSpec) -> dict[str, Any]:
-    """Combine requested dataset selection with prepared dataset provenance."""
     return {
         "repo": (spec.dataset.local_file().name if spec.dataset.local_file() else spec.dataset.repo),
         "config": spec.dataset.config,
@@ -1462,13 +618,6 @@ def _dataset_lock(prov: dict[str, Any], spec: RunSpec) -> dict[str, Any]:
         "revision_resolved": prov.get("revision_resolved"),
         "limit": spec.dataset.limit,
         "sample_seed": spec.dataset.sample_seed,
-        "selection": {"require_task_gt": spec.dataset.require_task_gt,
-                      **({"task_gt_min_field_labels": spec.dataset.task_gt_min_field_labels,
-                          "task_gt_field_label_rows": prov.get("task_gt_field_label_rows")}
-                         if spec.dataset.task_gt_min_field_labels is not None else {}),
-                      **({"min_labelled_units": spec.dataset.min_labelled_units,
-                          "labelled_floor_dropped": (prov.get("labelled_floor") or {}).get("dropped")}
-                         if spec.dataset.min_labelled_units is not None else {})},
         "strata": spec.dataset.strata,
         # DMR-066: actual drawn (doc_class::subclass) distribution — the lock
         # now proves the requested strata were really drawn (no silent
@@ -1532,7 +681,6 @@ def preflight(
     force: bool = False,
     dry_run: bool = False,
     live: bool = False,
-    require_expanded_inputs: bool = False,
 ) -> dict[str, Any]:
     """Prepare or validate a generation under the writer and control locks.
 
@@ -1540,12 +688,9 @@ def preflight(
     the preflight report, or ``busy_refused`` when the writer lock is held.
     ``force`` requests archival and a new generation but refuses possibly
     active writers; ``offline`` avoids remote prompt/tracing requirements.
-    ``live`` probes the engine for a new generation. ``dry_run`` checks
-    lock readability and replay ownership without resolving or preparing artifacts;
+    ``live`` probes the engine for a new generation. ``dry_run`` only checks
+    lock readability and returns without resolving or preparing artifacts;
     the run directory and lock files may still be created.
-    ``require_expanded_inputs`` fails the run when a long-context reader is
-    still on the short budget. The run's ``job.require_expanded_inputs`` does
-    the same. Either one is enough.
     Uncaught configuration and file-access errors propagate.
     """
     # Dotenv supplies prompt credentials, endpoint and tracing configuration.
@@ -1559,771 +704,15 @@ def preflight(
         if not run_dir(run_id).exists():
             return {"run_id": run_id, "status": "prepared", "checks": []}
         return _preflight(spec, run_id=run_id, config_path=config_path,
-                          offline=offline, force=force, dry_run=True, live=live,
-                          require_expanded_inputs=require_expanded_inputs)
+                          offline=offline, force=force, dry_run=True, live=live)
     store = RunStore(run_dir(run_id))
     try:
         with store.acquire(blocking=False), store.control():
             return _preflight(spec, run_id=run_id, config_path=config_path,
-                              offline=offline, force=force, dry_run=dry_run, live=live,
-                              require_expanded_inputs=require_expanded_inputs)
+                              offline=offline, force=force, dry_run=dry_run, live=live)
     except BlockingIOError:
         return {"status": "busy_refused", "run_id": run_id,
                 "detail": "run writer is active; cancel and wait for paused before resetting"}
-
-
-class _OpenRun:
-    """A generation that passed the early refusals and can be locked or resumed."""
-
-    def __init__(self, store, existing, report, prompt_block, prompt_text_sha, report_group, package, run_id):
-        self.store = store
-        self.existing = existing
-        self.report = report
-        self.prompt_block = prompt_block
-        self.prompt_text_sha = prompt_text_sha
-        self.report_group = report_group
-        self.package = package
-        self.run_id = run_id
-
-
-def _lock_read_failure(store, run_id: str):
-    """``(existing lock, failure report)``. A corrupt lock is a loud failure."""
-    try:
-        existing = store.read_lock()
-        store.refuse_replay()
-    except RuntimeError as exc:
-        # hub#41: a corrupt spec.lock.json is a LOUD preflight failure —
-        # never a silent run with spec_hash: null.
-        return None, {
-            "status": "failed",
-            "run_id": run_id,
-            "checks": [{"name": "lock", "ok": False, "detail": str(exc)}],
-        }
-    return existing, None
-
-
-def _heldout_failure(spec: RunSpec, run_id: str, report: dict[str, Any]):
-    """Refuse a sealed held-out before anything is prepared, including a resume."""
-    from mailroom_sandbox.heldout_seal import seal_errors
-
-    sealed = seal_errors(spec, run_id)
-    if sealed:
-        report["status"] = "failed"
-        report["checks"].append({"name": "heldout_seal", "ok": False, "detail": "; ".join(sealed)})
-        return report
-    return None
-
-
-def _prompt_surface(spec: RunSpec, offline: bool, report: dict[str, Any]):
-    """``(prompt block, text digest, failure)``. Drift hashing needs the resolved text."""
-    try:
-        # Unnamed agents run their lineage frontrunner, never the vendored prompt (prompt_lineage).
-        from mailroom_sandbox.prompt_lineage import with_lineage_defaults
-
-        prompt_block = prompt_lock_block(with_lineage_defaults(spec.prompt, spec.task), offline=offline)
-    except (KeyError, PromptSelectionError) as exc:
-        report["status"] = "failed"
-        report["checks"] = [{"name": "prompt", "ok": False, "detail": str(exc)}]
-        return None, None, report
-    prompt_text_sha = _prompt_text_sha(prompt_block)
-    report["checks"].append({"name": "prompt", "ok": True, "detail": _prompt_summary(prompt_block)})
-    return prompt_block, prompt_text_sha, None
-
-
-def _blind_routing_failure(spec: RunSpec, report: dict[str, Any]):
-    """A live pipeline must not be handed the gold class (oracle routing)."""
-    if spec.task == "pipeline" and spec.job.blind_routing is False and not spec.job.mock:
-        report["status"] = "failed"
-        report["checks"].append({"name": "blind_routing", "ok": False, "detail": (
-            "job.blind_routing: false gives the pipeline graph the ground truth (oracle routing, "
-            "llm-mailroom #207); a live run must be blind: drop the key or set it to true")})
-        return report
-    return None
-
-
-def _identity_context(spec: RunSpec, report: dict[str, Any], run_id: str, config_path):
-    """``(package, report group, failure)``. Checkout and hotfix checks share the report."""
-    try:
-        report_group = _resolve_report_group(spec, run_id=run_id, config_path=config_path)
-    except ValueError as exc:
-        report["status"] = "failed"
-        report["checks"].append({"name": "report_group", "ok": False, "detail": str(exc)})
-        return None, None, report
-    # SAND-104 (#312): the code must come from the checkout the run is launched from,
-    # both for a new lock and for a start that reuses one.
-    package = package_checkout()
-    report["checks"].append(_checkout_check(package))
-    if not report["checks"][-1]["ok"]:
-        report["status"] = "failed"
-        return None, None, report
-    report["checks"].append(_routing_env_check())
-    if not report["checks"][-1]["ok"]:
-        report["status"] = "failed"
-        return None, None, report
-    report["checks"].append(_hotfix_check(spec))
-    if not report["checks"][-1]["ok"]:
-        report["status"] = "failed"
-        return None, None, report
-    report["checks"].append(_scoring_hotfix_check())
-    if not report["checks"][-1]["ok"]:
-        report["status"] = "failed"
-        return None, None, report
-    return package, report_group, None
-
-
-def _open_preflight(spec: RunSpec, *, run_id: str, config_path, offline: bool, dry_run: bool):
-    """The early refusals. A dict is the finished report; an ``_OpenRun`` continues."""
-    run_id = run_id or resolve_run_id(spec)
-    store = RunStore(run_dir(run_id))
-    existing, failed = _lock_read_failure(store, run_id)
-    if failed is not None:
-        return failed
-    report: dict[str, Any] = {"run_id": run_id, "status": "prepared", "checks": []}
-    if dry_run:
-        return report
-    failed = _heldout_failure(spec, run_id, report)
-    if failed is not None:
-        return failed
-    prompt_block, prompt_text_sha, failed = _prompt_surface(spec, offline, report)
-    if failed is not None:
-        return failed
-    failed = _blind_routing_failure(spec, report)
-    if failed is not None:
-        return failed
-    package, report_group, failed = _identity_context(spec, report, run_id, config_path)
-    if failed is not None:
-        return failed
-    return _OpenRun(store, existing, report, prompt_block, prompt_text_sha, report_group, package, run_id)
-
-
-def _hotfix_change(locked: Any, current: Mapping[str, Any]) -> str:
-    """Which fixes a locked hotfix set lacks, has extra or pins differently, against the current one."""
-    def by_id(block: Any) -> dict[str, Any]:
-        fixes = block.get("fixes") if isinstance(block, Mapping) else None
-        return {str(f.get("id")): {k: v for k, v in f.items() if k != "id"}
-                for f in (fixes if isinstance(fixes, list) else []) if isinstance(f, Mapping)}
-
-    old, new = by_id(locked), by_id(current)
-    parts = [f"{label} {', '.join(ids)}" for label, ids in (
-        ("added", sorted(set(new) - set(old))), ("dropped", sorted(set(old) - set(new))),
-        ("changed", sorted(i for i in set(old) & set(new) if old[i] != new[i]))) if ids]
-    return "; ".join(parts) or "only the hotfix module's code changed"
-
-
-def _hotfix_drift_detail(existing: Mapping[str, Any], store) -> str | None:
-    """Why a recorded hotfix set, or a pre-hotfix lock with completed work, cannot resume."""
-    from mailroom_sandbox import vendor_hotfixes
-
-    # Locks from before the hotfix layer carry no key and resume; a recorded set must match.
-    if "vendor_hotfixes" in existing and existing["vendor_hotfixes"] != (now := vendor_hotfixes.describe()):
-        return (f"vendor hotfix set changed since this run was locked ({_hotfix_change(existing['vendor_hotfixes'], now)}); "
-                "restore it or use --force to re-lock")
-    from mailroom_sandbox import scoring_hotfixes
-
-    if "scoring_hotfixes" in existing and existing["scoring_hotfixes"] != (now := scoring_hotfixes.describe()):
-        return (f"scoring hotfix set changed since this run was locked ({_hotfix_change(existing['scoring_hotfixes'], now)}); "
-                "restore it or use --force to re-lock")
-    # A lock from before the scoring hotfix layer with completed work would resume its pending
-    # rows on the hotfixed basis next to rows scored raw: one run, two scoring bases.
-    if "scoring_hotfixes" not in existing and store.read_checkpoint():
-        return ("this run was locked before the scoring hotfixes and has completed work; resuming "
-                "would mix scoring bases: use --force to re-lock and rerun it")
-    return None
-
-
-def _locked_task_gt(existing: Mapping[str, Any]):
-    """The lock's task-GT flag, or None when an older lock does not prove it."""
-    selection = (existing.get("dataset") or {}).get("selection") or {}
-    locked_filter = selection.get("require_task_gt")
-    if type(locked_filter) is not bool:
-        # Post-filter locks that explicitly hashed True remain unambiguous.
-        # Older omitted flags can mean either filtered or unfiltered: fail
-        # closed instead of treating the old hash as proof of False.
-        recorded = ((existing.get("spec_core") or {}).get("dataset") or {}).get("require_task_gt")
-        return True if recorded is True else None
-    return locked_filter
-
-
-def _optional_lock_drifted(existing: Mapping[str, Any], key: str, current) -> bool:
-    """A key absent on older locks resumes. A present key still drifts."""
-    return key in existing and existing.get(key) != current
-
-
-def _spec_fields_drifted(existing, spec: RunSpec, prompt_text_sha: str, report_group, locked_filter) -> bool:
-    """Spec hash, prompt text, runbook, or report group moved since the lock."""
-    if existing.get("spec_hash") != spec.spec_hash() or locked_filter != spec.dataset.require_task_gt:
-        return True
-    recorded_prompt = existing.get("prompt_text_sha")
-    if recorded_prompt and recorded_prompt != prompt_text_sha:
-        return True
-    if _optional_lock_drifted(existing, "runbook_id", spec.runbook_id or None):
-        return True
-    return _optional_lock_drifted(existing, "report_group", report_group or None)
-
-
-def _drift_refusal(existing, force: bool, spec: RunSpec, store, run_id: str, prompt_text_sha: str, report_group):
-    """Refuse resume when the locked identity no longer matches this checkout."""
-    if not existing or force:
-        return None
-    from mailroom_sandbox.dependency_sources import verify_locked
-
-    try:
-        verify_locked(existing)
-    except ValueError as exc:
-        return {"status": "drift_refused", "run_id": run_id, "detail": str(exc)}
-    detail = _hotfix_drift_detail(existing, store)
-    if detail:
-        return {"status": "drift_refused", "run_id": run_id, "detail": detail}
-    locked_filter = _locked_task_gt(existing)
-    if locked_filter is None:
-        return {"status": "drift_refused", "run_id": run_id,
-                "detail": "Legacy lock does not prove task-GT selection; preserve it and use --force to archive/re-lock explicitly"}
-    drifted = _spec_fields_drifted(existing, spec, prompt_text_sha, report_group, locked_filter)
-    # A changed 4.2.0 routing digest refuses on its own. Spec, prompt, runbook,
-    # or report-group drift keeps the broader message.
-    routing_detail = _routing_identity_drift(existing)
-    if not drifted and routing_detail:
-        return {"status": "drift_refused", "run_id": run_id, "detail": routing_detail}
-    fit_detail = _context_fit_drift(existing, spec) if not drifted else None
-    if fit_detail:
-        return {"status": "drift_refused", "run_id": run_id, "detail": fit_detail}
-    if drifted:
-        return {
-            "status": "drift_refused",
-            "run_id": run_id,
-            "spec_hash": spec.spec_hash(),
-            "locked_spec_hash": existing.get("spec_hash"),
-            "detail": (
-                "spec, resolved prompt text, runbook, or report group drifted "
-                "since the lock; pass --force to re-lock"
-            ),
-        }
-    return None
-
-
-def _fit_mismatch(locked: Any, taxonomy: Mapping[str, Any]) -> str | None:
-    """Why fitted windows no longer match, or None for a match or a legacy lock."""
-    if not isinstance(locked, dict) or not locked.get("sha256"):
-        return None
-    from mailroom_sandbox.context_fit import identity
-
-    if identity(taxonomy)["sha256"] == locked["sha256"]:
-        return None
-    return (
-        "context fit changed since this run was locked (model window or overlay); "
-        "pass --force to re-lock"
-    )
-
-
-def _lock_spec_view(lock: Mapping[str, Any]):
-    """The profile, model, routes and knobs a lock froze, as ``taxonomy_for_spec`` reads them."""
-    from types import SimpleNamespace
-
-    engine = lock.get("engine") if isinstance(lock.get("engine"), Mapping) else {}
-    return SimpleNamespace(
-        profile=lock.get("profile") or "modal-vllm",
-        engine=SimpleNamespace(model=engine.get("model")),
-        agent_models=lock.get("agent_models") or {},
-        agent_knobs=lock.get("agent_knobs") or {},
-        agent_routes=lock.get("agent_routes") or {},
-        confidence=lock.get("confidence") or {},
-        run_id=lock.get("run_id"),
-    )
-
-
-def context_fit_resume_detail(lock: Mapping[str, Any]) -> str | None:
-    """Refuse execution when this checkout would fit different windows than the lock.
-
-    Run-id resume does not repeat preflight. Locks without ``context_fit.sha256``
-    still run. A matching stamp runs. A mismatch must stop before any document.
-    """
-    if not isinstance(lock, Mapping):
-        return None
-    from mailroom_sandbox.job.context_plan import taxonomy_for_spec
-
-    knobs = lock.get("agent_knobs") or {}
-    return _fit_mismatch(lock.get("context_fit"), taxonomy_for_spec(_lock_spec_view(lock), knobs))
-
-
-def _context_fit_drift(existing, spec: RunSpec) -> str | None:
-    """Refuse a lock whose fitted windows no longer match this checkout.
-
-    Locks written before the stamp have no ``context_fit`` key and still resume.
-    """
-    from mailroom_sandbox.job.context_plan import taxonomy_for_spec
-
-    return _fit_mismatch(
-        existing.get("context_fit"),
-        taxonomy_for_spec(spec, existing.get("agent_knobs") or {}),
-    )
-
-
-def _foreign_store_refusal(existing, spec: RunSpec, force: bool, run_id: str):
-    """Refuse a --force re-lock of a store that belongs to another Modal app."""
-    if not existing or not force or _takeover_foreign_store():
-        return None
-    foreign = _foreign_app(existing, spec)
-    if not foreign:
-        return None
-    current_app = spec.engine.modal.app if spec.engine.modal else None
-    return {
-        "status": "foreign_store_refused",
-        "run_id": run_id,
-        "lock_app": foreign,
-        "spec_app": current_app,
-        "detail": (
-            f"this store is locked to modal app {foreign!r}, this fleet is "
-            f"{current_app!r} — a --force re-lock would archive another "
-            "fleet's items and both fleets would then append to the same "
-            "items.jsonl. Run the cell on the fleet that owns the store, "
-            "remove the store, or set SANDBOX_TAKEOVER_FOREIGN_STORE=1 to "
-            "take it over deliberately."
-        ),
-    }
-
-
-def _writer_still_live(store, force: bool, cp: Mapping[str, Any]) -> bool:
-    """A forced re-lock must not archive a generation that may still be writing."""
-    remote_call = (cp.get("remote") or {}).get("call_id")
-    if force and remote_call:
-        from mailroom_sandbox.job.remote import terminal_confirmed
-
-        # A stale checkpoint or diagnostic call graph is not proof of death.
-        remote_busy = not terminal_confirmed(store)
-    else:
-        remote_busy = False
-    return bool(force and (remote_busy or (cp.get("state") == "running" and not remote_call)))
-
-
-def _note_trace_reads_drift(spec: RunSpec, store, report: dict[str, Any]) -> None:
-    """Say so when ``job.trace_reads`` differs from the prepared lock; the lock wins.
-
-    The switch is observational and not part of ``spec_hash`` (hashing it would refuse resume for
-    every existing lock), so a changed value is neither drift nor a new generation: the run keeps
-    recording, or not recording, as it was locked. This is a note, not a refusal, because the only
-    way to change it is ``--force``, which archives the whole generation (finished items included)
-    for a setting that moves no route, score or cost.
-    """
-    if spec.task != "pipeline":  # only pipeline runs record read ranges
-        return
-    locked = (store.read_lock() or {}).get("job", {}).get("trace_reads", True)
-    if locked is spec.job.trace_reads:
-        return
-    report["checks"].append({
-        "name": "trace_reads",
-        "ok": True,
-        "detail": (
-            f"job.trace_reads is {str(spec.job.trace_reads).lower()} in this spec but the prepared lock "
-            f"keeps {str(bool(locked)).lower()}; the run uses the lock's value. It is not part of the spec "
-            "hash, so a re-preflight does not change it; to apply the new value re-lock with --force "
-            "(this archives the generation, finished items included)."
-        ),
-    })
-
-
-def _reuse_existing_lock(spec: RunSpec, store, existing, force: bool, report: dict[str, Any], *, require_expanded_inputs: bool = False):
-    """The existing generation's report, or None when preparation should continue."""
-    if not existing:
-        return None
-    if _writer_still_live(store, force, store.read_checkpoint() or {}):
-        return {"status": "busy_refused", "run_id": report["run_id"],
-                "detail": "generation may still have a live writer; cancel and confirm termination first"}
-    if force:
-        return None
-    # Existing lock is the generation's commit point. Validate its
-    # artifacts, never recreate missing bytes under that identity.
-    try:
-        store.verify_generation()
-    except RuntimeError as exc:
-        report["status"] = "failed"
-        report["checks"].append({"name": "generation", "ok": False, "detail": str(exc)})
-        return report
-    # Credentials live in the shell, not the lock: a lock prepared where
-    # the key was set must not let `run start` proceed where it is not.
-    eng_errors = _engine_errors(spec)
-    if eng_errors:
-        report["status"] = "failed"
-        report["checks"].append({"name": "engine_spec", "ok": False, "detail": "; ".join(eng_errors)})
-        return report
-    report["checks"].append({"name": "engine_spec", "ok": True, "detail": _engine_summary(spec)})
-    report.update({"spec_hash": existing["spec_hash"], "lock_path": str(store.lock_path)})
-    _note_trace_reads_drift(spec, store, report)
-    frozen = (store.read_lock() or {}).get("agent_knobs") or {}
-    _record_context_plan(report, spec, store, frozen)  # same report shape as a fresh preparation
-    if not _record_merger_reads(report, spec, store):
-        return report
-    if not _record_decision_windows(report, spec):
-        return report
-    require = require_expanded_inputs or bool(spec.job.require_expanded_inputs)
-    if not _record_expanded_inputs(report, spec, frozen, require=require):
-        return report
-    return report
-
-
-def _existing_generation(spec: RunSpec, opened: _OpenRun, *, force: bool, require_expanded_inputs: bool = False):
-    """Drift, foreign-store, and reuse refusals. None means prepare a new generation."""
-    failed = _drift_refusal(
-        opened.existing, force, spec, opened.store, opened.run_id, opened.prompt_text_sha, opened.report_group,
-    )
-    if failed is not None:
-        return failed
-    failed = _foreign_store_refusal(opened.existing, spec, force, opened.run_id)
-    if failed is not None:
-        return failed
-    return _reuse_existing_lock(
-        spec, opened.store, opened.existing, force, opened.report,
-        require_expanded_inputs=require_expanded_inputs,
-    )
-
-
-def _launch_freshness_failure(spec: RunSpec, opened: _OpenRun, *, offline: bool):
-    """A new non-mock lock needs the newest pinned label overlay and current code (job.launch_gate).
-
-    Runs before a forced re-lock archives anything, so a refusal leaves the old generation intact.
-    """
-    from mailroom_sandbox.job import launch_gate
-
-    results = launch_gate.checks(spec, opened.package, offline=offline)
-    opened.report["checks"].extend(results)
-    if all(r["ok"] for r in results):
-        return None
-    opened.report["status"] = "failed"
-    return opened.report
-
-
-def _archive_replaced_generation(store, existing, force: bool, report: dict[str, Any]) -> None:
-    """Archive a forced re-lock so new dataset bytes never sit under an old lock."""
-    archived = store.archive_generation() if (existing and force) else None
-    if archived is not None:
-        report["archived"] = str(archived)
-
-
-def _dataset_check(prov: Mapping[str, Any]) -> dict[str, Any]:
-    excluded = ""
-    if prov.get("excluded"):
-        excluded = f" excluded={prov['excluded']['matched']}/{prov['excluded']['listed']}"
-    if prov.get("labelled_floor"):
-        floor = prov["labelled_floor"]
-        excluded += f" under_labelled={floor['dropped']} (min_labelled_units {floor['min_labelled_units']})"
-    return {
-        "name": "dataset",
-        "ok": True,
-        "detail": (
-            f"rows={prov['rows']} sha256={prov['sha256'][:12]} "
-            f"revision={prov.get('revision_requested')}{excluded}"
-        ),
-    }
-
-
-def _target_row_failure(spec: RunSpec, store, report: dict[str, Any]):
-    """Zero matching rows for a level-2 target is a config error, not an empty run."""
-    if not spec.target:
-        return None
-    from mailroom_sandbox.eval.primary import rows_for_class
-
-    try:
-        narrowed = len(rows_for_class(store.dataset_rows(), spec.target))
-    except ValueError as exc:
-        report["status"] = "failed"
-        report["checks"].append({"name": "target", "ok": False, "detail": str(exc)})
-        return report
-    report["checks"].append({"name": "target", "ok": True, "detail": f"{spec.target}: {narrowed} row(s)"})
-    return None
-
-
-def _prepare_dataset_rows(spec: RunSpec, store, report: dict[str, Any]):
-    """``(provenance, failure)``. The prepared file is removed when a held-out id leaks."""
-    try:
-        prov = prepare_subset(spec.dataset, store.dataset_path)
-        report["checks"].append(_dataset_check(prov))
-    except Exception as exc:  # noqa: BLE001
-        report["status"] = "failed"
-        report["checks"].append({"name": "dataset", "ok": False, "detail": str(exc)})
-        return None, report
-    from mailroom_sandbox.heldout_seal import leak_errors
-
-    if spec.dataset.exclude_ids_file:
-        leaked = leak_errors(spec, (row.get("id") for row in store.dataset_rows()))
-        if leaked:
-            store.dataset_path.unlink(missing_ok=True)  # no held-out text stays behind unlocked
-            report["status"] = "failed"
-            report["checks"].append({"name": "heldout_seal", "ok": False, "detail": "; ".join(leaked)})
-            return None, report
-    if spec.judge is not None and spec.judge.references == "train_pool":
-        from mailroom_sandbox import judge_references
-        from mailroom_sandbox.correcting_judge import reference_set_errors
-
-        from mailroom_sandbox.job.spec import judge_core
-
-        ids = [str(row.get("id")) for row in store.dataset_rows()]
-        components = judge_references.assigned_components()
-        scanned_sha, pool_rows = judge_references.read_pool(spec.judge.reference_pool)
-        refused = [*reference_set_errors(spec, ids),
-                   *judge_references.pool_leaks(pool_rows, {doc_id: components.get(doc_id, doc_id) for doc_id in ids})]
-        if scanned_sha != judge_core(spec.judge)["reference_pool_sha256"]:
-            # The leak scan must cover the bytes the lock pins; a pool edited mid-preflight is refused.
-            refused.append(f"judge.reference_pool {spec.judge.reference_pool} changed during preflight; re-run it")
-        if refused:
-            report["status"] = "failed"
-            report["checks"].append({"name": "judge_references", "ok": False, "detail": "; ".join(refused)})
-            return None, report
-    failed = _target_row_failure(spec, store, report)
-    if failed is not None:
-        return None, failed
-    return prov, None
-
-
-def _engine_spec_failure(spec: RunSpec, report: dict[str, Any]):
-    eng_errors = _engine_errors(spec)
-    if eng_errors:
-        report["status"] = "failed"
-        report["checks"].append({"name": "engine_spec", "ok": False, "detail": "; ".join(eng_errors)})
-        return report
-    report["checks"].append({"name": "engine_spec", "ok": True, "detail": _engine_summary(spec)})
-    return None
-
-
-def _record_probe(store, report: dict[str, Any], run_id: str, probe: Mapping[str, Any]):
-    """Attach a cold-boot measurement when the live probe reports one."""
-    boot_seconds = probe.get("cold_boot_seconds")
-    if boot_seconds is None:
-        return
-    measurement = record_cold_boot(store, probe, run_id=run_id)
-    if measurement is None:
-        return
-    report["cold_boot_seconds"] = measurement["cold_boot_seconds"]
-    report["cold_boot_path"] = str(store.cold_boot_path)
-    report["checks"][-1]["detail"] += f" | cold_boot={measurement['cold_boot_seconds']:.2f}s"
-
-
-def _live_probe_failure(spec: RunSpec, store, report: dict[str, Any], run_id: str, live: bool):
-    if not live:
-        return None
-    probe = _probe_engine(spec)
-    report["checks"].append(
-        {"name": "engine_probe", "ok": probe["ok"], "detail": probe.get("reason", probe.get("detail", "ok"))}
-    )
-    if not probe["ok"]:
-        report["status"] = "failed"
-        report["checks"][-1]["detail"] = probe.get("reason", "probe failed")
-        return report
-    _record_probe(store, report, run_id, probe)
-    return None
-
-
-def _langfuse_failure(spec: RunSpec, sink, offline: bool, report: dict[str, Any]):
-    """Missing Langfuse credentials or SDK. Other sinks are not checked here."""
-    if spec.trace.sink != "langfuse" or offline:
-        return None
-    if not sink.headers.get("Authorization"):
-        report["status"] = "failed"
-        report["checks"].append(
-            {"name": "trace_sink", "ok": False, "detail": "langfuse keys unset (LANGFUSE_PUBLIC_KEY/SECRET_KEY)"}
-        )
-        return report
-    if find_spec("langfuse") is None:
-        report["status"] = "failed"
-        report["checks"].append(
-            {"name": "trace_sink", "ok": False,
-             "detail": "langfuse SDK missing: install mailroom-sandbox[observability] or set trace.sink: none"}
-        )
-        return report
-    return None
-
-
-#: what ``otel.configure_tracing`` imports to write the local span mirror (the [observability] extra)
-_SPAN_MIRROR_MODULES = ("opentelemetry.sdk.trace", "opentelemetry.exporter.otlp.proto.http.trace_exporter")
-
-
-def _module_missing(name: str) -> bool:
-    try:
-        return find_spec(name) is None
-    except (ImportError, ValueError):  # a missing parent package raises instead of returning None
-        return True
-
-
-def span_mirror_missing() -> list[str]:
-    """The span-mirror modules this interpreter cannot import (empty when the mirror works)."""
-    return [m for m in _SPAN_MIRROR_MODULES if _module_missing(m)]
-
-
-def _span_mirror_failure(spec: RunSpec, report: dict[str, Any]):
-    """An endpoint run without the OpenTelemetry SDK would spend and write no span mirror.
-
-    ``run start`` mirrors every span to ``data/traces/<run_id>.spans.jsonl.gz`` whatever the sink,
-    and ``sandbox run gate`` fails its audit without that file. ``configure_tracing`` only warns
-    when the SDK is missing, so refuse here, before spend. A local import check: offline too.
-    """
-    if spec.job.mock or spec.job.mode != "endpoint":
-        return None
-    missing = span_mirror_missing()
-    if not missing:
-        return None
-    report["status"] = "failed"
-    report["checks"].append(
-        {"name": "trace_sink", "ok": False,
-         "detail": f"span mirror cannot be written: {', '.join(missing)} not installed "
-                   "(the gate audit needs data/traces/<run_id>.spans.jsonl.gz); "
-                   "install mailroom-sandbox[observability]"}
-    )
-    return report
-
-
-def _trace_sink_failure(spec: RunSpec, report: dict[str, Any], run_id: str, offline: bool):
-    try:
-        sink = resolve_sink(
-            sink=spec.trace.sink,
-            otlp=spec.trace.otlp,
-            endpoint=spec.trace.endpoint,
-            environment=spec.trace.environment,
-            service_name="sandbox-job",
-            run_id=run_id,
-            tags=spec.trace.tags,
-        )
-        failed = _langfuse_failure(spec, sink, offline, report)
-        if failed is None:
-            failed = _span_mirror_failure(spec, report)
-        if failed is not None:
-            return failed
-        report["checks"].append(
-            {"name": "trace_sink", "ok": True, "detail": f"{spec.trace.sink} -> {sink.endpoint or '(no exporter)'}"}
-        )
-    except Exception as exc:  # noqa: BLE001
-        report["status"] = "failed"
-        report["checks"].append({"name": "trace_sink", "ok": False, "detail": str(exc)})
-        return report
-    return None
-
-
-def _runtime_checks(spec: RunSpec, opened: _OpenRun, *, live: bool, offline: bool):
-    """Engine, optional live probe, trace sink, and the Modal guard. None means continue."""
-    failed = _engine_spec_failure(spec, opened.report)
-    if failed is not None:
-        return failed
-    failed = _live_probe_failure(spec, opened.store, opened.report, opened.run_id, live)
-    if failed is not None:
-        return failed
-    failed = _trace_sink_failure(spec, opened.report, opened.run_id, offline)
-    if failed is not None:
-        return failed
-    opened.report["checks"].append(
-        {"name": "modal_spec", "ok": _modal_check(spec),
-         "detail": "modal guards ok" if _modal_check(spec) else "modal guard failed"}
-    )
-    return None
-
-
-def _frozen_dataset_hashes(prov: Mapping[str, Any], spec: RunSpec):
-    """Source, exclusion, and near-gold hashes of the bytes the draw actually used."""
-    source_sha = (prov.get("metadata") or {}).get("sha256") if spec.dataset.is_local() else None
-    exclude_sha = (prov.get("excluded") or {}).get("sha256")
-    near_gold_sha = ((prov.get("metadata") or {}).get("near_gold_labels") or {}).get("overlay_sha256")
-    return source_sha, exclude_sha, near_gold_sha
-
-
-def _stamp_optional_lock(lock: dict[str, Any], spec: RunSpec, prompt_block, report_group) -> None:
-    """Assignments, prompt versions, runbook, and report group, only when the run has them."""
-    if spec.agent_routes or spec.agent_knobs or spec.agent_models:
-        from mailroom_sandbox.agent_routes import describe
-
-        lock["agent_assignments"] = describe(spec)
-    selected = selection_from_lock(prompt_block)
-    if selected:
-        # The selected eval-environment keys + sha256 are part of the run's identity.
-        lock["prompt_versions"] = selected.versions_stamp()
-    if spec.runbook_id:
-        lock["runbook_id"] = spec.runbook_id
-    if report_group:
-        lock["report_group"] = report_group
-
-
-def _prepared_total(spec: RunSpec, store) -> int:
-    total = len(store.dataset_rows())
-    if spec.target:
-        from mailroom_sandbox.eval.primary import rows_for_class
-
-        total = len(rows_for_class(store.dataset_rows(), spec.target))
-    return total
-
-
-def _commit_prepared_lock(spec: RunSpec, opened: _OpenRun, prov: Mapping[str, Any], run_knobs) -> dict[str, Any]:
-    """Write the prompt lock, the spec lock, and the prepared checkpoint."""
-    from mailroom_sandbox.dependency_sources import describe
-
-    report = opened.report
-    store = opened.store
-    # prepare_subset hashes the exact immutable byte buffer it normalized. Use
-    # that provenance for every new identity, even if the source path changed
-    # after preparation or while engine checks were running.
-    source_sha, exclude_sha, near_gold_sha = _frozen_dataset_hashes(prov, spec)
-    frozen_core = spec_core(spec, source_sha256=source_sha, exclude_ids_sha256=exclude_sha,
-                            near_gold_sha256=near_gold_sha)
-    frozen_hash = core_hash(frozen_core)
-    store.write_prompt_lock(opened.prompt_block)
-    lock = {
-        "schema_version": 1,
-        "lock_kind": "spec.lock",
-        "run_id": opened.run_id,
-        "created_at": checkpoint.utc_now(),
-        "generation_id": uuid.uuid4().hex,
-        "spec_hash": frozen_hash,
-        "prompt_text_sha": opened.prompt_text_sha,
-        "task": spec.task,
-        **({"target": spec.target} if spec.target else {}),
-        "profile": spec.profile,
-        "agent_models": dict(spec.agent_models),
-        **({"agent_routes": {name: route.model_dump() for name, route in spec.agent_routes.items()}} if spec.agent_routes else {}),
-        **({"reviewer": _reviewer_lock(spec)} if spec.reviewer else {}),
-        **({"extraction_gate": _extraction_gate_lock(spec)} if spec.extraction_gate else {}),
-        **({"decision_slots": _decision_slots_lock(spec)} if spec.decision_slots else {}),
-        **({"judge": judge_core(spec.judge)} if spec.judge else {}),
-        **({"confidence": spec.confidence} if spec.confidence else {}),
-        "prompt": opened.prompt_block,
-        "engine": spec.engine.model_dump(),
-        "job": spec.job.model_dump(),
-        "trace": spec.trace.model_dump(),
-        "dataset": _dataset_lock(prov, spec),
-        "otel": {"sink": spec.trace.sink, "environment": spec.trace.environment},
-        "versions": _versions(),
-        "dependency_sources": describe(),
-        "vendor_hotfixes": _hotfix_identity(),
-        "scoring_hotfixes": _scoring_hotfix_identity(),
-        "git": git_snapshot(),
-        "package": dict(opened.package),
-        "spec_core": frozen_core,
-    }
-    # Freeze the resolved per-agent generation knobs (max_tokens / max_input_chars /
-    # chunk_chars / temperature). Without this the card can only read the LIVE posture
-    # table, so editing a posture later silently rewrites what every historical card
-    # claims the run was configured with — and the contracts whole-document change is
-    # exactly such an edit.
-    lock["agent_knobs"] = deepcopy(run_knobs)
-    from mailroom_sandbox.context_fit import identity
-    from mailroom_sandbox.job.context_plan import taxonomy_for_spec
-
-    # Freeze the fitted windows. A later price sheet or overlay must not change
-    # what a resumed run sends. Locks without this key still resume.
-    lock["context_fit"] = identity(taxonomy_for_spec(spec, run_knobs))
-    # Freeze the resolved confidence block (vendored taxonomy, overlay, then the run's own
-    # overrides) so the routing audit reports the thresholds this run used; a later overlay
-    # edit must not rewrite a finished run's settings.
-    from mailroom_sandbox.job.routing_audit import effective_thresholds
-    lock["effective_confidence"] = effective_thresholds(spec.confidence)
-    # Freeze the resolved table for model-only runs too: otherwise runtime.activate()
-    # rebuilds the remaining agents from the live profile/taxonomy, so a later
-    # judge_model edit silently changes a resumed run without changing its lock.
-    _stamp_optional_lock(lock, spec, opened.prompt_block, opened.report_group)
-    # The lock is the commit point (docs/jobs.md). Publish it only after the
-    # checkpoint carries the same spec and generation, so a crash cannot leave
-    # a lock whose generation check has nothing to verify.
-    store.write_checkpoint(
-        state="prepared", cursor=0, total=_prepared_total(spec, store), remote=None,
-        spec_hash=frozen_hash, generation_id=lock["generation_id"],
-    )
-    store.write_lock(lock)
-    store.append_event("preflight_ok", "info", spec_hash=frozen_hash)
-    report.update({"status": "prepared", "spec_hash": frozen_hash, "lock_path": str(store.lock_path)})
-    return report
 
 
 def _preflight(
@@ -2335,44 +724,296 @@ def _preflight(
     force: bool = False,
     dry_run: bool = False,
     live: bool = False,
-    require_expanded_inputs: bool = False,
 ) -> dict[str, Any]:
     """Validate an existing generation or prepare artifacts and write a new lock.
 
     Return ``prepared``, ``failed``, ``drift_refused``, ``busy_refused``, or
-    ``foreign_store_refused`` in the report's status. ``dry_run`` checks
-    existing lock readability and replay ownership, without validating domains or writing artifacts.
+    ``foreign_store_refused`` in the report's status. ``dry_run`` checks only
+    existing lock readability, without validating domains or writing artifacts.
     ``force`` archives an eligible existing generation before preparing its
-    replacement. A legacy lock that cannot prove task-GT selection is refused.
-    New local dataset identity uses the prepared source hash when available.
-    Caught prompt, dataset, and tracing errors become failed
+    replacement. Caught prompt, dataset, and tracing errors become failed
     reports; uncaught configuration and file-access errors propagate.
     """
-    opened = _open_preflight(spec, run_id=run_id, config_path=config_path, offline=offline, dry_run=dry_run)
-    if isinstance(opened, dict):
-        return opened
-    stopped = _existing_generation(
-        spec, opened, force=force, require_expanded_inputs=require_expanded_inputs,
+    run_id = run_id or resolve_run_id(spec)
+    store = RunStore(run_dir(run_id))
+
+    try:
+        existing = store.read_lock()
+    except RuntimeError as exc:
+        # hub#41: a corrupt spec.lock.json is a LOUD preflight failure —
+        # never a silent run with spec_hash: null.
+        return {
+            "status": "failed",
+            "run_id": run_id,
+            "checks": [{"name": "lock", "ok": False, "detail": str(exc)}],
+        }
+
+    report: dict[str, Any] = {"run_id": run_id, "status": "prepared", "checks": []}
+    if dry_run:
+        return report
+
+    # 1) prompt surface — resolves all agent overrides (fails fast on typos).
+    #    Resolved FIRST so the drift check can hash the prompt TEXTS: spec_hash
+    #    covers refs only, and two identical refs whose file bodies changed
+    #    would otherwise resume with different prompt text (DMR-049).
+    try:
+        prompt_block = prompt_lock_block(spec.prompt, offline=offline)
+    except (KeyError, PromptSelectionError) as exc:
+        report["status"] = "failed"
+        report["checks"] = [{"name": "prompt", "ok": False, "detail": str(exc)}]
+        return report
+    prompt_text_sha = _prompt_text_sha(prompt_block)
+    report["checks"].append(
+        {"name": "prompt", "ok": True, "detail": _prompt_summary(prompt_block)}
     )
-    if stopped is not None:
-        return stopped
-    failed = _launch_freshness_failure(spec, opened, offline=offline)
-    if failed is not None:
-        return failed
-    _archive_replaced_generation(opened.store, opened.existing, force, opened.report)
-    prov, failed = _prepare_dataset_rows(spec, opened.store, opened.report)
-    if failed is not None:
-        return failed
-    run_knobs = _run_knobs(spec, opened.run_id)
-    _record_context_plan(opened.report, spec, opened.store, run_knobs)
-    if not _record_merger_reads(opened.report, spec, opened.store):
-        return opened.report
-    if not _record_decision_windows(opened.report, spec):
-        return opened.report
-    require = require_expanded_inputs or bool(spec.job.require_expanded_inputs)
-    if not _record_expanded_inputs(opened.report, spec, run_knobs, require=require):
-        return opened.report
-    failed = _runtime_checks(spec, opened, live=live, offline=offline)
-    if failed is not None:
-        return failed
-    return _commit_prepared_lock(spec, opened, prov, run_knobs)
+
+    try:
+        report_group = _resolve_report_group(spec, run_id=run_id, config_path=config_path)
+    except ValueError as exc:
+        report["status"] = "failed"
+        report["checks"].append({"name": "report_group", "ok": False, "detail": str(exc)})
+        return report
+
+    if existing and not force:
+        drifted = existing.get("spec_hash") != spec.spec_hash()
+        if not drifted and existing.get("prompt_text_sha") and existing.get("prompt_text_sha") != prompt_text_sha:
+            drifted = True
+        # Keys absent on pre-catalog locks: resume. Present keys still drift.
+        if (
+            not drifted
+            and "runbook_id" in existing
+            and existing.get("runbook_id") != (spec.runbook_id or None)
+        ):
+            drifted = True
+        if (
+            not drifted
+            and "report_group" in existing
+            and existing.get("report_group") != (report_group or None)
+        ):
+            drifted = True
+        if drifted:
+            return {
+                "status": "drift_refused",
+                "run_id": run_id,
+                "spec_hash": spec.spec_hash(),
+                "locked_spec_hash": existing.get("spec_hash"),
+                "detail": (
+                    "spec, resolved prompt text, runbook, or report group drifted "
+                    "since the lock; pass --force to re-lock"
+                ),
+            }
+
+    # A --force re-lock of a store locked to ANOTHER Modal app is refused: the
+    # archive below cannot stop that fleet's live writer (it reopens items.jsonl
+    # by path and recreates it), so two fleets would end up appending to one
+    # file. Taking the store over anyway is a deliberate, named act.
+    if existing and force and not _takeover_foreign_store():
+        foreign = _foreign_app(existing, spec)
+        if foreign:
+            current_app = spec.engine.modal.app if spec.engine.modal else None
+            return {
+                "status": "foreign_store_refused",
+                "run_id": run_id,
+                "lock_app": foreign,
+                "spec_app": current_app,
+                "detail": (
+                    f"this store is locked to modal app {foreign!r}, this fleet is "
+                    f"{current_app!r} — a --force re-lock would archive another "
+                    "fleet's items and both fleets would then append to the same "
+                    "items.jsonl. Run the cell on the fleet that owns the store, "
+                    "remove the store, or set SANDBOX_TAKEOVER_FOREIGN_STORE=1 to "
+                    "take it over deliberately."
+                ),
+            }
+
+    if existing:
+        cp = store.read_checkpoint() or {}
+        remote_call = (cp.get("remote") or {}).get("call_id")
+        if force and remote_call:
+            from mailroom_sandbox.job.remote import terminal_confirmed
+
+            # A stale checkpoint or diagnostic call graph is not proof of death.
+            remote_busy = not terminal_confirmed(store)
+        else:
+            remote_busy = False
+        if force and (remote_busy or (cp.get("state") == "running" and not remote_call)):
+            return {"status": "busy_refused", "run_id": run_id,
+                    "detail": "generation may still have a live writer; cancel and confirm termination first"}
+        if not force:
+            # Existing lock is the generation's commit point. Validate its
+            # artifacts, never recreate missing bytes under that identity.
+            try:
+                store.verify_generation()
+            except RuntimeError as exc:
+                report["status"] = "failed"
+                report["checks"].append({"name": "generation", "ok": False, "detail": str(exc)})
+                return report
+            report.update({"spec_hash": existing["spec_hash"], "lock_path": str(store.lock_path)})
+            return report
+
+    # write_lock refuses to overwrite in place, so a forced re-lock archives
+    # the old generation first — new dataset bytes must never sit under an old
+    # lock/checkpoint (DMR-049).
+    archived = store.archive_generation() if (existing and force) else None
+    if archived is not None:
+        report["archived"] = str(archived)
+
+    # 2) dataset — prepared subset (idempotent; network only for Hub specs).
+    try:
+        prov = prepare_subset(spec.dataset, store.dataset_path)
+        report["checks"].append(
+            {
+                "name": "dataset",
+                "ok": True,
+                "detail": (
+                    f"rows={prov['rows']} sha256={prov['sha256'][:12]} "
+                    f"revision={prov.get('revision_requested')}"
+                ),
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        report["status"] = "failed"
+        report["checks"].append({"name": "dataset", "ok": False, "detail": str(exc)})
+        return report
+
+    if spec.target:
+        # Level-2 target: the lock keeps the prepared subset (its sha is the
+        # dataset identity); the runner narrows it. Zero matching rows is a
+        # config error now, not an empty run later.
+        from mailroom_sandbox.eval.primary import rows_for_class
+
+        try:
+            narrowed = len(rows_for_class(store.dataset_rows(), spec.target))
+        except ValueError as exc:
+            report["status"] = "failed"
+            report["checks"].append({"name": "target", "ok": False, "detail": str(exc)})
+            return report
+        report["checks"].append({"name": "target", "ok": True, "detail": f"{spec.target}: {narrowed} row(s)"})
+
+    # 3) engine spec validators (pydantic ranges + repo guards)
+    eng_errors = _engine_errors(spec)
+    if eng_errors:
+        report["status"] = "failed"
+        report["checks"].append({"name": "engine_spec", "ok": False, "detail": "; ".join(eng_errors)})
+        return report
+    report["checks"].append({"name": "engine_spec", "ok": True, "detail": _engine_summary(spec)})
+
+    # 4) optional live engine probe — also the cold-boot measurement (SAND-018)
+    if live:
+        probe = _probe_engine(spec)
+        report["checks"].append(
+            {
+                "name": "engine_probe",
+                "ok": probe["ok"],
+                "detail": probe.get("reason", probe.get("detail", "ok")),
+            }
+        )
+        if not probe["ok"]:
+            report["status"] = "failed"
+            report["checks"][-1]["detail"] = probe.get("reason", "probe failed")
+            return report
+        boot_seconds = probe.get("cold_boot_seconds")
+        if boot_seconds is not None:
+            measurement = record_cold_boot(store, probe, run_id=run_id)
+            if measurement is not None:
+                report["cold_boot_seconds"] = measurement["cold_boot_seconds"]
+                report["cold_boot_path"] = str(store.cold_boot_path)
+                report["checks"][-1]["detail"] += (
+                    f" | cold_boot={measurement['cold_boot_seconds']:.2f}s"
+                )
+
+    # 5) trace sink
+    try:
+        sink = resolve_sink(
+            sink=spec.trace.sink,
+            otlp=spec.trace.otlp,
+            endpoint=spec.trace.endpoint,
+            environment=spec.trace.environment,
+            service_name="sandbox-job",
+            run_id=run_id,
+            tags=spec.trace.tags,
+        )
+        if spec.trace.sink == "langfuse" and not offline and not sink.headers.get("Authorization"):
+            report["status"] = "failed"
+            report["checks"].append(
+                {"name": "trace_sink", "ok": False, "detail": "langfuse keys unset (LANGFUSE_PUBLIC_KEY/SECRET_KEY)"}
+            )
+            return report
+        if spec.trace.sink == "langfuse" and not offline and find_spec("langfuse") is None:
+            report["status"] = "failed"
+            report["checks"].append(
+                {"name": "trace_sink", "ok": False,
+                 "detail": "langfuse SDK missing: install mailroom-sandbox[observability] or set trace.sink: none"}
+            )
+            return report
+        report["checks"].append({"name": "trace_sink", "ok": True, "detail": f"{spec.trace.sink} -> {sink.endpoint or '(no exporter)'}"})
+    except Exception as exc:  # noqa: BLE001
+        report["status"] = "failed"
+        report["checks"].append({"name": "trace_sink", "ok": False, "detail": str(exc)})
+        return report
+
+    # 6) modal cost guards
+    report["checks"].append(
+        {"name": "modal_spec", "ok": _modal_check(spec), "detail": "modal guards ok" if _modal_check(spec) else "modal guard failed"}
+    )
+
+    # Commit point: prompt lock then spec lock then prepared checkpoint.
+    store.write_prompt_lock(prompt_block)
+    lock = {
+        "schema_version": 1,
+        "lock_kind": "spec.lock",
+        "run_id": run_id,
+        "created_at": checkpoint.utc_now(),
+        "generation_id": uuid.uuid4().hex,
+        "spec_hash": spec.spec_hash(),
+        "prompt_text_sha": prompt_text_sha,
+        "task": spec.task,
+        **({"target": spec.target} if spec.target else {}),
+        "profile": spec.profile,
+        "agent_models": dict(spec.agent_models),
+        **({"agent_routes": {name: route.model_dump() for name, route in spec.agent_routes.items()}} if spec.agent_routes else {}),
+        **({"reviewer": _reviewer_lock(spec)} if spec.reviewer else {}),
+        **({"extraction_gate": _extraction_gate_lock(spec)} if spec.extraction_gate else {}),
+        "prompt": prompt_block,
+        "engine": spec.engine.model_dump(),
+        "job": spec.job.model_dump(),
+        "trace": spec.trace.model_dump(),
+        "dataset": _dataset_lock(prov, spec),
+        "otel": {"sink": spec.trace.sink, "environment": spec.trace.environment},
+        "versions": _versions(),
+        "git": git_snapshot(),
+        "spec_core": spec_core(spec),
+    }
+    # Freeze the resolved per-agent generation knobs (max_tokens / max_input_chars /
+    # chunk_chars / temperature). Without this the card can only read the LIVE posture
+    # table, so editing a posture later silently rewrites what every historical card
+    # claims the run was configured with — and the contracts whole-document change is
+    # exactly such an edit.
+    from mailroom_sandbox.job.specialist_posture import agent_knobs_for_run
+    from mailroom_sandbox.runtime import resolve_agent_knobs
+
+    lock["agent_knobs"] = resolve_agent_knobs(spec.agent_knobs or agent_knobs_for_run(run_id))
+    # Freeze the resolved table for model-only runs too: otherwise runtime.activate()
+    # rebuilds the remaining agents from the live profile/taxonomy, so a later
+    # judge_model edit silently changes a resumed run without changing its lock.
+    if spec.agent_routes or spec.agent_knobs or spec.agent_models:
+        from mailroom_sandbox.agent_routes import describe
+        lock["agent_assignments"] = describe(spec)
+    selected = selection_from_lock(prompt_block)
+    if selected:
+        # The selected eval-environment keys + sha256 are part of the run's identity.
+        lock["prompt_versions"] = selected.versions_stamp()
+    if spec.runbook_id:
+        lock["runbook_id"] = spec.runbook_id
+    if report_group:
+        lock["report_group"] = report_group
+    store.write_lock(lock)
+    total = len(store.dataset_rows())
+    if spec.target:
+        from mailroom_sandbox.eval.primary import rows_for_class
+
+        total = len(rows_for_class(store.dataset_rows(), spec.target))
+    store.write_checkpoint(state="prepared", cursor=0, total=total, remote=None)
+    store.append_event("preflight_ok", "info", spec_hash=spec.spec_hash())
+    report.update({"status": "prepared", "spec_hash": spec.spec_hash(), "lock_path": str(store.lock_path)})
+    return report

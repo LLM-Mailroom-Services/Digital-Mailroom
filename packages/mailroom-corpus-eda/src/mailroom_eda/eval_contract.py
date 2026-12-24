@@ -36,7 +36,6 @@ without pushing a new revision.
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
 from typing import Any
 
@@ -110,7 +109,7 @@ def _provenance_value(row: dict[str, Any], key: str) -> str:
     JSON. v9/v9.1 publish labels only inside ``gt_fields``; legacy flat rows
     carry the v7-era top-level keys. Absence is '' (corpus convention)."""
     v = row.get(key)
-    if v is None or (isinstance(v, float) and math.isnan(v)) or v == "":
+    if v is None or (isinstance(v, float) and v != v) or v == "":
         gt = row.get("gt_fields") or {}
         if isinstance(gt, str):
             try:
@@ -149,7 +148,7 @@ def specialist_registry() -> dict[str, str]:
         }
         if all(registry.get(k) for k in SPECIALIST_BY_CLASS):
             return {k: registry[k] for k in SPECIALIST_BY_CLASS}
-    except Exception:  # noqa: BLE001, S110  (no readable taxonomy: use the built-in routing)
+    except Exception:
         pass
     return dict(SPECIALIST_BY_CLASS)
 
@@ -352,7 +351,7 @@ def confidence_bands() -> dict[str, dict[str, float]]:
                         override.get("judge_band_high", bands["by_class"][doc_class]["judge_band_high"])
                     ),
                 }
-    except Exception:  # noqa: BLE001, S110  (no readable band overrides: keep the defaults)
+    except Exception:
         pass
     return bands
 

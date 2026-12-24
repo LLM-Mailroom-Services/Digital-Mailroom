@@ -7,14 +7,11 @@ The 13-node graph is not duplicated here.
 
 from __future__ import annotations
 
-import functools
-import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 
-from mailroom_sandbox import scoring_hotfixes
 from mailroom_sandbox.components import is_enabled
 from mailroom_sandbox.datasets import (
     fixture_file,
@@ -161,8 +158,8 @@ def _live_reviewer(row: dict[str, Any]) -> dict[str, Any]:
             raise RuntimeError("decisions reviewer has no locked question set; re-run sandbox run preflight")
         # The Decisions-API reviewer, with the question set frozen in the run lock.
         from mailroom_sandbox.decision_backends import (
+            DECISIONS_MAX_INPUT_CHARS,
             calibration_handoff,
-            classify_window_chars,
             decide,
             decision_questions,
         )
@@ -172,7 +169,7 @@ def _live_reviewer(row: dict[str, Any]) -> dict[str, Any]:
         if qset.get("handoff"):
             handoff = calibration_handoff((reviewer.get("handoff") or {}).get(str(row.get("id"))))
         return decide(_doc_text(row), model=reviewer["model"], questions=decision_questions(qset),
-                      max_input_chars=classify_window_chars(qset, reviewer.get("max_input_chars")), qset=qset,
+                      max_input_chars=int(qset.get("max_input_chars") or DECISIONS_MAX_INPUT_CHARS), qset=qset,
                       handoff=handoff)
     from agents.sorter_reviewer import SorterReviewerAgent  # type: ignore
 
@@ -223,103 +220,7 @@ def chunk_window(max_input_chars: int, chunk_chars: int, overlap_chars: int) -> 
     return min(int(chunk_chars), max(1_000, budget - overlap)), overlap
 
 
-def pipeline_specialist_state(agent: str, row: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The graph state the extract node builds its handoff from, for an isolated specialist.
-
-    The agent's document class, and the subclass ``job.specialist_subclass`` names: none by
-    default (no sorter subclass, no confidence and no document id, so no relations block, as
-    the condensed lineage requires), the row's expected subclass (``gold``) or a saved sorter
-    pass's (``sorter``). A contract subclass is the CUAD family (``contract_subtype``).
-    """
-    from mailroom_sandbox.runtime import specialist_subclass_source
-
-    doc_type = SPECIALIST_CLASS[agent]
-    state: dict[str, Any] = {"doc_type": doc_type}
-    mode, path = specialist_subclass_source()
-    if mode == "none" or row is None:
-        return state
-    if mode == "gold":
-        if doc_type == "merger_agreement":  # the subclass is the scored merger_consideration token
-            return state
-        subclass = row.get("expected_subclass")
-    else:
-        saved = _saved_sorter_pass(str(path)).get(str(row.get("id")))
-        if saved is None:
-            raise KeyError(f"job.specialist_subclass_file {path} has no sorter row for {row.get('id')}")
-        subclass = saved.get("sorter_contract_subtype") if doc_type == "contract" else None
-        subclass = subclass or saved.get("sorter_doc_subclass")
-    if subclass:
-        state["contract_subtype" if doc_type == "contract" else "doc_subclass"] = str(subclass)
-    return state
-
-
-@functools.lru_cache(maxsize=4)
-def _saved_sorter_pass(path: str) -> dict[str, dict[str, Any]]:
-    """id -> saved sorter row (``data/handoff/sorter-*/*.jsonl`` shape)."""
-    from mailroom_sandbox.paths import repo_root
-
-    file = Path(path) if Path(path).is_absolute() else repo_root() / path
-    rows: dict[str, dict[str, Any]] = {}
-    with file.open(encoding="utf-8") as fh:
-        for line in fh:
-            if line.strip():
-                row = json.loads(line)
-                rows[str(row["id"])] = row
-    return rows
-
-
 def _live_specialist(agent: str, row: dict[str, Any]) -> dict[str, Any]:
-    from mailroom_sandbox.runtime import pipeline_handoff_active
-
-    if not pipeline_handoff_active():
-        return _extract_live(agent, row, None)
-    # job.pipeline_handoff: the vendored extract node's own handoff and post-extraction
-    # normalization (graph.build_graph), so the A/B sees the doc_inventories note the
-    # pipeline's specialist sees, not just the system prompt.
-    from graph.build_graph import _build_handoff_context, _enrich_contract_result  # type: ignore
-
-    state = pipeline_specialist_state(agent, row)
-    return _enrich_contract_result(_extract_live(agent, row, _build_handoff_context(state)), state)
-
-
-def _api_whole_document(specialist: Any, text: str, knobs: Mapping[str, Any]) -> bool:
-    """True when ``specialist`` is API-routed, so it reads ``text`` in one call (HF-009).
-
-    An API route never chunks, whatever ``chunk_chars`` says, and a document longer than
-    the input budget raises instead of being truncated by the single-pass read.
-    """
-    from mailroom_sandbox import vendor_hotfixes as vh
-
-    name = str(getattr(specialist, "agent_name", "") or "")
-    if not name or not vh._api_route(name):
-        return False
-    budget = int(knobs.get("max_input_chars") or getattr(specialist, "_max_input_chars", 90_000))
-    if len(text) > budget:
-        raise vh.WholeDocumentTooLong(
-            f"{name}: {len(text)} chars exceed the {budget}-char input budget on an API route, "
-            "which never chunks; route this class to Modal/vLLM to window it")
-    return True
-
-
-def _handoff_kwargs(specialist: Any, method: Any, handoff_context: str | None) -> dict[str, Any]:
-    """How ``method`` receives a pipeline handoff.
-
-    Native specialists take ``handoff_context`` as a keyword. The LangChain specialists (contracts,
-    merger) reject it and read ``specialist.handoff_context``, which the graph sets before either
-    ``extract`` or ``extract_chunked``. Passing the keyword to a method that does not declare it
-    raises ``TypeError`` before any model call.
-    """
-    if not handoff_context:
-        return {}
-    import inspect
-
-    if "handoff_context" in inspect.signature(method).parameters:
-        return {"handoff_context": handoff_context}
-    specialist.handoff_context = handoff_context
-    return {}
-
-
-def _extract_live(agent: str, row: dict[str, Any], handoff_context: str | None) -> dict[str, Any]:
     module_name, cls_name = LIVE_CLASS_MAP[agent]
     import importlib
 
@@ -332,15 +233,11 @@ def _extract_live(agent: str, row: dict[str, Any], handoff_context: str | None) 
     from mailroom_sandbox.runtime import agent_knobs_for
 
     knobs = agent_knobs_for(agent)
-    whole = _api_whole_document(specialist, _doc_text(row), knobs)
-    if knobs.get("chunk_chars") and not whole and hasattr(specialist, "extract_chunked"):
+    if knobs.get("chunk_chars") and hasattr(specialist, "extract_chunked"):
         budget = int(knobs.get("max_input_chars") or getattr(specialist, "_max_input_chars", 90_000))
         window, overlap = chunk_window(budget, int(knobs["chunk_chars"]), int(knobs.get("overlap_chars") or 8_000))
-        # LangChain extract_chunked (contracts, merger) rejects the keyword and reads the attribute.
-        return specialist.extract_chunked(
-            _doc_text(row), chunk_chars=window, overlap_chars=overlap,
-            **_handoff_kwargs(specialist, specialist.extract_chunked, handoff_context))
-    return specialist.extract(_doc_text(row), **_handoff_kwargs(specialist, specialist.extract, handoff_context))
+        return specialist.extract_chunked(_doc_text(row), chunk_chars=window, overlap_chars=overlap)
+    return specialist.extract(_doc_text(row))
 
 
 def _live_judge(row: dict[str, Any]) -> dict[str, Any]:
@@ -468,7 +365,7 @@ def _live_intake(row: dict[str, Any]) -> dict[str, Any]:
         return {"text": cleaned, **(stats or {}), "offline_fallback": True}
 
 
-def _class_answer(row: dict[str, Any], pred: dict[str, Any]) -> tuple[str, str]:
+def _score_class(row: dict[str, Any], pred: dict[str, Any]) -> dict[str, Any]:
     expected = str(row.get("expected_doc_class") or row.get("doc_type") or "")
     predicted = str(pred.get("doc_type") or pred.get("value") or "")
     if predicted.startswith("("):  # legacy stringified classify() tuple (SAND-032 s6)
@@ -478,102 +375,10 @@ def _class_answer(row: dict[str, Any], pred: dict[str, Any]) -> tuple[str, str]:
             predicted = str(ast.literal_eval(predicted)[0])
         except (ValueError, SyntaxError, IndexError, TypeError):
             pass
-    return expected, predicted
+    return {"match": float(expected == predicted), "expected": expected, "predicted": predicted}
 
 
-def _fold(label: str) -> str:
-    return " ".join(label.strip().lower().replace("-", "_").split()).replace(" ", "_")
-
-
-def _score_class(row: dict[str, Any], pred: dict[str, Any]) -> dict[str, Any]:
-    """Class match, dual reported: raw is exact string equality (an empty truth equals an empty answer).
-
-    SHF-007: labels compare case-, hyphen- and whitespace-folded; a row with no truth class is
-    unscored (``match`` None); an abstention (``route_to_human`` / ``abstained`` / no answer) is its
-    own outcome, ``abstain: True``, scored wrong and routed to review, never correct and never dropped.
-    """
-    from mailroom_sandbox import scoring_hotfixes as sh
-
-    expected, predicted = _class_answer(row, pred)
-    raw = {"match": float(expected == predicted), "expected": expected, "predicted": predicted}
-    if "SHF-007" not in sh.current_ids():
-        return sh.merge_dual(raw, raw, [])
-    abstained = bool(pred.get("abstained") or pred.get("route_to_human") or not predicted.strip())
-    if not expected.strip():
-        match = None
-    elif abstained:
-        match = 0.0
-    else:
-        match = float(_fold(expected) == _fold(predicted))
-    fixed = {"match": match, "expected": expected, "predicted": predicted, "abstain": abstained,
-             "outcome": "unscored" if match is None else "abstain" if abstained else
-             "correct" if match else "wrong"}
-    if abstained:
-        fixed["routed_to_review"] = True
-    return sh.merge_dual(raw, fixed, ["SHF-007"])
-
-
-def _score_sorter(row: dict[str, Any], pred: dict[str, Any]) -> dict[str, Any]:
-    """The class score (SHF-007) plus the row's subclass outcome (SHF-013), dual reported.
-
-    ``subclass_match`` is on the corrected truth and ``raw_dojo.subclass_match`` on the Hub truth
-    (``eval.scoring.sorter_subclass_row``); a row without a truth subclass gets no subclass keys.
-    """
-    from mailroom_sandbox import scoring_hotfixes as sh
-    from mailroom_sandbox.eval.scoring import sorter_subclass_row
-
-    scored = _score_class(row, pred)
-    if "SHF-013" not in sh.current_ids():
-        return scored
-    sub = sorter_subclass_row(row, pred)
-    if sub is None:
-        return scored
-    hub = sub.pop("hub_subclass_match")
-    scored.update(sub)
-    scored.setdefault("raw_dojo", {})["subclass_match"] = hub
-    scored["scoring_hotfixes"] = sorted({*scored.get("scoring_hotfixes", []), "SHF-013"})
-    if hub != sub["subclass_match"]:
-        scored["scoring_hotfixes_changed"] = sorted({*scored.get("scoring_hotfixes_changed", []), "subclass_match"})
-    return scored
-
-
-def _score_verdict(row: dict[str, Any], pred: dict[str, Any], key: str, expected_field: str) -> dict[str, Any]:
-    """Judge / arbiter / boss verdict match, dual reported.
-
-    Raw: with a truth verdict, a case-folded label match; without one, 1.0 for any non-empty output.
-    SHF-008: without a truth verdict the row is unscored (``match`` None); a judge parse failure
-    (the vendored judge's ``judge output failed to parse`` fallback) scores 0 with ``parse_error``.
-    """
-    from mailroom_sandbox import scoring_hotfixes as sh
-
-    present = bool(pred.get(key)) if key != "completeness_label" else bool(pred)
-    raw = (_score_label(row, pred, key, expected_field) if row.get(expected_field)
-           else {"match": 1.0 if present else 0.0})
-    if "SHF-008" not in sh.current_ids():
-        return sh.merge_dual(raw, raw, [])
-    parse_failed = str(pred.get("reasoning") or "").strip() == JUDGE_PARSE_FAILURE or bool(pred.get("parse_error"))
-    if parse_failed:
-        fixed = {**raw, "match": 0.0, "parse_error": True}
-    elif str(row.get(expected_field) or "").strip():  # a blank truth verdict is no truth
-        fixed = dict(raw)
-    else:
-        fixed = {"match": None, "outcome": "unscored"}
-    return sh.merge_dual(raw, fixed, ["SHF-008"])
-
-
-#: The vendored CompletenessJudge's reasoning when its structured output failed to parse.
-JUDGE_PARSE_FAILURE = "judge output failed to parse"
-
-
-def _score_extract(row: dict[str, Any], pred: dict[str, Any], *, field_scores: bool = False,
-                   stale_labels: bool = True) -> dict[str, Any]:
-    """Score one extraction row (the dual-reported headline plus ``raw_dojo``).
-
-    ``stale_labels=False`` leaves the label-policy layers off: SHF-015 (the Hub's stale labels stay in
-    the truth) and SHF-019 (so does correspondence header truth the text does not show), so the
-    per-field scores are every field the row's truth names. The R02 scorer hand-check replays on that
-    basis: it verifies the per-field scorer, and both fixes are label-policy layers over the headline.
-    """
+def _score_extract(row: dict[str, Any], pred: dict[str, Any]) -> dict[str, Any]:
     expected = parse_expected_fields(row) or row.get("expected_fields") or {}
     if not isinstance(expected, dict):
         expected = {}
@@ -586,12 +391,6 @@ def _score_extract(row: dict[str, Any], pred: dict[str, Any], *, field_scores: b
         # Per-subclass scoring (sandbox #145): the row's GT subclass drives the
         # vendored corporate-record alignment (see scoring.py).
         expected_subclass=row.get("expected_subclass"),
-        # SHF-013: a reviewed subclass correction replaces the Hub subclass on the headline.
-        doc_id=row.get("id"),
-        field_scores=field_scores,
-        truth_overrides=row.get("truth_overrides"),
-        overlay_fields=scoring_hotfixes.overlay_fields(row) if stale_labels else None,
-        drop_unseen_headers=stale_labels,
     )
 
 
@@ -726,7 +525,7 @@ _register(
         load_rows=load_manifest,
         mock_predict=_mock_classify,
         live_predict=_live_sorter,
-        score_one=_score_sorter,
+        score_one=_score_class,
     )
 )
 _register(
@@ -737,7 +536,7 @@ _register(
         load_rows=_reviewer_rows,
         mock_predict=_mock_classify,
         live_predict=_live_reviewer,
-        score_one=_score_sorter,
+        score_one=_score_class,
     )
 )
 
@@ -778,7 +577,11 @@ _register(
             "reasoning": "mock",
         },
         live_predict=_live_judge,
-        score_one=lambda row, pred: _score_verdict(row, pred, "completeness_label", "expected_verdict"),
+        score_one=lambda row, pred: _score_label(
+            row, pred, "completeness_label", "expected_verdict"
+        )
+        if row.get("expected_verdict")
+        else {"match": 1.0 if pred else 0.0},
     )
 )
 _register(
@@ -794,7 +597,9 @@ _register(
             "handoff_summary": "",
         },
         live_predict=_live_arbiter,
-        score_one=lambda row, pred: _score_verdict(row, pred, "decision", "expected_decision"),
+        score_one=lambda row, pred: _score_label(row, pred, "decision", "expected_decision")
+        if row.get("expected_decision")
+        else {"match": 1.0 if pred.get("decision") else 0.0},
     )
 )
 _register(
@@ -808,7 +613,9 @@ _register(
             "reasoning": "mock",
         },
         live_predict=_live_boss,
-        score_one=lambda row, pred: _score_verdict(row, pred, "decision", "expected_decision"),
+        score_one=lambda row, pred: _score_label(row, pred, "decision", "expected_decision")
+        if row.get("expected_decision")
+        else {"match": 1.0 if pred.get("decision") else 0.0},
     )
 )
 _register(

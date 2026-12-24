@@ -1,16 +1,18 @@
 """Export data from the mailroom-dataset corpus (v9; successor of docclass-merged)."""
 from __future__ import annotations
 
-import hashlib
 import json
-from datetime import UTC, datetime
+import hashlib
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from .config import CHARS_PER_TOKEN, split_rule
+from .config import DOC_TYPES, JSONL_PATH, PARQUET_DIR, CHARS_PER_TOKEN, split_rule
 from .release_sections import GT_SCALAR_KEYS
+
 
 LINE_BOUNDARY_HAZARDS = ("\u2028", "\u2029", "\u0085")
 
@@ -226,7 +228,7 @@ def build_manifest(
     else:
         intent_segment = ""
 
-    built = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    built = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return f"""mailroom-corpus manifest — schema v7 (issue #5 intent hydration)
 =================================================
 built_utc        : {built}
@@ -273,6 +275,7 @@ def budget_coverage(token_lengths: np.ndarray, budgets: list[int] | None = None)
     """Compute % of docs fitting in each token budget."""
     if budgets is None:
         budgets = [4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 200_000]
+    df = pd.DataFrame({"token_len": token_lengths})
     out = []
     for b in budgets:
         count = int((token_lengths <= b).sum())

@@ -25,7 +25,7 @@ so eval / sync stay light — no full `load_dataset` on the visualizer path.
 | `MAILROOM_HF_DATASET` | default `Lucius-Morningstar/mailroom-dataset` |
 | `MAILROOM_HF_REVISION` | corrected GT commit pin |
 | `MAILROOM_HF_CONFIG` | `ground_truth` |
-| `HF_HOME` / `HF_HUB_CACHE` | producer volume cache (persistent volume) |
+| `HF_HOME` / `HF_HUB_CACHE` | producer volume cache (Railway) |
 
 ## Offline first
 
@@ -67,4 +67,4 @@ Space SDK or a Hub model server here.
 - Schema mirror: [pipeline-schema-sync](../pipeline-schema-sync/SKILL.md)
 - Router: [mailroom-tool-router](../mailroom-tool-router/SKILL.md)
 - Pin: README constellation table (`llm-dojo-scoring` `@4740d768` (Dojo v0.24.2);
-  llm-mailroom dist `mailroom` `@41581508f5a29c6a5eee1ed0909fa24b526801ea` / 0.9.3 (reviewed source adoption) via extra `[pipeline]`)
+  llm-mailroom dist `mailroom` `@1a1ec3dfb4e71f615f5d34f6198f9d06fd8c26dd` / 0.8.1 (reviewed source adoption) via extra `[pipeline]`)

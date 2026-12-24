@@ -48,11 +48,6 @@ from pipeline.logging import setup_logging  # noqa: E402
 
 setup_logging()
 
-# Taxonomy field types come from the wiring: without it get_field_types() is
-# empty, every manifest row is skipped and the script reports "no labeled
-# fields produced" (#256). The bands it sweeps are still passed explicitly
-# (--band) or read from the same wired config.
-import observability.scoring_wiring  # noqa: F401,E402
 from llm_dojo_scoring import (  # noqa: E402
     EntityListScore,
     get_ambiguous_band,
@@ -328,12 +323,10 @@ def main() -> int:
     print("-" * len(hdr))
     for ft in sorted(report["field_types"]):
         d = report["field_types"][ft]
-        lo, hi = d["suggested_band"]
-        band = f"{lo}–{hi}"
         print(
             f"{ft:<22}{str(d['n_correct'])+'/'+str(d['n_incorrect']):>10}"
             f"{d['correct_p10_p50_p90'][1]:>12.3f}{d['incorrect_p10_p50_p90'][1]:>10.3f}"
-            f"{band:>18}  {d['verdict']}"
+            f"{f'{d['suggested_band'][0]}–{d['suggested_band'][1]}':>18}  {d['verdict']}"
         )
     print()
     print("Reading: 'correct p50' vs 'bad p50' must be well separated. A verdict of")

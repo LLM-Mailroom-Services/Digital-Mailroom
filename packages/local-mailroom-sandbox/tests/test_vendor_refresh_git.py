@@ -216,89 +216,6 @@ def test_visualizer_preserves_all_local_work(source, vendor, kind):
     assert fingerprint(dest) == before
 
 
-def test_visualizer_preserves_edits_that_land_during_fetch(monkeypatch, source, vendor):
-    """A clean tree can change while the reviewed checkout is fetched."""
-    old = commit(source, {"index.html": "old\n"})
-    new = commit(source, {"index.html": "new\n"})
-    assert cli._refresh_visualizer(old, str(source), old) == 0
-    dest = vendor / "The-Mailroom"
-    real_fetch = cli._fetch_reviewed_checkout
-
-    def fetch_then_edit(work, pin, url, sha):
-        fetched = real_fetch(work, pin, url, sha)
-        (dest / "index.html").write_text("edit during fetch\n")
-        return fetched
-
-    monkeypatch.setattr(cli, "_fetch_reviewed_checkout", fetch_then_edit)
-    assert cli._refresh_visualizer(new, str(source), new) == 1
-    assert (dest / "index.html").read_text() == "edit during fetch\n"
-    assert git(dest, "rev-parse", "HEAD") == old
-    assert not any(path.name.startswith("visualizer-recovery-") for path in (vendor / ".refresh").iterdir())
-
-
-def test_visualizer_preserves_edits_that_land_after_the_clean_check(monkeypatch, source, vendor):
-    """An edit between the clean check and the move is put back, not deleted."""
-    old = commit(source, {"index.html": "old\n"})
-    new = commit(source, {"index.html": "new\n"})
-    assert cli._refresh_visualizer(old, str(source), old) == 0
-    dest = vendor / "The-Mailroom"
-    real_check = cli._visualizer_still_replaceable
-    edited = {"done": False}
-
-    def check_then_edit(path, head):
-        clean = real_check(path, head)
-        if clean and path == dest and not edited["done"]:
-            edited["done"] = True
-            (dest / "index.html").write_text("edit after check\n")
-        return clean
-
-    monkeypatch.setattr(cli, "_visualizer_still_replaceable", check_then_edit)
-    assert cli._refresh_visualizer(new, str(source), new) == 1
-    assert (dest / "index.html").read_text() == "edit after check\n"
-    assert git(dest, "rev-parse", "HEAD") == old
-    assert not any(path.name.startswith("visualizer-recovery-") for path in (vendor / ".refresh").iterdir())
-
-
-def test_visualizer_preserves_edits_that_land_after_the_backup_check(monkeypatch, source, vendor):
-    """An edit after the moved tree is judged clean is put back, not deleted."""
-    old = commit(source, {"index.html": "old\n"})
-    new = commit(source, {"index.html": "new\n"})
-    assert cli._refresh_visualizer(old, str(source), old) == 0
-    dest = vendor / "The-Mailroom"
-    real_check = cli._visualizer_still_replaceable
-    edited = {"done": False}
-
-    def check_then_edit(path, head):
-        clean = real_check(path, head)
-        if clean and path != dest and not edited["done"]:
-            edited["done"] = True
-            (path / "index.html").write_text("edit after backup check\n")
-        return clean
-
-    monkeypatch.setattr(cli, "_visualizer_still_replaceable", check_then_edit)
-    assert cli._refresh_visualizer(new, str(source), new) == 1
-    assert (dest / "index.html").read_text() == "edit after backup check\n"
-    assert git(dest, "rev-parse", "HEAD") == old
-    assert not any(path.name.startswith("visualizer-recovery-") for path in (vendor / ".refresh").iterdir())
-
-
-def test_visualizer_preserves_a_tree_created_during_fetch(monkeypatch, source, vendor):
-    reviewed = commit(source, {"index.html": "reviewed\n"})
-    dest = vendor / "The-Mailroom"
-    real_fetch = cli._fetch_reviewed_checkout
-
-    def fetch_then_create(work, pin, url, sha):
-        fetched = real_fetch(work, pin, url, sha)
-        dest.mkdir()
-        (dest / "mine.txt").write_text("local\n")
-        return fetched
-
-    monkeypatch.setattr(cli, "_fetch_reviewed_checkout", fetch_then_create)
-    assert cli._refresh_visualizer(reviewed, str(source), reviewed) == 1
-    assert (dest / "mine.txt").read_text() == "local\n"
-    assert not (dest / "index.html").exists()
-
-
 def test_visualizer_updates_clean_older_reviewed_checkout(source, vendor):
     """A clean checkout at an earlier reviewed commit is refreshed, not refused."""
     old = commit(source, {"index.html": "old\n"})
@@ -309,23 +226,6 @@ def test_visualizer_updates_clean_older_reviewed_checkout(source, vendor):
     assert cli._refresh_visualizer(new, str(source), new) == 0
     assert git(dest, "rev-parse", "HEAD") == new
     assert (dest / "index.html").read_text() == "new\n"
-
-
-def test_visualizer_retains_writes_through_an_old_open_descriptor(source, vendor, capsys):
-    old = commit(source, {"index.html": "old\n"})
-    new = commit(source, {"index.html": "new\n"})
-    assert cli._refresh_visualizer(old, str(source), old) == 0
-    dest = vendor / "The-Mailroom"
-    with (dest / "index.html").open("r+") as editor:
-        assert cli._refresh_visualizer(new, str(source), new) == 0
-        editor.seek(0)
-        editor.write("late editor change\n")
-        editor.truncate()
-        editor.flush()
-    (previous,) = (vendor / ".refresh").glob("visualizer-recovery-*/The-Mailroom/index.html")
-    assert previous.read_text() == "late editor change\n"
-    assert (dest / "index.html").read_text() == "new\n"
-    assert str(previous.parent) in capsys.readouterr().err
 
 
 def test_visualizer_existing_checkout_survives_remote_failure(source, vendor):
@@ -339,7 +239,6 @@ def test_visualizer_existing_checkout_survives_remote_failure(source, vendor):
 
 @pytest.mark.parametrize("rollback_fails", [False, True])
 def test_install_rename_failure_preserves_original_snapshot(monkeypatch, source, vendor, capsys, rollback_fails):
-    """Keep reviewed bytes recoverable when installation or rollback renames fail."""
     reviewed = commit(source, {"src/pipeline.py": "reviewed\n"})
     tree = seed_vendor(vendor)
     before = fingerprint(tree)
@@ -347,7 +246,6 @@ def test_install_rename_failure_preserves_original_snapshot(monkeypatch, source,
     attempts = []
 
     def rename(path, target):
-        """Fail promotion and optionally restoration while recording their order."""
         if Path(target) == tree / "src":
             restoring = (path / "preserved.py").is_file()
             attempts.append("restore" if restoring else "install")
@@ -367,31 +265,3 @@ def test_install_rename_failure_preserves_original_snapshot(monkeypatch, source,
     else:
         assert fingerprint(tree) == before
         assert recoveries == []
-
-
-@pytest.mark.parametrize(("component", "source_leaf"), [("llm-mailroom", "src"), ("llm-dojo-scoring", "llm_dojo_scoring")])
-def test_workspace_copy_failure_keeps_all_reviewed_bytes(source, vendor, monkeypatch, component, source_leaf):
-    """The preferred workspace path needs the same transaction as Git refreshes."""
-    import shutil
-    tree = vendor / component
-    dest = tree / 'src'
-    if source_leaf != 'src':
-        dest = dest / source_leaf
-    dest.mkdir(parents=True)
-    (tree / 'VENDOR.md').write_text('reviewed metadata\n')
-    (dest / 'a.py').write_text('reviewed a\n')
-    (dest / 'b.py').write_text('reviewed b\n')
-    package = source / source_leaf
-    package.mkdir()
-    (package / 'a.py').write_text('new a\n')
-    (package / 'b.py').write_text('new b\n')
-    before = fingerprint(tree)
-    original = shutil.copy2
-    def fail_second(src, dest, *a, **kw):
-        """Interrupt staging after one copied file to expose partial live writes."""
-        if Path(src).name == 'b.py':
-            raise OSError('simulated workspace copy failure')
-        return original(src, dest, *a, **kw)
-    monkeypatch.setattr(shutil, 'copy2', fail_second)
-    assert cli._refresh_vendor_from_workspace(component, package) == 1
-    assert fingerprint(tree) == before

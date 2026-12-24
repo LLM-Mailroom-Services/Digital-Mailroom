@@ -11,9 +11,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 import yaml
 
@@ -109,46 +107,15 @@ def _activation_knobs(spec):
         os.environ["SANDBOX_AGENT_KNOBS"] = json.dumps(knobs)
     return knobs
 
-def main(argv: list[str] | None = None, *, injected: Sequence[str] = ()) -> int:
-    """Dispatch a command and translate expected operator failures to exit codes.
-
-    ``injected`` is argv a host prepends on the operator's behalf (the TUI shell's session defaults). It is parsed
-    before ``argv`` but kept out of ``args.raw_argv``, so a handler can tell a flag the operator typed from one the
-    shell supplied.
-
-    Offline agent inspection suppresses dotenv discovery through parser setup;
-    other commands load normal environment defaults before their final parse.
-    Only a console invocation adjusts PATH to prefer its own virtualenv tools.
-    """
+def main(argv: list[str] | None = None) -> int:
     from mailroom_sandbox import prefer_own_venv_tools
     from mailroom_sandbox.runtime import load_env_file
 
     if argv is None:  # the console script's own process; an importing host keeps its PATH
         prefer_own_venv_tools()
-    # Offline agent diagnostics must inspect the supplied environment, without
-    # importing credentials from .env. Keep existing dotenv-first defaults for
-    # all other commands; only preparse the subagent command family.
-    raw = list(sys.argv[1:] if argv is None else argv)
-    full = [*injected, *raw]
-    from mailroom_sandbox.paths import without_dotenv
-
-    with without_dotenv():
-        candidate = build_parser().parse_args(full) if "subagents" in full else None
-    if candidate is not None and getattr(candidate, "offline_inspection", False):
-        with without_dotenv():
-            parser = build_parser()
-        args = candidate
-    else:
-        load_env_file()
-        parser = build_parser()
-        args = parser.parse_args(full if injected else argv)
-    args.raw_argv = tuple(raw)   # lets a handler tell an explicit flag from its argparse default
-    from mailroom_sandbox import console_log
-
-    verbosity = console_log.resolve_verbosity(full, args)
-    console_log.configure(verbosity)
-    if argv is None:  # the console process: child `sandbox` runs (autoresearch, gates) inherit it
-        os.environ[console_log.VERBOSITY_ENV] = str(verbosity)
+    load_env_file()
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if not hasattr(args, "handler"):
         parser.print_help()
         return 0
@@ -160,11 +127,9 @@ def main(argv: list[str] | None = None, *, injected: Sequence[str] = ()) -> int:
     except subprocess.CalledProcessError as exc:
         # Docker/ollama/ssh failures surface the tool's own message; don't
         # dump a Python traceback for a missing daemon/container (DMR-058).
-        cmd = exc.cmd if isinstance(exc.cmd, str) else " ".join(map(str, exc.cmd[:3]))
-        print(f"command failed ({exc.returncode}): {redact_urls(cmd)} …", file=sys.stderr)
+        print(f"command failed ({exc.returncode}): {' '.join(exc.cmd[:3])} …", file=sys.stderr)
         if exc.stderr:
-            stderr = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
-            print(redact_urls(stderr), end="", file=sys.stderr)
+            print(exc.stderr.decode() if isinstance(exc.stderr, bytes) else exc.stderr, end="", file=sys.stderr)
         return 1
     except UnknownNameError as exc:
         print(f"error: {_one_line(exc)}", file=sys.stderr)
@@ -183,7 +148,7 @@ def main(argv: list[str] | None = None, *, injected: Sequence[str] = ()) -> int:
         return 1
     except subprocess.TimeoutExpired as exc:
         cmd = " ".join(map(str, exc.cmd)) if isinstance(exc.cmd, (list, tuple)) else str(exc.cmd)
-        print(f"error: `{redact_urls(' '.join(cmd.split()))}` timed out after {exc.timeout:g}s", file=sys.stderr)
+        print(f"error: `{' '.join(cmd.split())}` timed out after {exc.timeout:g}s", file=sys.stderr)
         return 1
     except _InvalidRunIdError() as exc:
         print(f"error: {_one_line(exc)}", file=sys.stderr)
@@ -269,12 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
         a flag placed after the subcommand still wins."""
         none = None if root else argparse.SUPPRESS
         flags = argparse.ArgumentParser(add_help=False)
-        flags.add_argument(
-            "--profile",
-            type=nonempty,
-            default=default_profile() if root else argparse.SUPPRESS,
-            help="Provider profile name (default: SANDBOX_PROFILE, then .env, then the providers default)",
-        )
+        flags.add_argument("--profile", type=nonempty, default=default_profile() if root else argparse.SUPPRESS)
         flags.add_argument("--model", type=nonempty, default=none, help="Override every agent's model tag")
         flags.add_argument("--prompt", type=nonempty, default=none, help="Local prompt variant stem (e.g. sorter_local_v0)")
         flags.add_argument(
@@ -284,20 +244,6 @@ def build_parser() -> argparse.ArgumentParser:
             dest="agent_models",
             metavar="NAME=TAG",
             help="Surgical per-agent model override (repeatable)",
-        )
-        flags.add_argument(
-            "-v",
-            "--verbose",
-            action="count",
-            default=0 if root else argparse.SUPPRESS,
-            help="More console log detail: -v adds routine INFO (per-call pipeline events), -vv adds DEBUG",
-        )
-        flags.add_argument(
-            "-q",
-            "--quiet",
-            action="store_true",
-            default=False if root else argparse.SUPPRESS,
-            help="Console shows only warnings, errors and the final result",
         )
         return flags
 
@@ -315,16 +261,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(handler=_cmd_tui)
 
     p = sub.add_parser("up", help="Start compose profiles (langfuse + provider)", parents=[leaf])
-    p.add_argument(
-        "--compose-profile",
-        action="append",
-        dest="compose_profiles",
-        choices=COMPOSE_PROFILES,
-        help=(
-            "Compose profile to start. Repeat for more than one. "
-            "When omitted, up uses the active provider profile's compose profiles"
-        ),
-    )
+    p.add_argument("--compose-profile", action="append", dest="compose_profiles", choices=COMPOSE_PROFILES)
     # hub#56: -d opts in to detached mode; the default is foreground (the old
     # action='store_true', default=True made -d a permanent no-op and `sandbox
     # up` could NEVER run in the foreground).
@@ -332,16 +269,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(handler=_cmd_up)
 
     p = sub.add_parser("down", help="Stop compose stack", parents=[leaf])
-    p.add_argument(
-        "--compose-profile",
-        action="append",
-        dest="compose_profiles",
-        choices=COMPOSE_PROFILES,
-        help=(
-            "Compose profile to stop. Repeat for more than one. "
-            "When omitted, down uses the active provider profile's compose profiles"
-        ),
-    )
+    p.add_argument("--compose-profile", action="append", dest="compose_profiles", choices=COMPOSE_PROFILES)
     p.set_defaults(handler=_cmd_down)
 
     p = sub.add_parser("health", help="Probe the active provider + Langfuse", parents=[leaf])
@@ -380,12 +308,6 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[leaf],
     )
     subagents_sub = subagents_p.add_subparsers(dest="subagents_cmd")
-    from mailroom_sandbox.subagents.environment import register as register_agent_preflight
-
-    register_agent_preflight(subagents_sub, leaf)
-    from mailroom_sandbox.subagents.dispatch import register as register_agent_dispatch
-
-    register_agent_dispatch(subagents_sub, leaf)
     sa_list = subagents_sub.add_parser("list", parents=[leaf], help="list coding subagents for a family package")
     sa_list.add_argument("--json", action="store_true")
     sa_list.add_argument(
@@ -406,9 +328,9 @@ def build_parser() -> argparse.ArgumentParser:
     sa_sync = subagents_sub.add_parser("sync", parents=[leaf], help="write OpenCode frontmatter and Cursor agent stubs")
     sa_sync.add_argument(
         "--harness",
-        default="project",
-        choices=("cursor", "opencode", "opencode-global", "project", "all"),
-        help="Default project writes OpenCode + Cursor only; all explicitly includes global profiles",
+        default="all",
+        choices=("cursor", "opencode", "opencode-global", "all"),
+        help="Harness adapter(s); default syncs OpenCode + Cursor + ~/.config/opencode/agents",
     )
     sa_sync.add_argument(
         "--package",
@@ -423,7 +345,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Checkout root to write into (default: this repo)",
     )
     sa_sync.add_argument("--dry-run", action="store_true")
-    sa_sync.add_argument("--check", action="store_true", help="read-only drift check; exit 1 if rendered files differ")
     sa_sync.set_defaults(handler=_cmd_subagents_sync)
     sa_doc = subagents_sub.add_parser(
         "doctor",
@@ -453,10 +374,8 @@ def build_parser() -> argparse.ArgumentParser:
     sa_doc.add_argument(
         "--apply-framework",
         action="store_true",
-        help="Append shared framework to project agents missing it",
+        help="Append Agent framework (v2) to roster + global profile agents missing it",
     )
-    sa_doc.add_argument("--refresh-framework", action="store_true", help="replace the managed framework tail; preserves the agent body above its marker")
-    sa_doc.add_argument("--include-global", action="store_true", help="also repair global profiles when applying/refreshing framework")
     sa_doc.add_argument("--dry-run", action="store_true")
     sa_doc.set_defaults(handler=_cmd_subagents_doctor)
     sa_mat = subagents_sub.add_parser(
@@ -497,7 +416,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sa_prop.add_argument("--package", action="append", dest="packages", type=known_package, default=None)
     sa_prop.add_argument("--dry-run", action="store_true")
-    sa_prop.add_argument("--include-global", action="store_true", help="explicitly also update machine-global profiles")
     sa_prop.add_argument("--json", action="store_true")
     sa_prop.set_defaults(handler=_cmd_subagents_propagate)
     subagents_p.set_defaults(handler=_cmd_subagents_list)
@@ -760,44 +678,6 @@ def build_parser() -> argparse.ArgumentParser:
     rr.set_defaults(handler=_cmd_review_resolve)
     rev.set_defaults(handler=_cmd_review_help)
 
-    fam = sub.add_parser(
-        "api",
-        help="Client for a running mailroom API plus the selected Dojo: status, and API-driven evals "
-             "(start the API with `sandbox pipeline api`, or set MAILROOM_API_URL for a deployment)",
-        parents=[leaf],
-    )
-    fam_sub = fam.add_subparsers(dest="api_cmd")
-    fs = fam_sub.add_parser("status", parents=[leaf],
-                            help="pinned vs selected mailroom and Dojo, and the API's /health (read-only)")
-    fs.add_argument("--offline", action="store_true", help="skip the API probe; report the family sources only")
-    fs.set_defaults(handler=_cmd_api_status)
-    fe = fam_sub.add_parser("eval", parents=[leaf],
-                            help="upload fixture documents to the API, wait for results, score them with the Dojo "
-                                 "(plans only unless --submit)")
-    fe.add_argument("--sample", type=int, default=None, help="first N rows (after --class)")
-    fe.add_argument("--dataset-config", default=None, metavar="YAML",
-                    help="score corpus documents instead of the bundled fixtures: a YAML file holding a "
-                         "`dataset:` block (a run spec works as is) or the dataset mapping itself; the draw, "
-                         "content-hash check and interim / near-gold overlays are the same as a run's")
-    fe.add_argument("--class", dest="doc_class", default=None, help="only rows whose expected class is this")
-    fe.add_argument("--matter-id", default=None, help="matter id the uploads are filed under")
-    fe.add_argument("--timeout", type=float, default=None,
-                    help="seconds to wait for the documents after the last upload (default 600)")
-    fe.add_argument("--poll", type=float, default=None, help="seconds between lookups (default 2)")
-    fe.add_argument("--out", default=None, help="also write the JSON report to this path")
-    fe.add_argument("--submit", action="store_true",
-                    help="upload for real; the API process runs its models and spends with its own settings")
-    fe.add_argument("--mock", action="store_true",
-                    help="run the vendored API in process with the mock LLM and a temporary data dir "
-                         "(no server, no network, no spend); checks the wiring, not model quality")
-    fe.add_argument("--floor-run", nargs="?", const="", default=None, metavar="ID",
-                    help="also record the result as a run `sandbox floor` can open (default id: the run tag); "
-                         "node paths come from each document's stage audit")
-    fe.add_argument("--base", default=None,
-                    help="run-store base for --floor-run (default $MAILROOM_BASE_DIR, else the repo's ./data)")
-    fe.set_defaults(handler=_cmd_api_eval)
-    fam.set_defaults(handler=_cmd_api_help)
-
     _run_parser(sub, leaf)
 
     watch_p = sub.add_parser(
@@ -897,31 +777,6 @@ def build_parser() -> argparse.ArgumentParser:
     board_p.add_argument("--demo", action="store_true", help="also run synthetic demo jobs (dev server; no Modal)")
     board_p.set_defaults(handler=_cmd_board)
 
-    from mailroom_sandbox.ports import DEFAULT_VIEWER_PORT as _FLOOR_PORT
-
-    floor_p = sub.add_parser(
-        "floor",
-        help="pipeline floor viewer as a resident app: live digest rebuild + loopback server (sandbox floor [RUN])",
-        parents=[leaf],
-    )
-    floor_p.add_argument("target", nargs="?", default=None, metavar="TARGET", help="run ID to preselect in the viewer (same as --run)")
-    floor_p.add_argument("--run", default=None, metavar="ID", help="run ID to preselect (opens floor.template.html?run=ID)")
-    floor_p.add_argument("--base", default=None, help="run-store base dir (default $MAILROOM_BASE_DIR, else the repo's ./data)")
-    floor_p.add_argument("--register-run", action="append", default=[], metavar="DIR",
-                         help="register a previous run directory in this base without modifying its logs (repeatable)")
-    replay_group = floor_p.add_mutually_exclusive_group()
-    replay_group.add_argument("--replay", action="store_true",
-                              help="replay the bundled pinned sample into the base (runs selectable in the RUNS rail); "
-                                   "only the replay run dir resets each time")
-    replay_group.add_argument("--replay-run", metavar="PATH_OR_RUN", default=None,
-                              help="replay a recorded run directory (or a run id in the base) from any provider; "
-                                   "copies it under an app-owned replay id and plays its items/nodes timeline")
-    floor_p.add_argument("--replay-speed", type=_positive_float, default=None,
-                         help="timeline speed for --replay/--replay-run (default: 1x bundled, 10x recorded)")
-    floor_p.add_argument("--port", type=_port, default=None, help=f"port (default {_FLOOR_PORT}; 0 = ephemeral); always bound to 127.0.0.1")
-    floor_p.add_argument("--interval", type=_positive_float, default=5.0, help="seconds between change checks; the digest is rebuilt only when a run artifact changed (default 5)")
-    floor_p.set_defaults(handler=_cmd_floor)
-
     beacon_p = sub.add_parser("beacon", help="publish a mailroom.beacon/v1 heartbeat (shell jobs)", parents=[leaf])
     beacon_sub = beacon_p.add_subparsers(dest="beacon_cmd", required=True)
     bu = beacon_sub.add_parser("update", help="create/update a job heartbeat", parents=[leaf])
@@ -947,33 +802,6 @@ def build_parser() -> argparse.ArgumentParser:
     score_p.add_argument("--run", dest="run_id", required=True, help="run id (e.g. sand032-l0-baseline)")
     score_p.add_argument("--serving-dir", default=None, help="default: reports/serving (nested SAND trees and legacy flat exports)")
     score_p.set_defaults(handler=_cmd_scorecard)
-
-    rep = sub.add_parser(
-        "report",
-        help="campaign report tree under reports/campaigns/ (built from run logs)",
-        parents=[leaf],
-    )
-    rep_sub = rep.add_subparsers(dest="report_cmd")
-    rep_build = rep_sub.add_parser(
-        "build",
-        parents=[leaf],
-        help="build one run's tree (--run) or a campaign's indexes (--campaign); --check fails on stale output",
-    )
-    rep_build.add_argument("--run", dest="run_id", default=None,
-                           help="run id in the campaign grammar (rb1-r03-...); one of --run / --campaign")
-    rep_build.add_argument("--campaign", default=None, help="campaign id (rb1): rebuild README + index.jsonl only")
-    rep_build.add_argument("--iteration", default=None, help="only this iteration (1 or i01); default: every one")
-    rep_build.add_argument("--check", action="store_true", help="write nothing; exit 1 when any output is stale")
-    rep_build.add_argument("--runs-dir", default=None, help="read run stores here (default: data/runtime/runs)")
-    rep_build.add_argument("--experiment-log", default=None, help="default: reports/experiment_log.jsonl")
-    rep_build.add_argument("--served-log", action="append", default=[],
-                           help="served-provider ledger (repeatable; default: each run store's served.jsonl,"
-                                " data/runtime/<key>/served-*.jsonl and SANDBOX_SERVED_LOG; a call_id counts once)")
-    rep_build.add_argument("--max-copy-bytes", type=_positive_int, default=None,
-                           help="copy logs/traces up to this size; larger ones are referenced by sha256")
-    rep_build.add_argument("--json", action="store_true")
-    rep_build.set_defaults(handler=_cmd_report_build)
-    rep.set_defaults(handler=_cmd_report_help)
 
     rb = sub.add_parser(
         "runbook",
@@ -1200,63 +1028,15 @@ def build_parser() -> argparse.ArgumentParser:
     mm_env.set_defaults(handler=_cmd_modal_matrix_env)
     mm.set_defaults(handler=_cmd_modal_matrix_help)
 
-    from mailroom_sandbox.services import circleci, doctor, hf_cli, modal_cli, vllm_cli
+    from mailroom_sandbox.services import doctor, hf_cli, modal_cli, vllm_cli
     from mailroom_sandbox import experiments
 
-    from mailroom_sandbox import snapshots
-
-    snapshots.register(sub, leaf)
-    circleci.register(sub, leaf)
     doctor.register(sub, leaf)
     modal_cli.register(sub, leaf)
     vllm_cli.register(sub, leaf)
     hf_cli.register(sub, leaf)
     experiments.register(sub, leaf)
-    from mailroom_sandbox import splits_cli
 
-    splits_cli.register(sub, leaf)
-    from mailroom_sandbox import schemas_cli
-
-    schemas_cli.register(sub, leaf)
-    from mailroom_sandbox import rescore
-
-    rescore.register(sub, leaf)
-    from mailroom_sandbox import pain_points_report
-
-    pain_points_report.register(sub, leaf)
-    from mailroom_sandbox.autoresearch import cli as autoresearch_cli
-
-    autoresearch_cli.register(sub, leaf)
-
-    return parser
-
-
-def _expanded_input_parser() -> argparse.ArgumentParser:
-    """Flags only preflight, start, and resume read. Resume applies them with ``--config``."""
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument(
-        "--agent-knob",
-        action="append",
-        dest="agent_knobs",
-        default=[],
-        metavar="NAME.key=value",
-        help=(
-            "per-agent generation parameter for preflight, start, and resume --config "
-            "(repeatable): max_input_chars, max_tokens, temperature, reasoning_effort, "
-            "chunk_chars, overlap_chars, top_p, top_k, presence_penalty, length_retries. "
-            "Wins over the YAML for that key and keeps a posture run's other budgets. "
-            "Example: judge.max_input_chars=800000"
-        ),
-    )
-    parser.add_argument(
-        "--require-expanded-inputs",
-        action="store_true",
-        help=(
-            "preflight and start fail unless every long-context reader has its expanded "
-            "input length swapped on. Resume applies this only with --config. "
-            "job.require_expanded_inputs in the run YAML does the same"
-        ),
-    )
     return parser
 
 
@@ -1272,7 +1052,6 @@ def _run_parser(sub, shared):
     common.add_argument("--initials", default=None, help="sign the reviewed settings to authorize Modal/OpenRouter spend (2–6 letters)")
     common.add_argument("--target", default=None, metavar="TARGET", help="level 2 of task specialist/pipeline: one specialist or document class (contract, merger_agreement, corporate_record, correspondence, insurance_claim)")
     common.add_argument("--agent-route", action="append", dest="agent_routes", default=[], metavar="NAME=PROVIDER:MODEL", help="per-agent transport, or NAME=@route.yaml for endpoint/GPU/vLLM settings")
-    expanded = _expanded_input_parser()
     common.add_argument("--job-mode", dest="mode", choices=["endpoint", "modal"], default=None)
     common.add_argument("--max-items", type=_positive_int, default=None)
     common.add_argument(
@@ -1316,32 +1095,15 @@ def _run_parser(sub, shared):
 
     run = sub.add_parser("run", help="Spec-driven job lifecycle (DMR-027)", parents=[shared])
     run_sub = run.add_subparsers(dest="run_cmd")
-    pre = run_sub.add_parser("preflight", parents=[common, expanded], help="validate a run config and print its lock report; no inference")
+    pre = run_sub.add_parser("preflight", parents=[common], help="validate a run config and print its lock report; no inference")
     pre.add_argument("--dry-run", action="store_true")
     pre.set_defaults(handler=_cmd_run_preflight)
-    start = run_sub.add_parser("start", parents=[common, expanded], help="start a locked run (spend gates and initials apply)")
+    start = run_sub.add_parser("start", parents=[common], help="start a locked run (spend gates and initials apply)")
     start.add_argument("--dry-run", action="store_true")
     start.set_defaults(handler=_cmd_run_start)
     status = run_sub.add_parser("status", parents=[common], help="progress, errors and spend for a run")
     status.set_defaults(handler=_cmd_run_status)
-    routing_p = run_sub.add_parser(
-        "routing", parents=[common],
-        help="routing audit of a finished run: escalation fire rates, retry yield, escalation cost, threshold evidence",
-    )
-    routing_p.add_argument("--quality-target", type=float, default=0.7,
-                           help="score a skipped-judge document must reach (judge_band_high suggestions)")
-    routing_p.set_defaults(handler=_cmd_run_routing)
-    gate_p = run_sub.add_parser(
-        "gate", parents=[common],
-        help="production slice gate of a finished run: bars verdict, cause buckets, audit trail; writes gate.json/gate.md (offline)",
-    )
-    gate_p.add_argument("--prev-run-id", default=None,
-                        help="earlier run: the same documents get the paired re-run check (not worse), a nested smaller slice the step-up verdict on the new documents only")
-    gate_p.add_argument("--bars", default=None, help="bars YAML (default config/production/bars.yaml)")
-    gate_p.add_argument("--thresholds", action="store_true",
-                        help="add the offline judge-threshold evidence table (an upper bound)")
-    gate_p.set_defaults(handler=_cmd_run_gate)
-    resume = run_sub.add_parser("resume", parents=[common, expanded], help="continue an interrupted run from its checkpoint")
+    resume = run_sub.add_parser("resume", parents=[common], help="continue an interrupted run from its checkpoint")
     resume.set_defaults(handler=_cmd_run_resume)
     cancel = run_sub.add_parser("cancel", parents=[common], help="request cancellation of a running job")
     cancel.set_defaults(handler=_cmd_run_cancel)
@@ -1459,41 +1221,11 @@ def _run_parser(sub, shared):
     suite_p.add_argument(
         "--execute",
         action="store_true",
-        help="chain preflight+start --watch for each config (no teardown unless --teardown)",
-    )
-    suite_p.add_argument(
-        "--teardown",
-        action="store_true",
-        help="with --execute: stop and verify every distinct Modal app referenced by the suite's "
-             "effective non-mock configs, including --local overrides (deploy/teardown_vllm.sh) "
-             "when the chain ends: finished, failed or interrupted (Ctrl+C), so no container "
-             "idles out its scaledown window or a min_containers floor. A killed process "
-             "(SIGKILL) cannot clean up; run the script by hand then. Ignored with --mock, "
-             "--offline or --dry-run. Use only when no other run shares any targeted app",
+        help="chain preflight+start --watch for each config (no teardown)",
     )
     suite_p.set_defaults(handler=_cmd_run_suite)
     run.set_defaults(handler=_cmd_run_help)
     return common
-
-
-def _suite_teardown(suite: Any, *, local: bool = False) -> int:
-    """Stop and verify every Modal app the suite's configs serve from (deploy/teardown_vllm.sh)."""
-    from mailroom_sandbox.job.spec import load_run_spec
-    from mailroom_sandbox.paths import repo_root
-
-    apps = sorted({spec.engine.modal.app for spec in map(load_run_spec, suite.configs)
-                   if spec.engine.modal is not None and (local or not spec.job.mock)})
-    if not apps:
-        print("no live Modal apps targeted; no teardown performed")
-    rc = 0
-    for app in apps:
-        proc = subprocess.run(["bash", str(repo_root() / "deploy" / "teardown_vllm.sh"), app],
-                              cwd=repo_root(), check=False)
-        if proc.returncode != 0:
-            print(f"error: teardown of {app} failed (rc={proc.returncode}); stop it by hand",
-                  file=sys.stderr)
-            rc = proc.returncode
-    return rc
 
 
 def _agent_models(args: argparse.Namespace) -> dict[str, str]:
@@ -1528,8 +1260,6 @@ def _cmd_up(args: argparse.Namespace) -> int:
     from mailroom_sandbox.services.beacon import service_job
 
     profiles = args.compose_profiles or default_profiles_for(args.profile)
-    if not args.compose_profiles and args.profile == "openrouter":
-        print("openrouter: compose starts Langfuse only — configure OPENROUTER_API_KEY for live calls")
     if not args.compose_profiles and args.profile == "modal-vllm":
         # Compose has no GPU service for the Modal profile: Langfuse comes up,
         # the endpoint does not. Say so instead of leaving the operator to infer it.
@@ -1567,7 +1297,7 @@ def _cmd_health(args: argparse.Namespace) -> int:
     profile = _lp(args.profile)
     if missing_modal_endpoint(profile):
         # Loud, actionable hint instead of a silent localhost:8000 probe: the
-        # Modal profile was explicitly selected, and its base URL only exists after a
+        # Modal profile is the default, and its base URL only exists after a
         # deploy. health_check reports the same condition as a hard failure.
         print(
             "hint: modal-vllm has no VLLM_BASE_URL — after `modal deploy`, export the "
@@ -1679,16 +1409,15 @@ def _cmd_fetch_deps(args: argparse.Namespace) -> int:
 # Reviewed standalone refs frozen to exact source SHAs. Mirror monorepo
 # workspace packages when available, after importing those reviewed revisions.
 # The fallback rejects moved refs before replacing any tracked vendor file.
-# llm-mailroom: main at 8cebcd8 (llm-mailroom #287, the v0.30.0 release line squashed into main; package 0.9.3)
-# until the next llm-mailroom release tag is cut; untagged, so its ref is its exact commit.
-# llm-dojo-scoring: main at 7d69bbd (llm-dojo-scoring #185, the pain-point composites, on top of the
-# #181 0.30.2 scoring fixes; package 0.30.1; untagged, so its ref is its exact commit). llm-mailroom
-# 8cebcd8 still declares Dojo 025400f; the sandbox scores with the newer Dojo.
+# llm-mailroom: v0.8.1 merged into #135 (sorter V15) until #135 lands in a release.
+# llm-dojo-scoring: the v0.27.2 release (llm-dojo-scoring#121).
 _VENDOR_PINS: tuple[tuple[str, str, str, str | None], ...] = (
-    ("llm-mailroom", "8cebcd86521755a8b77502f7c1e22609ef19ae21",
-     "https://github.com/Exios66/llm-mailroom.git", "8cebcd86521755a8b77502f7c1e22609ef19ae21"),
-    ("llm-dojo-scoring", "7d69bbda9d1f2bfee1e3d78b5bca0a97dcb8df1e",
-     "https://github.com/Exios66/llm-dojo-scoring.git", "7d69bbda9d1f2bfee1e3d78b5bca0a97dcb8df1e"),
+    ("llm-mailroom", "a7d7bf0b1c1b2e93b0f185b49d83e1df61a5f7a1",
+     "https://github.com/Exios66/llm-mailroom.git", "a7d7bf0b1c1b2e93b0f185b49d83e1df61a5f7a1"),
+    # Release v0.27.2 (Dojo #121). Fetched by exact commit until the v0.27.2 tag is on
+    # GitHub; a missing named ref fails closed (DMR-111), so the ref must be resolvable.
+    ("llm-dojo-scoring", "1cd4aba76d82eea20c6e8dfcc0d760881bf84924",
+     "https://github.com/Exios66/llm-dojo-scoring.git", "1cd4aba76d82eea20c6e8dfcc0d760881bf84924"),
 )
 
 
@@ -1739,87 +1468,49 @@ def _vendor_rel_excluded(rel: Path) -> bool:
     return False
 
 
-def _install_vendor_tree(staged: Path, dest: Path, refresh_root: Path, name: str) -> bool:
-    """Promote a staged tree during a quiescent maintenance window.
+def _refresh_vendor_from_workspace(name: str, ws_root: Path) -> int:
+    """Mirror the monorepo workspace package onto ``vendor/<name>`` (DMR-070).
 
-    The two renames leave a brief gap at dest; running imports are not
-    synchronized. All sandbox processes using these trees must be stopped.
-    Recovery bytes survive a failed rollback; this is failure safety, not
-    an atomic source switch for live readers.
+    Deletion-carrying exact mirror: after a run the vendored tree is an exact
+    image of the workspace package (minus the shared exclusions), so a
+    subsequent drift-guard run (tests/test_vendor_drift.py) passes. VENDOR.md
+    lives OUTSIDE the mirrored ``src`` root and is never touched.
     """
     import shutil
-    import tempfile
-
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    recovery = None
-    if dest.exists():
-        recovery = Path(tempfile.mkdtemp(prefix=f"{name}-recovery-", dir=refresh_root))
-        backup = recovery / "src"
-        dest.rename(backup)
-    try:
-        staged.rename(dest)
-    except OSError as install_error:
-        if recovery is not None:
-            try:
-                backup.rename(dest)
-            except OSError as restore_error:
-                print(
-                    f"!! install failed ({install_error}); rollback failed "
-                    f"({restore_error}). Original snapshot preserved at {backup}",
-                    file=sys.stderr,
-                )
-                return False
-            recovery.rmdir()
-        raise
-    if recovery is not None:
-        shutil.rmtree(recovery)
-    return True
-
-
-def _refresh_vendor_from_workspace(name: str, ws_root: Path) -> int:
-    """Stage an exact workspace mirror before replacing any tracked vendor bytes."""
-    import shutil
-    import tempfile
 
     dest_root = vendor_dir() / name / "src"
     if ws_root.name != "src":
+        # llm-dojo-scoring layout: the package dir relocates under src/
+        # (mirrors the standalone path's DMR-058 normalization).
         dest_root = dest_root / ws_root.name
-    refresh_root = vendor_dir() / ".refresh"
-    try:
-        refresh_root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=f"{name}-workspace-", dir=refresh_root) as tmp:
-            staged = Path(tmp) / "src"
-            staged.mkdir()
-            wanted: set[str] = set()
-            for path in sorted(ws_root.rglob("*")):
-                if not path.is_file():
-                    continue
-                rel = path.relative_to(ws_root)
-                if _vendor_rel_excluded(rel):
-                    continue
-                target = staged / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, target)
-                wanted.add(str(rel))
-            if not wanted:
-                print(
-                    f"!! workspace package for {name} resolved to {ws_root} but contains no "
-                    "mirrorable files — tracked vendor tree left untouched",
-                    file=sys.stderr,
-                )
-                return 1
-            removed = sum(1 for p in dest_root.rglob("*")
-                          if p.is_file() and str(p.relative_to(dest_root)) not in wanted)
-            if not _install_vendor_tree(staged, dest_root, refresh_root, name):
-                return 1
-        print(
-            f"== mirrored vendor/{name} from the monorepo workspace "
-            f"({ws_root}) — {len(wanted)} file(s), {removed} deleted; commit the diff"
-        )
-        return 0
-    except OSError as exc:
-        print(f"!! workspace refresh {name} failed: {exc}", file=sys.stderr)
-        return 1
+    dest_root.parent.mkdir(parents=True, exist_ok=True)
+
+    wanted: set[str] = set()
+    for path in sorted(ws_root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(ws_root)
+        if _vendor_rel_excluded(rel):
+            continue
+        wanted.add(str(rel))
+        dst = dest_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, dst)
+    removed = 0
+    if dest_root.is_dir():
+        for path in sorted(dest_root.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            rel = path.relative_to(dest_root)
+            if path.is_file():
+                if str(rel) not in wanted:
+                    path.unlink()
+                    removed += 1
+            elif path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
+    print(
+        f"== mirrored vendor/{name} from the monorepo workspace "
+        f"({ws_root}) — {len(wanted)} file(s), {removed} deleted; commit the diff"
+    )
+    return 0
 
 
 def _package_src_dir(clone_root: Path) -> Path | None:
@@ -1909,15 +1600,33 @@ def _refresh_vendor(name: str, pin: str, url: str, sha: str | None = None) -> in
                         if _vendor_rel_excluded((Path(directory) / entry).relative_to(package_src))]
 
             shutil.copytree(package_src, staged_package, ignore=ignore)
-            if not any(path.is_file() for path in staged_package.rglob("*")):
-                print(
-                    f"!! {name}@{pin} produced no mirrorable files — tracked snapshot left untouched",
-                    file=sys.stderr,
-                )
-                return 1
             dest = vendor_dir() / name / "src"
-            if not _install_vendor_tree(staged, dest, refresh_root, name):
-                return 1
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            had_dest = dest.exists()
+            recovery = None
+            if had_dest:
+                # Keep recovery bytes OUTSIDE the auto-cleaned checkout. A
+                # failed install and failed rollback must never delete them.
+                recovery = Path(tempfile.mkdtemp(prefix=f"{name}-recovery-", dir=refresh_root))
+                backup = recovery / "src"
+                dest.rename(backup)
+            try:
+                staged.rename(dest)
+            except OSError as install_error:
+                if recovery is not None:
+                    try:
+                        backup.rename(dest)
+                    except OSError as restore_error:
+                        print(
+                            f"!! install failed ({install_error}); rollback failed "
+                            f"({restore_error}). Original snapshot preserved at {backup}",
+                            file=sys.stderr,
+                        )
+                        return 1
+                    recovery.rmdir()
+                raise
+            if recovery is not None:
+                shutil.rmtree(recovery)
         print(f"== refreshed vendor/{name} @ {pin} (commit {head[:12]}) — commit the diff")
         return 0
     except OSError as exc:
@@ -1925,151 +1634,48 @@ def _refresh_vendor(name: str, pin: str, url: str, sha: str | None = None) -> in
         return 1
 
 
-def _visualizer_clean_head(dest: Path, *, announce: bool = True) -> str | None:
-    """HEAD when the checkout is clean. None leaves a dirty checkout untouched."""
-    status = subprocess.run(
-        ["git", "--no-optional-locks", "-c", "filter.lfs.required=false",
-         "-c", "filter.lfs.process=", "-c", "filter.lfs.clean=", "-C", str(dest),
-         "status", "--porcelain=v1", "--untracked-files=all", "--ignored"],
-        capture_output=True, text=True, check=False,
-    )
-    current = subprocess.run(
-        ["git", "-C", str(dest), "rev-parse", "--verify", "HEAD^{commit}"],
-        capture_output=True, text=True, check=False,
-    )
-    if status.returncode or status.stdout or current.returncode:
-        if announce:
-            print("!! visualizer has local files; left untouched", file=sys.stderr)
-        return None
-    return current.stdout.strip()
-
-
-def _visualizer_still_replaceable(dest: Path, existing_head: str | None) -> bool:
-    """The tree is still the clean snapshot observed before the fetch.
-
-    The fetch is slow enough for edits, a new commit, or a newly created
-    checkout to land. Those must not be moved into recovery and deleted.
-    """
-    if existing_head is None:
-        return False
-    return _visualizer_clean_head(dest, announce=False) == existing_head
-
-
-def _visualizer_existing_head(dest: Path, sha: str) -> tuple[int | None, str | None]:
-    """``(stop code, HEAD)``. A stop code means the checkout was left untouched."""
-    if not dest.exists() and not dest.is_symlink():
-        return None, None
-    if dest.is_symlink() or not (dest / ".git").exists():
-        print(f"!! visualizer path already exists; left untouched: {dest}", file=sys.stderr)
-        return 1, None
-    existing_head = _visualizer_clean_head(dest)
-    if existing_head is None:
-        return 1, None
-    marker = dest / ".git" / "mailroom-reviewed-head"
-    try:
-        reviewed_head = marker.read_text(encoding="utf-8").strip()
-    except OSError:
-        reviewed_head = None
-    if existing_head != sha and reviewed_head != existing_head:
-        print("!! visualizer HEAD is not a previously reviewed snapshot; left untouched", file=sys.stderr)
-        return 1, None
-    return None, existing_head
-
-
-def _restore_visualizer(backup: Path, dest: Path, recovery: Path) -> int:
-    """Put a moved checkout back. The recovery copy stays if the restore fails."""
-    import shutil
-
-    try:
-        backup.rename(dest)
-    except OSError as restore_error:
-        print(
-            "!! visualizer changed during refresh; original snapshot preserved "
-            f"at {backup} ({restore_error})",
-            file=sys.stderr,
-        )
-        return 1
-    shutil.rmtree(recovery)
-    print("!! visualizer changed during refresh; left untouched", file=sys.stderr)
-    return 1
-
-
-def _restore_installed_visualizer(backup: Path, dest: Path, recovery: Path) -> int:
-    """The aside copy changed after install. Put it back and drop the new tree."""
-    installed = recovery / "installed"
-    try:
-        dest.rename(installed)
-    except OSError as hold_error:
-        print(
-            "!! visualizer changed during refresh; original snapshot preserved "
-            f"at {backup} ({hold_error})",
-            file=sys.stderr,
-        )
-        return 1
-    return _restore_visualizer(backup, dest, recovery)
-
-
-def _commit_visualizer_install(backup: Path, dest: Path, recovery: Path, existing_head: str) -> int | None:
-    """Retain the aside copy: an editor can still write through an open descriptor after this check."""
-    if not _visualizer_still_replaceable(backup, existing_head):
-        return _restore_installed_visualizer(backup, dest, recovery)
-    print(f"== previous visualizer retained at {backup}; inspect and remove only after all old writers close",
-          file=sys.stderr)
-    return None
-
-
-def _replace_clean_visualizer(dest: Path, work: Path, existing_head: str, refresh_root: Path) -> int | None:
-    """Install ``work`` over a clean reviewed checkout. None means it is in place.
-
-    The live tree is moved aside and checked again. An edit that lands after the
-    fetch, including one that lands after the first clean check, is put back.
-    The aside copy is checked once more and retained for late writes through
-    already-open file descriptors. Cleanup is an explicit operator action.
-    """
-    import shutil
-    import tempfile
-
-    if not _visualizer_still_replaceable(dest, existing_head):
-        print("!! visualizer changed during refresh; left untouched", file=sys.stderr)
-        return 1
-    recovery = Path(tempfile.mkdtemp(prefix="visualizer-recovery-", dir=refresh_root))
-    backup = recovery / "The-Mailroom"
-    dest.rename(backup)
-    if not _visualizer_still_replaceable(backup, existing_head):
-        return _restore_visualizer(backup, dest, recovery)
-    try:
-        work.rename(dest)
-    except OSError as install_error:
-        try:
-            backup.rename(dest)
-        except OSError as restore_error:
-            print(
-                f"!! visualizer install failed ({install_error}); rollback failed "
-                f"({restore_error}). Original snapshot preserved at {backup}",
-                file=sys.stderr,
-            )
-            return 1
-        shutil.rmtree(recovery)
-        raise
-    return _commit_visualizer_install(backup, dest, recovery, existing_head)
-
-
 def _refresh_visualizer(pin: str, url: str, sha: str) -> int:
     """Retrieve the reviewed visualizer without discarding local work.
 
-    Dirty or divergent checkouts are preserved, including edits that land while
-    the reviewed snapshot is fetched, after that check, or after the moved
-    checkout is judged clean. A clean checkout whose
-    HEAD matches the reviewed-head marker written by an earlier refresh is an
-    older reviewed snapshot and is replaced atomically; local commits and
-    unrelated HEADs are never reset.
+    Dirty or divergent checkouts are preserved. A clean checkout whose HEAD
+    matches the reviewed-head marker written by an earlier refresh is an older
+    reviewed snapshot and is replaced atomically; local commits and unrelated
+    HEADs are never reset.
     """
+    import shutil
     import tempfile
 
     dest = vendor_dir() / "The-Mailroom"
-    stopped, existing_head = _visualizer_existing_head(dest, sha)
-    if stopped:
-        return stopped
+    existing_head = None
+    if dest.exists() or dest.is_symlink():
+        if dest.is_symlink() or not (dest / ".git").exists():
+            print(f"!! visualizer path already exists; left untouched: {dest}", file=sys.stderr)
+            return 1
+        status = subprocess.run(
+            ["git", "--no-optional-locks", "-c", "filter.lfs.required=false",
+             "-c", "filter.lfs.process=", "-c", "filter.lfs.clean=", "-C", str(dest),
+             "status", "--porcelain=v1", "--untracked-files=all", "--ignored"],
+            capture_output=True, text=True, check=False,
+        )
+        current = subprocess.run(
+            ["git", "-C", str(dest), "rev-parse", "--verify", "HEAD^{commit}"],
+            capture_output=True, text=True, check=False,
+        )
+        if status.returncode or status.stdout or current.returncode:
+            print("!! visualizer has local files; left untouched", file=sys.stderr)
+            return 1
+        existing_head = current.stdout.strip()
+        marker = dest / ".git" / "mailroom-reviewed-head"
+        try:
+            reviewed_head = marker.read_text(encoding="utf-8").strip()
+        except OSError:
+            reviewed_head = None
+        if existing_head != sha and reviewed_head != existing_head:
+            print(
+                "!! visualizer HEAD is not a previously reviewed snapshot; left untouched",
+                file=sys.stderr,
+            )
+            return 1
     refresh_root = vendor_dir() / ".refresh"
     try:
         refresh_root.mkdir(parents=True, exist_ok=True)
@@ -2080,9 +1686,26 @@ def _refresh_visualizer(pin: str, url: str, sha: str) -> int:
             if not dest.exists():
                 work.rename(dest)
             elif existing_head != sha:
-                replaced = _replace_clean_visualizer(dest, work, existing_head or "", refresh_root)
-                if replaced:
-                    return replaced
+                recovery = Path(
+                    tempfile.mkdtemp(prefix="visualizer-recovery-", dir=refresh_root)
+                )
+                backup = recovery / "The-Mailroom"
+                dest.rename(backup)
+                try:
+                    work.rename(dest)
+                except OSError as install_error:
+                    try:
+                        backup.rename(dest)
+                    except OSError as restore_error:
+                        print(
+                            f"!! visualizer install failed ({install_error}); rollback failed "
+                            f"({restore_error}). Original snapshot preserved at {backup}",
+                            file=sys.stderr,
+                        )
+                        return 1
+                    shutil.rmtree(recovery)
+                    raise
+                shutil.rmtree(recovery)
             marker = dest / ".git" / "mailroom-reviewed-head"
             try:
                 marker.write_text(f"{sha}\n", encoding="utf-8")
@@ -2221,20 +1844,13 @@ def _cmd_subagents_doctor(args: argparse.Namespace) -> int:
     )
 
     root = Path(args.root).expanduser().resolve() if args.root else None
-    include_global = bool(getattr(args, "include_global", False))
-    if include_global and args.no_global:
-        raise CLIUsageError("Choose --include-global or --no-global")
-    if args.apply_framework or getattr(args, "refresh_framework", False):
+    if args.apply_framework:
         roster_written = apply_framework_to_agents(
             root=root,
             package=getattr(args, "package", None),
             dry_run=bool(args.dry_run),
-            targets=("opencode", "opencode-global") if include_global else ("opencode",),
-            refresh=bool(getattr(args, "refresh_framework", False)),
         )
-        global_written = apply_framework_to_global_profiles(
-            dry_run=bool(args.dry_run), refresh=bool(getattr(args, "refresh_framework", False)),
-        ) if include_global else []
+        global_written = apply_framework_to_global_profiles(dry_run=bool(args.dry_run))
         payload = {
             "apply_framework": True,
             "dry_run": bool(args.dry_run),
@@ -2271,9 +1887,6 @@ def _cmd_subagents_doctor(args: argparse.Namespace) -> int:
 
 
 def _cmd_subagents_sync(args: argparse.Namespace) -> int:
-    check = bool(getattr(args, "check", False))
-    if check and args.dry_run:
-        raise CLIUsageError("Choose --check or --dry-run, not both")
     from mailroom_sandbox.subagents import sync_harness
 
     root = Path(args.root).expanduser().resolve() if args.root else None
@@ -2282,14 +1895,12 @@ def _cmd_subagents_sync(args: argparse.Namespace) -> int:
         root=root,
         package=getattr(args, "package", None),
         dry_run=bool(args.dry_run),
-        check=check,
     )
     if isinstance(result, list):
         _print(
             {
                 "harness": args.harness,
                 "dry_run": bool(args.dry_run),
-                "check": check,
                 "results": [
                     {
                         "harness": r.harness,
@@ -2305,13 +1916,11 @@ def _cmd_subagents_sync(args: argparse.Namespace) -> int:
             {
                 "harness": result.harness,
                 "dry_run": bool(args.dry_run),
-                "check": check,
                 "written": [str(p) for p in result.written],
                 "skipped": result.skipped,
             }
         )
-    blocks = result if isinstance(result, list) else [result]
-    return 1 if check and any(r.written for r in blocks) else 0
+    return 0
 
 
 def _cmd_subagents_materialize(args: argparse.Namespace) -> int:
@@ -2351,7 +1960,6 @@ def _cmd_subagents_propagate(args: argparse.Namespace) -> int:
         monorepo_root=mono,
         packages=getattr(args, "packages", None),
         dry_run=bool(args.dry_run),
-        include_global=bool(getattr(args, "include_global", False)),
     )
     payload = {
         "source_root": str(result.source_root),
@@ -2796,7 +2404,7 @@ def _cmd_traces_export(args: argparse.Namespace) -> int:
 def _cmd_profiles(args: argparse.Namespace) -> int:
     """List the available profiles and mark the active default.
 
-    The default is ``SANDBOX_PROFILE`` from the environment or ``.env``, else ``openrouter``.
+    The default is ``SANDBOX_PROFILE`` from the environment or ``.env``, else ``modal-vllm``.
     """
     from mailroom_sandbox.providers import available_profiles, default_profile
 
@@ -2827,161 +2435,6 @@ def _cmd_review_resolve(args: argparse.Namespace) -> int:
     from mailroom_sandbox.review_cli import cmd_resolve
 
     return cmd_resolve(args)
-
-
-def _cmd_api_help(args: argparse.Namespace) -> int:
-    print("Use: sandbox api status [--offline] | eval [--sample N] [--class C] [--submit]")
-    return 0
-
-
-def _cmd_api_status(args: argparse.Namespace) -> int:
-    from mailroom_sandbox.family_api import MailroomAPI, family_status
-
-    _print(family_status(None if args.offline else MailroomAPI()))
-    return 0
-
-
-def _cmd_api_eval(args: argparse.Namespace) -> int:
-    from mailroom_sandbox import family_api
-
-    rows, dataset_meta = _api_eval_rows(args.dataset_config)
-    if args.doc_class:
-        rows = [r for r in rows if (r.get("expected_doc_class") or r.get("doc_type")) == args.doc_class]
-    if args.sample is not None:
-        if args.sample <= 0:
-            raise CLIUsageError("--sample must be positive")
-        rows = rows[: args.sample]
-    if dataset_meta is not None:
-        # What was actually sent: the prepared draw may be filtered further here, and a
-        # --sample prefix is not a stratified draw (use the YAML's limit/strata for that).
-        dataset_meta["selected"] = {"rows": len(rows), "class": args.doc_class, "sample": args.sample,
-                                    "ids": [str(r.get("id")) for r in rows],
-                                    "classes": sorted({str(r.get("expected_doc_class")) for r in rows})}
-    if not rows:
-        raise CLIUsageError("no fixture rows match the selection" if dataset_meta is None
-                            else "no dataset rows match the selection")
-    if args.poll is not None and not (math.isfinite(args.poll) and args.poll > 0):
-        raise CLIUsageError("--poll must be a positive number")
-    if args.timeout is not None and not (math.isfinite(args.timeout) and args.timeout >= 0):
-        raise CLIUsageError("--timeout must be a finite number, zero or more")
-    if args.mock and args.submit:
-        raise CLIUsageError("--mock and --submit are exclusive: --mock never reaches a server")
-    floor_base = None
-    if args.floor_run is not None:
-        if not (args.mock or args.submit):
-            raise CLIUsageError("--floor-run records a result: add --mock or --submit")
-        from mailroom_sandbox.tui import floor_app
-
-        floor_base = floor_app.resolve_base(args.base)  # resolved before --mock swaps the environment
-        if args.floor_run and (set(args.floor_run) & {"/", "\\"} or args.floor_run in (".", "..")):
-            raise CLIUsageError(f"--floor-run {args.floor_run!r} is not a plain run id")
-        if args.floor_run and (floor_base / "runtime" / "runs" / args.floor_run).exists():
-            raise CLIUsageError(f"floor run {args.floor_run!r} already exists under {floor_base}")
-    elif args.base is not None:
-        raise CLIUsageError("--base only applies with --floor-run")
-
-    if not args.mock and not args.submit:
-        plan = family_api.plan_api_eval(rows, base_url=family_api.MailroomAPI().base_url)
-        if dataset_meta is not None:
-            plan["dataset"] = dataset_meta
-        _write_json_out(args.out, plan)
-        _print(plan)
-        return 0
-    kwargs: dict[str, object] = {}
-    if args.matter_id:
-        kwargs["matter_id"] = args.matter_id
-    if args.timeout is not None:
-        kwargs["doc_timeout"] = args.timeout
-    if args.poll is not None:
-        kwargs["poll_seconds"] = args.poll
-
-    def _record(api: family_api.MailroomAPI) -> None:
-        if dataset_meta is not None:
-            report["dataset"] = dataset_meta  # before the floor copy, so its spec.lock carries it
-        if floor_base is None:
-            return
-        from mailroom_sandbox import api_floor
-
-        try:
-            run_dir = api_floor.record_floor_run(report, rows, base=floor_base,
-                                                 run_id=args.floor_run or str(report["run_tag"]), audit=api.audit)
-        except Exception as exc:  # noqa: BLE001 — the eval result still prints; only the floor copy is missing
-            report["floor_run_error"] = f"{type(exc).__name__}: {exc}"
-            print(f"floor run not recorded: {exc}", file=sys.stderr)
-            return
-        report["floor_run"] = str(run_dir)
-        print(f"floor run -> {run_dir}  (open: sandbox floor {run_dir.name} --base {floor_base})", file=sys.stderr)
-
-    if args.mock:
-        import contextlib
-
-        # The in-process API and pipeline log to stdout; keep stdout for the JSON report.
-        with contextlib.redirect_stdout(sys.stderr), family_api.offline_mock_api(rows) as api:
-            report = family_api.run_api_eval(rows, api, **kwargs)
-            report["mode"] = "mock"
-            _record(api)
-    else:
-        api = family_api.MailroomAPI()
-        report = family_api.run_api_eval(rows, api, **kwargs)
-        _record(api)
-    _write_json_out(args.out, report)
-    _print(report)
-    return 0 if report["ok"] else 1
-
-
-def _api_eval_rows(dataset_config: str | None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    """Rows for ``sandbox api eval``: the bundled fixtures, or a prepared corpus draw.
-
-    With ``--dataset-config`` the YAML's ``dataset:`` block (or the whole file, when it is
-    the mapping itself) is validated as a :class:`DatasetSpec` and prepared exactly as a run
-    prepares it (``corpus.prepare_subset``): the pinned revision, the seeded draw, the
-    ``content_sha256`` check, and the interim / near-gold overlays when the spec turns them
-    on. The returned provenance (row count, file sha256, revision, overlay fingerprints)
-    goes into the report so an API score is never mistaken for one on other ground truth.
-    """
-    if dataset_config is None:
-        from mailroom_sandbox.datasets import load_manifest
-
-        return load_manifest(), None
-    import tempfile
-
-    from mailroom_sandbox.corpus import CorpusRefusal, prepare_subset
-    from mailroom_sandbox.job.spec import DatasetSpec
-
-    if not dataset_config.strip():
-        raise CLIUsageError("--dataset-config is empty; omit it to score the bundled fixtures")
-    path = Path(dataset_config)
-    if not path.is_file():
-        raise CLIUsageError(f"--dataset-config {dataset_config!r} is not a file")
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        raise CLIUsageError(f"--dataset-config {dataset_config!r} is not valid YAML: {exc}") from exc
-    block = data.get("dataset", data) if isinstance(data, dict) else None
-    if not isinstance(block, dict) or not block:  # an empty mapping would silently draw the whole Hub corpus
-        raise CLIUsageError(f"--dataset-config {dataset_config!r} holds no dataset mapping")
-    try:
-        spec = DatasetSpec.model_validate(block)
-    except ValueError as exc:
-        raise CLIUsageError(f"--dataset-config {dataset_config!r}: {exc}") from exc
-    with tempfile.TemporaryDirectory(prefix="sandbox-api-eval-data-") as tmp:
-        dest = Path(tmp) / "dataset.jsonl"
-        try:
-            provenance = prepare_subset(spec, dest)
-        except (FileNotFoundError, ValueError, CorpusRefusal) as exc:
-            raise CLIUsageError(f"--dataset-config {dataset_config!r}: {exc}") from exc
-        rows = [json.loads(line) for line in dest.read_text(encoding="utf-8").split("\n") if line.strip()]  # not splitlines(): U+2028 in text
-    for row in rows:
-        if not (row.get("doc_text") or row.get("text")):
-            raise CLIUsageError(f"--dataset-config {dataset_config!r}: row {row.get('id')!r} has no document text")
-    return rows, {"config": str(path), **provenance}
-
-
-def _write_json_out(path: str | None, payload: object) -> None:
-    if path:
-        out = Path(path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
 
 
 def _tunnel_spec(args: argparse.Namespace):
@@ -3487,36 +2940,6 @@ def _run_board(args) -> int:
     )
 
 
-def _cmd_floor(args) -> int:
-    """Serve the floor viewer, preselecting TARGET or --run.
-
-    Raise CLIUsageError if both identify different runs; return the server's exit code.
-    """
-    from mailroom_sandbox.tui import floor_app
-
-    if args.target and args.run and args.target != args.run:
-        raise CLIUsageError("TARGET and --run name different runs; pass one")
-    if args.replay_speed is not None and not (args.replay or args.replay_run):
-        raise CLIUsageError("--replay-speed requires --replay or --replay-run")
-    base = floor_app.resolve_base(args.base)
-    selected = args.run or args.target
-    for value in args.register_run:
-        try:
-            name, _ = floor_app.register_run(base, value)
-        except (OSError, ValueError) as exc:
-            raise CLIUsageError(str(exc)) from exc
-        selected = selected or name
-    return floor_app.serve_floor(
-        base=base,
-        port=floor_app.DEFAULT_PORT if args.port is None else args.port,
-        interval=args.interval,
-        run=selected,
-        replay=args.replay,
-        replay_run=args.replay_run,
-        replay_speed=args.replay_speed,
-    )
-
-
 def _cmd_beacon_update(args) -> int:
     from mailroom_sandbox.tui.beacon import Beacon
 
@@ -3545,44 +2968,6 @@ def _cmd_scorecard(args) -> int:
     store = RunStore(spec_mod.runs_root() / str(args.run_id))
     serving = Path(args.serving_dir) if args.serving_dir else reports_dir() / "serving"
     return watch_mod.print_scorecard(store, serving_dir=serving)
-
-
-def _cmd_report_help(args) -> int:
-    print("Use: sandbox report build --run <run_id> [--iteration N] [--check]\n"
-          "     sandbox report build --campaign <campaign> [--check]\n"
-          "Layout and naming: reports/campaigns/README.md")
-    return 0
-
-
-def _cmd_report_build(args) -> int:
-    """Build or check the campaign report tree; exit 1 on stale output with --check, 2 on bad input."""
-    from mailroom_sandbox import report_campaigns as rc
-
-    if bool(args.run_id) == bool(args.campaign):
-        print("error: give exactly one of --run <run_id> or --campaign <campaign>", file=sys.stderr)
-        return 2
-    opts = rc.BuildOptions(
-        runs_dir=Path(args.runs_dir).expanduser() if args.runs_dir else None,
-        experiment_log=Path(args.experiment_log).expanduser() if args.experiment_log else None,
-        served_logs=tuple(Path(p).expanduser() for p in args.served_log),
-        copy_cap=args.max_copy_bytes or rc.COPY_CAP_BYTES,
-    )
-    try:
-        if args.run_id:
-            result = rc.build_run(args.run_id, args.iteration, check=args.check, opts=opts)
-        else:
-            result = rc.build_campaign(args.campaign, check=args.check)
-    except rc.CampaignError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    if args.json:
-        _print(result)
-    else:
-        verb = "stale" if args.check else "updated"
-        for path in result["stale"]:
-            print(f"{verb}: {path}")
-        print(f"{len(result['stale'])} file(s) {verb}")
-    return 1 if args.check and result["stale"] else 0
 
 
 def _cmd_run_suite(args) -> int:
@@ -3647,52 +3032,32 @@ def _cmd_run_suite(args) -> int:
         return 0
 
     if getattr(args, "execute", False):
-        # Chain each config via the existing start path; with --teardown the app is stopped
-        # from a finally block, so an error or Ctrl+C mid-chain still tears it down.
+        # Chain each config via the existing start path (no teardown).
         mode = getattr(args, "mode", None) or "endpoint"
-        teardown = (getattr(args, "teardown", False)
-                    and not any(getattr(args, flag, False) for flag in ("dry_run", "mock", "offline")))
-        rc = 0
-        try:
-            for cfg in suite.configs:
-                print(f"=== suite {suite.suite_id}: {cfg} ===", flush=True)
-                ns = argparse.Namespace(**vars(args))
-                ns.config = str(cfg)
-                ns.suite = None
-                ns.mode = mode
-                ns.watch = True
-                ns.live = True if getattr(args, "live", False) else getattr(args, "live", False)
-                # Prefer live when execute unless mock/offline explicitly set.
-                if not getattr(args, "mock", None) and not getattr(args, "offline", False):
-                    ns.live = True
-                rc = _cmd_run_start(ns)
-                if rc != 0:
-                    print(
-                        f"error: suite stopped after {cfg} (rc={rc}); "
-                        + ("tearing the app down" if teardown
-                           else "app left warm — fix and resume, or teardown manually"),
-                        file=sys.stderr,
-                    )
-                    return rc
-        except BaseException:
-            if teardown:
-                print(f"error: suite {suite.suite_id} interrupted; tearing the app down", file=sys.stderr)
-            raise
-        finally:
-            if teardown:
-                torn = _suite_teardown(suite, local=bool(getattr(args, "local", False)))
-                rc = rc or torn
+        for cfg in suite.configs:
+            print(f"=== suite {suite.suite_id}: {cfg} ===", flush=True)
+            ns = argparse.Namespace(**vars(args))
+            ns.config = str(cfg)
+            ns.suite = None
+            ns.mode = mode
+            ns.watch = True
+            ns.live = True if getattr(args, "live", False) else getattr(args, "live", False)
+            # Prefer live when execute unless mock/offline explicitly set.
+            if not getattr(args, "mock", None) and not getattr(args, "offline", False):
+                ns.live = True
+            rc = _cmd_run_start(ns)
+            if rc != 0:
+                print(
+                    f"error: suite stopped after {cfg} (rc={rc}); "
+                    "app left warm — fix and resume, or teardown manually",
+                    file=sys.stderr,
+                )
+                return rc
         if getattr(args, "dry_run", False):
             print(f"suite {suite.suite_id} planned — no jobs executed")
-        elif getattr(args, "mock", False) or getattr(args, "offline", False):
-            print(f"suite {suite.suite_id} complete — offline/mock mode; no app teardown performed")
-        elif teardown and rc == 0:
-            print(f"suite {suite.suite_id} complete — teardown checks finished")
-        elif teardown:
-            print(f"suite {suite.suite_id} complete — teardown failed; stop the app by hand", file=sys.stderr)
         else:
             print(f"suite {suite.suite_id} complete — teardown with ./deploy/teardown_vllm.sh (do not teardown between configs)")
-        return rc
+        return 0
 
     if getattr(args, "json", False):
         _print(
@@ -3857,29 +3222,6 @@ def _run_load_spec(args) -> tuple[object, Path]:
     if getattr(args, "agent_routes", None):
         from mailroom_sandbox.agent_routes import parse_routes
         spec.agent_routes = {**spec.agent_routes, **parse_routes(args.agent_routes)}
-    if getattr(args, "agent_knobs", None):
-        from mailroom_sandbox.job.spec import parse_agent_knob_assignments
-
-        try:
-            parsed = parse_agent_knob_assignments(args.agent_knobs)
-        except ValueError as exc:
-            raise CLIUsageError(str(exc)) from exc
-        merged = {name: dict(knobs) for name, knobs in spec.agent_knobs.items()}
-        if not merged:
-            # A posture-managed run has no YAML knobs. One CLI key must not
-            # replace the posture's other budgets.
-            from mailroom_sandbox.job.specialist_posture import agent_knobs_for_run
-
-            posture = agent_knobs_for_run(getattr(spec, "run_id", None)) or {}
-            merged = {name: dict(knobs) for name, knobs in posture.items() if isinstance(knobs, dict)}
-        for name, knobs in parsed.items():
-            merged.setdefault(name, {}).update(knobs)
-        try:
-            spec = type(spec).model_validate({**spec.model_dump(by_alias=True), "agent_knobs": merged})
-        except ValueError as exc:
-            errors = getattr(exc, "errors", None)
-            message = errors()[0]["msg"].removeprefix("Value error, ") if callable(errors) else str(exc)
-            raise CLIUsageError(f"--agent-knob: {message}") from exc
     if getattr(args, "target", None):
         # Re-validate so the CLI target gets the same task check and normalization as the YAML.
         try:
@@ -3915,14 +3257,6 @@ def _run_id_required(args) -> str:
 _REFUSAL_STATUSES = {"drift_refused", "foreign_store_refused", "busy_refused"}
 
 
-def _require_expanded_inputs(args, spec) -> bool:
-    """True when the CLI flag or the run YAML asks preflight to verify expanded inputs."""
-    return bool(
-        getattr(args, "require_expanded_inputs", False)
-        or getattr(getattr(spec, "job", None), "require_expanded_inputs", False)
-    )
-
-
 def _cmd_run_preflight(args) -> int:
     """Run job preflight and print the lock report."""
     from mailroom_sandbox.job import preflight
@@ -3936,7 +3270,6 @@ def _cmd_run_preflight(args) -> int:
         force=bool(getattr(args, "force", False)),
         dry_run=bool(getattr(args, "dry_run", False)),
         live=False,
-        require_expanded_inputs=_require_expanded_inputs(args, spec),
     )
     if report.get("status") == "prepared" and getattr(args, "live", False) and not getattr(args, "dry_run", False):
         from mailroom_sandbox.job.checkpoint import RunStore
@@ -3960,32 +3293,10 @@ def _cmd_run_preflight(args) -> int:
     return 3 if report.get("status") in _REFUSAL_STATUSES else 1
 
 
-def _refuse_modal_max_items(args, mode: str, task: str | None = None) -> None:
-    """Refuse an item cap nothing would apply, since accepting one would run the whole paid job.
-
-    The Modal worker has no item cap, and a whole-run task (everything but the per-item
-    ``sorter``) scores every locked row in one delegated call.
-    """
-    if getattr(args, "max_items", None) is None:
-        return
-    if mode == "modal":
+def _refuse_modal_max_items(args, mode: str) -> None:
+    """The Modal worker has no item cap, so accepting one would run the whole paid job."""
+    if mode == "modal" and getattr(args, "max_items", None) is not None:
         raise CLIUsageError("--max-items is not applied by the Modal worker; lower dataset.limit in the run config")
-    from mailroom_sandbox.job.runner import PER_ITEM_TASKS
-
-    if task and task not in PER_ITEM_TASKS:
-        raise CLIUsageError(f"--max-items is not applied by task {task!r}, which runs every locked row; "
-                            "lower dataset.limit or point the run config at a smaller dataset")
-
-
-def _rescore_execution_refusal(store) -> str | None:
-    """The reason a rescore directory cannot be started, resumed, or dispatched."""
-    from mailroom_sandbox.job.checkpoint import RescoreNotExecutable, refuse_rescore_execution
-
-    try:
-        refuse_rescore_execution(store)
-    except RescoreNotExecutable as exc:
-        return str(exc)
-    return None
 
 
 def _cmd_run_start(args) -> int:
@@ -4000,7 +3311,7 @@ def _cmd_run_start(args) -> int:
         spec.job.mock = bool(args.mock)
     if getattr(args, "mode", None):
         spec.job.mode = args.mode
-    _refuse_modal_max_items(args, getattr(args, "mode", None) or spec.job.mode, spec.task)
+    _refuse_modal_max_items(args, getattr(args, "mode", None) or spec.job.mode)
     report = preflight.preflight(
         spec,
         run_id=getattr(args, "run_id", None) or "",
@@ -4009,7 +3320,6 @@ def _cmd_run_start(args) -> int:
         force=bool(getattr(args, "force", False)),
         dry_run=bool(getattr(args, "dry_run", False)),
         live=False,
-        require_expanded_inputs=_require_expanded_inputs(args, spec),
     )
     if report.get("status") != "prepared":
         _print(report)
@@ -4020,10 +3330,6 @@ def _cmd_run_start(args) -> int:
         return 0
     store = RunStore(run_dir(run_id))
     store.verify_generation()
-    refused = _rescore_execution_refusal(store)
-    if refused:
-        _print({"run_id": run_id, "status": "refused", "detail": refused})
-        return 1
     from mailroom_sandbox.job.spend import authorize
 
     authorize(store, initials=getattr(args, "initials", None), probe=bool(getattr(args, "live", False)),
@@ -4232,79 +3538,6 @@ def _watch_remote(store, args) -> int:
         time.sleep(3.0)
 
 
-def _cmd_run_routing(args) -> int:
-    """Print the offline routing audit for a run store (no inference, no spend)."""
-    from mailroom_sandbox.job.routing_audit import audit
-    from mailroom_sandbox.job.spec import run_dir
-
-    root = run_dir(_run_id_required(args))
-    # A pipeline run writes nodes.jsonl; an isolated specialist run writes only items.jsonl, whose
-    # predictions carry the chunk windows the window-rule comparison reads.
-    if not any((root / name).is_file() for name in ("nodes.jsonl", "items.jsonl")):
-        _print({"status": "failed", "detail": f"no nodes.jsonl or items.jsonl under {root}"})
-        return 1
-    _print(audit(root, target=float(args.quality_target)))
-    return 0
-
-
-def _cmd_run_gate(args) -> int:
-    """Gate a finished run against the production bars; write ``gate.json`` and ``gate.md`` in its run dir.
-
-    Offline: no inference, no spend. Exit 0 on PASS, 2 on FAIL, 1 when the run (or ``--prev-run-id``)
-    has no dataset or never started (no ``items.jsonl``), or the gate itself errors (bad bars file,
-    scorer failure), each with a JSON ``failed`` status. With ``--prev-run-id`` a run over the same documents gets the paired re-run
-    check (not worse than the earlier run), any other run the step-up verdict (new documents only); either
-    is folded into the verdict, so a failing comparison fails the command.
-    """
-    from mailroom_sandbox.job import gate, gate_compare
-    from mailroom_sandbox.job.gate_render import render_markdown
-    from mailroom_sandbox.job.spec import run_dir
-
-    root = run_dir(_run_id_required(args))
-    prev_id = getattr(args, "prev_run_id", None)
-    prev = run_dir(prev_id) if prev_id else None
-    for label, path in (("run", root), ("previous run", prev)):
-        if path is not None and not (path / "dataset.jsonl").is_file():
-            _print({"status": "failed", "detail": f"no dataset.jsonl under {path} ({label})"})
-            return 1
-        if path is not None and not (path / "items.jsonl").is_file():  # preflighted, never started
-            _print({"status": "failed", "detail": f"no items.jsonl under {path} ({label} never started)"})
-            return 1
-    try:
-        bars = gate.load_bars(Path(args.bars) if getattr(args, "bars", None) else None)
-        report = _gate_with_comparison(gate, gate_compare, root, prev, bars, thresholds=getattr(args, "thresholds", False))
-    except Exception as exc:  # noqa: BLE001 - a bad bars file or a scorer failure is an error, not a verdict
-        _print({"status": "failed", "detail": f"gate error: {type(exc).__name__}: {exc}"})
-        return 1
-    (root / "gate.json").write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
-    markdown = render_markdown(report, out_dir=root.resolve())
-    (root / "gate.md").write_text(markdown, encoding="utf-8")
-    if getattr(args, "json", False):
-        _print(report)
-    else:
-        print(markdown.splitlines()[0])
-        print(f"wrote {root / 'gate.json'} and {root / 'gate.md'}")
-    return 0 if report["verdict"]["pass"] else 2
-
-
-def _gate_with_comparison(gate, gate_compare, root, prev, bars, *, thresholds: bool) -> dict:
-    """The gate report of ``root``, with the re-run or step-up comparison against ``prev`` folded in."""
-    report = gate.gate_report(root, bars)
-    if prev is not None:
-        # Same documents: a fix re-run of the slice (paired, not-worse). Otherwise: a step-up.
-        if gate_compare.same_documents(prev, root):
-            key, label, compare = "rerun", "re-run", gate_compare.rerun(prev, root, bars)
-        else:
-            key, label, compare = "step_up", "step-up", gate_compare.step_up(prev, root, bars)
-        report[key] = compare
-        report["verdict"]["reasons"] += [f"{label}: {r}" for r in compare["verdict"]["reasons"]
-                                         if r not in report["verdict"]["reasons"]]
-        report["verdict"]["pass"] = not report["verdict"]["reasons"]
-    if thresholds:
-        report["thresholds"] = gate_compare.threshold_evidence(root, bars)
-    return report
-
-
 def _cmd_run_status(args) -> int:
     """Print the local summary and available remote progress, or watch the run.
 
@@ -4318,21 +3551,13 @@ def _cmd_run_status(args) -> int:
 
     run_id = _run_id_required(args)
     store = RunStore(run_dir(run_id))
-    try:
-        store.refuse_replay()
-    except RuntimeError as exc:
-        raise CLIUsageError(str(exc)) from exc
     if not store.read_lock():
         _print({"run_id": run_id, "error": "no locked run found"})
         return 1
-    rescore_refusal = _rescore_execution_refusal(store)
     if getattr(args, "watch", False):
-        if rescore_refusal:
-            _print({"run_id": run_id, "status": "refused", "detail": rescore_refusal})
-            return 1
         return _watch_remote(store, args)
     remote_progress = job_remote.read_progress(store) if _job_mode(store) == "modal" else None
-    if remote_progress and remote_progress.get("state") in {"done", "failed"} and not rescore_refusal:
+    if remote_progress and remote_progress.get("state") in {"done", "failed"}:
         # Terminal remote run: sync items/checkpoints/records back locally.
         if not _finalize_remote(store):
             return 1
@@ -4343,7 +3568,6 @@ def _cmd_run_status(args) -> int:
 
         ledger.close_run(store)
     payload = summary
-    payload["dependency_sources"] = (store.read_lock() or {}).get("dependency_sources", {})
     if remote_progress:
         payload["remote"] = remote_progress
     _print(payload)
@@ -4367,18 +3591,8 @@ def _cmd_run_resume(args) -> int:
         raise CLIUsageError("run resume has no --live probe; use `sandbox run preflight --live` first")
     run_id = _run_id_required(args)
     store = RunStore(run_dir(run_id))
-    try:
-        store.refuse_replay()
-    except RuntimeError as exc:
-        raise CLIUsageError(str(exc)) from exc
     if not store.read_lock():
         _print({"run_id": run_id, "error": "no locked run to resume"})
-        return 1
-    refused = _rescore_execution_refusal(store)
-    if refused:
-        # Before --config --force, which can archive the derived generation, and before
-        # spend authorization or Modal attach/spawn.
-        _print({"run_id": run_id, "status": "refused", "detail": refused})
         return 1
     if getattr(args, "config", None):
         from mailroom_sandbox.job import preflight
@@ -4390,7 +3604,6 @@ def _cmd_run_resume(args) -> int:
             config_path=config_path,
             offline=bool(getattr(args, "offline", False)),
             force=bool(getattr(args, "force", False)),
-            require_expanded_inputs=_require_expanded_inputs(args, spec),
         )
         if report.get("status") != "prepared":
             _print(report)
@@ -4426,7 +3639,7 @@ def _cmd_run_resume(args) -> int:
     if drifted:
         _print({"run_id": run_id, "status": "drift_refused", "detail": "runtime overrides differ from the lock"})
         return 3
-    _refuse_modal_max_items(args, _job_mode(store), str(lock.get("task") or "sorter"))
+    _refuse_modal_max_items(args, _job_mode(store))
     from mailroom_sandbox.job.spend import authorize
 
     authorize(store, initials=getattr(args, "initials", None),
@@ -4465,10 +3678,6 @@ def _cmd_run_cancel(args) -> int:
 
     run_id = _run_id_required(args)
     store = RunStore(run_dir(run_id))
-    try:
-        store.refuse_replay()
-    except RuntimeError as exc:
-        raise CLIUsageError(str(exc)) from exc
     cp = store.read_checkpoint() or {}
     if isinstance(cp.get("remote"), dict) and cp["remote"].get("call_id"):
         remote_cancel(store)

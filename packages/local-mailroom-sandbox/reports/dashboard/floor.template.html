@@ -1,30 +1,20 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mailroom · Pipeline Floor</title><style>
+<html><head><meta charset="utf-8"><style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;overflow:hidden}
 body{font-family:Consolas,"Cascadia Mono",monospace;background:#05070a;color:#b8c6d4;font-size:12px}
-.app{display:grid;grid-template-columns:222px minmax(0,1fr) 312px;grid-template-rows:30px 1fr;height:100vh}
-.ribbon{container-type:inline-size;grid-column:1/4;background:#0d141d;border-bottom:1px solid #1c2530;display:flex;align-items:center;gap:12px;padding:0 12px;font-size:9.5px;letter-spacing:1px;color:#5d6c80;white-space:nowrap;overflow:hidden}
-.ribbon b{color:#7fd0a2;flex:none}
-.ribbon .desc{flex:0 10 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.app{display:grid;grid-template-columns:222px 1fr 312px;grid-template-rows:30px 1fr;height:100vh}
+.ribbon{grid-column:1/4;background:#0d141d;border-bottom:1px solid #1c2530;display:flex;align-items:center;gap:12px;padding:0 12px;font-size:9.5px;letter-spacing:1px;color:#5d6c80;white-space:nowrap;overflow:hidden}
+.ribbon b{color:#7fd0a2}
 #bigTitle{font-size:20px;font-weight:bold;letter-spacing:3px;color:#7fd0a2;text-shadow:0 0 12px #7fd0a260;padding:0 14px;display:none}
-#bigTitle.on{display:inline-block;flex:none;max-width:280px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}.ribbon em{color:#e8b93f;font-style:normal;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}.ribbon .z{margin-left:auto;color:#9fc6e8;flex:none}
+#bigTitle.on{display:inline-block}.ribbon em{color:#e8b93f;font-style:normal}.ribbon .z{margin-left:auto;color:#9fc6e8}
 .rail{background:#0a0e13;border-right:1px solid #1c2530;padding:11px;overflow:auto}
 .railR{background:#0a0e13;border-left:1px solid #1c2530;padding:11px;overflow:auto}
 h3{font-size:9px;letter-spacing:2px;color:#4d5c6e;margin:9px 0 6px}
 .run{padding:6px 8px;border:1px solid #1c2530;border-radius:4px;margin-bottom:5px;font-size:10.5px;cursor:pointer;color:#7e8ca0}
 .run.sel{border-color:#41d98f;color:#e6f0e9;background:#0d1a13}
 .run small{display:block;color:#4d5c6e;font-size:9px;margin-top:2px}
-#registerForm{margin-bottom:12px;line-height:1.5}
-#registerForm label{display:block;font-size:10px;color:#9fc6e8;margin-bottom:4px}
-#registerForm input{background:#070b10;border:1px solid #2e4256;border-radius:4px;padding:6px;color:#c5d0dc;font:inherit;font-size:10px}
-#registerForm button{background:#0d1a13;border:1px solid #397353;border-radius:4px;padding:5px 8px;margin:5px 0;color:#b9e5ce;font:inherit;font-size:9px;cursor:pointer}
-#registerForm button:disabled{opacity:.5;cursor:wait}
-#registerForm input:focus-visible,#registerForm button:focus-visible{outline:2px solid #7fd0a2;outline-offset:1px}
-#registerNote{color:#7e8ca0}
-.cls,.issue,.mode{display:flex;justify-content:space-between;gap:6px;padding:5px 8px;border-radius:4px;margin-bottom:3px;font-size:10.5px;cursor:pointer;border:1px solid transparent}
-.issue.sel,.mode.sel{background:#1a1408;border-color:#e8b93f;color:#f3e2b0}
-.mode span{white-space:normal;line-height:1.35}
+.cls{display:flex;justify-content:space-between;padding:5px 8px;border-radius:4px;margin-bottom:3px;font-size:10.5px;cursor:pointer;border:1px solid transparent}
 .cls.sel{background:#0f1d15;border-color:#7fd0a2;color:#d5f2e0}
 .cls.na{cursor:not-allowed;color:#4d5c6e}
 #viewport{position:relative;overflow:hidden;background:radial-gradient(1200px 700px at 45% 45%,#081019,#05070a);cursor:grab}
@@ -40,8 +30,6 @@ h3{font-size:9px;letter-spacing:2px;color:#4d5c6e;margin:9px 0 6px}
 .node.hold{border-color:#7a5c1d}.node.fail{border-color:#7a2620}
 .node.dim{opacity:.14}
 .node.route{border-color:#7fd0a2;box-shadow:0 0 0 1.5px #7fd0a2,0 0 12px #7fd0a230}
-.node.loop{border-color:#e8b93f;box-shadow:0 0 0 1.5px #e8b93f80}
-.loopbadge{position:absolute;top:-10px;right:4px;background:#1a1408;border:1px solid #e8b93f;color:#e8b93f;border-radius:8px;font-size:8px;letter-spacing:.4px;padding:0 5px;pointer-events:none}
 .node.neighbor{border-color:#419bd9;opacity:.95;box-shadow:0 0 0 1px #419bd980,0 0 10px #419bd920}
 .node.selnode{border-color:#7fd0a2;box-shadow:0 0 0 2px #7fd0a2,0 0 16px #7fd0a260}
 .chip{position:absolute;transform:translate(-50%,-50%);background:#111c27;border:1px solid #33465c;color:#9fc6e8;font-size:9px;padding:1px 5px;border-radius:4px}
@@ -56,132 +44,32 @@ h3{font-size:9px;letter-spacing:2px;color:#4d5c6e;margin:9px 0 6px}
 #zoomctl{position:absolute;right:10px;bottom:10px;display:flex;flex-direction:column;gap:4px;z-index:5}
 #zoomctl div{width:24px;height:24px;background:#0d141d;border:1px solid #2e4256;border-radius:5px;color:#9fc6e8;display:flex;align-items:center;justify-content:center;font-size:14px;cursor:pointer}
 .kv{display:grid;grid-template-columns:62px 1fr;gap:2px 8px;font-size:10px;margin-bottom:8px}
-.kv>span:first-child{color:#4d5c6e}
+.kv span:first-child{color:#4d5c6e}
 .state{display:flex;justify-content:space-between;padding:4px 6px;border:1px solid #1c2530;border-radius:4px;margin-bottom:3px;font-size:10px}
 .state .n{color:#5d6c80;margin-left:6px;font-size:9px}
 .note2{font-size:9px;color:#5d6c80;margin:5px 2px 8px;line-height:1.5}
-.run:focus-visible,.cls:focus-visible,.issue:focus-visible,.node:focus-visible,#zoomctl div:focus-visible,#dbg:focus-visible,#exp:focus-visible,#imp:focus-visible,#live:focus-visible{outline:2px solid #7fd0a2;outline-offset:1px}
-.node.dim:focus-visible{opacity:1}
-.rnb{position:absolute;top:-11px;left:50%;transform:translateX(-50%);background:#05130c;border:1.5px solid #41d98f;color:#41d98f;border-radius:10px;font-size:8.5px;font-weight:bold;letter-spacing:1px;padding:2px 9px;white-space:nowrap;box-shadow:0 0 10px #41d98f50;animation:pulse 1.6s infinite;pointer-events:none}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.55}}
-.rnb .el{color:#9fc6e8;font-weight:normal;margin-left:5px;letter-spacing:0}
-.rnb .ct{color:#41d98f;font-weight:normal;margin-left:3px;letter-spacing:0}
-.prog{display:none;align-items:center;gap:8px;margin-left:auto;flex:1 1 auto;min-width:0;overflow:hidden}
-.prog.on{display:flex}
-.pbar{width:150px;height:8px;background:#131c27;border:1px solid #2e4256;border-radius:4px;overflow:hidden;flex:none}
-@container (max-width:1400px){.pbar{width:60px}}
-@container (max-width:1100px){.ribbon b,.ribbon .desc{display:none}.pbar{width:32px}.prog{flex:1 1 auto;min-width:0;overflow:hidden}.pct{min-width:0;overflow:hidden;text-overflow:ellipsis}#bigTitle.on{flex:0 1 140px;max-width:140px;min-width:0}#dbg,#exp,#imp{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}}
-@container (max-width:520px){.ribbon{overflow-x:auto}#bigTitle,#bigTitle.on,.ribbon em{display:none}.pbar{width:24px}#dbg,#exp,#imp{flex:none}}
-.pbar i{display:block;height:100%;background:linear-gradient(90deg,#41d98f,#7fd0a2)}
-.pct{color:#41d98f;font-size:10px;letter-spacing:.5px;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.prog+.z{margin-left:0}
-.cls b .m{color:#4d5c6e;font-weight:normal;font-size:9px;margin-left:4px}
-.center{display:grid;grid-template-rows:minmax(0,1fr) auto;min-height:0;min-width:0;overflow:hidden}
-.drawer{background:#0a0e13;border-top:1px solid #1c2530;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
-.drawer.open{height:38vh}
-.tabs{display:flex;align-items:center;gap:2px;padding:4px 8px 0;border-bottom:1px solid #1c2530;flex:none}
-.tab{font:inherit;font-size:10px;letter-spacing:1px;color:#7e8ca0;background:none;border:1px solid transparent;border-bottom:none;border-radius:4px 4px 0 0;padding:4px 10px;cursor:pointer}
-.tab.sel{color:#e6f0e9;background:#0d141d;border-color:#1c2530}
-#dbg,#exp,#imp,#live{font:inherit;font-size:9px;letter-spacing:1px;color:#7e8ca0;background:#0d141d;border:1px solid #2e4256;border-radius:4px;padding:2px 8px;cursor:pointer;flex:none}
-#dbg.on,#live.on{color:#e8b93f;border-color:#e8b93f;background:#1a1408}
-#share{color:#e8b93f;flex:none;margin-right:10px}
-.diag{font-size:10px;color:#c5d0dc;line-height:1.45;margin:4px 0 8px}
-.diag b{display:block;font-size:9px;letter-spacing:1px;color:#4d5c6e;font-weight:normal;margin-top:6px}
-.diag .why{color:#9fc6e8}
-.tabs .sp{flex:1}.tabs .hint{font-size:9px;color:#4d5c6e;margin-right:8px}
-.pane{overflow:auto;padding:8px 10px;flex:1;min-height:0}
-.kpis{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
-.kpi{border:1px solid #1c2530;border-radius:5px;padding:6px 10px;min-width:150px}
-.kpi .l{font-size:9px;color:#5d6c80;letter-spacing:1px}.kpi .v{font-size:18px;font-weight:bold;color:#7fd0a2}.kpi .s{font-size:9px;color:#5d6c80}
-table.t{border-collapse:collapse;font-size:10.5px;margin-bottom:12px}
-table.t th{position:sticky;top:0;background:#0a0e13;color:#5d6c80;font-weight:normal;text-align:left;padding:3px 8px;border-bottom:1px solid #1c2530;font-size:9px;letter-spacing:1px;white-space:nowrap}
-table.t td{padding:3px 8px;border-bottom:1px solid #121a24;white-space:nowrap}
-table.t td.why{white-space:normal;max-width:480px;color:#9fc6e8;line-height:1.45}
-table.t td.num,table.t th.num{text-align:right}
-table.t tr.click{cursor:pointer}table.t tr.click:hover td{background:#0f1822}
-table.t tr.sel td{background:#123024}
-.bad{color:#e8543f}.warn{color:#e8b93f}.ok{color:#7fd0a2}.mut{color:#4d5c6e}
-.badge{display:inline-block;font-size:8.5px;padding:0 5px;border-radius:7px;border:1px solid #2e4256;color:#9fc6e8}
-.badge.near_gold{border-color:#e8b93f;color:#e8b93f}.badge.fixture{border-color:#5d6c80;color:#9fb0c2}.badge.interim{border-color:#c39ae8;color:#c39ae8}.badge.hub{border-color:#41d98f;color:#7fd0a2}.badge.staged{border-color:#5fb3d9;color:#8fcbe6}
-.cm td.cell{text-align:center;min-width:34px;cursor:pointer}
-.cm td.cell.on{outline:1px solid #7fd0a2}
-.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px;font-size:10px;color:#7e8ca0}
-.filters select,.filters input{font:inherit;font-size:10px;background:#0d141d;color:#b8c6d4;border:1px solid #2e4256;border-radius:3px;padding:2px 4px}
-.path{color:#7e8ca0}.path b{color:#9fc6e8;font-weight:normal}
-.secnote{font-size:9.5px;color:#5d6c80;margin:0 0 8px;line-height:1.5}
-h4{font-size:9px;letter-spacing:2px;color:#4d5c6e;margin:4px 0 6px;font-weight:normal}
-.run small.stalled{color:#e8b93f}
-.rd{margin:0 0 12px;padding:0 0 10px;border-bottom:1px solid #1c2530}
-.rd-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:10.5px;margin-bottom:6px;color:#e6f0e9}
-.rd-head b{font-size:9px;letter-spacing:2px;color:#4d5c6e;font-weight:normal}
-.rd-view{display:inline-flex;gap:3px}
-.rd button{font:inherit;font-size:10px;color:#9fb0c2;background:#0d141d;border:1px solid #2e4256;border-radius:4px;padding:2px 7px;cursor:pointer}
-.rd button[aria-pressed="true"]{color:#e6f0e9;border-color:#7fd0a2;background:#0f1d15}
-.rd button:disabled{opacity:.4;cursor:not-allowed}
-.rd button:focus-visible{outline:2px solid #7fd0a2;outline-offset:1px}
-.rd .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:-1px}
-.rd-tog{display:flex;flex-wrap:wrap;gap:5px 10px;margin:4px 0 6px}
-.rd-agent{display:inline-flex;align-items:center;gap:3px}
-.rd-calls{display:inline-flex;gap:3px}
-.rd-calls button{padding:0 5px;font-size:9px}
-.rd small{font-size:8.5px}
-.mm-lane{display:flex;align-items:center;gap:8px;height:13px;margin:2px 0}
-.mm-lane.off{opacity:.38}
-.mm-name{flex:0 0 clamp(160px,28%,280px);display:flex;align-items:center;min-width:0;font-size:9px;color:#7e8ca0;white-space:nowrap}
-.mm-name .sw{flex:none}
-.mm-ag{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.mm-nd{flex:none;max-width:78%;margin-left:.1em;overflow:hidden;text-overflow:ellipsis}
-.mm-track{position:relative;flex:1;height:9px;background:#0d141d;border:1px solid #1c2530;border-radius:2px;overflow:hidden}
-.mm-r{position:absolute;top:0;bottom:0;min-width:1px;box-sizing:border-box}
-.rd-main{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:10px;margin-top:8px;align-items:start}
-@media (max-width:1100px){.rd-main{grid-template-columns:minmax(0,1fr)}}
-.rd-text{position:relative;height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;line-height:1.8;color:#c5d0dc;background:#070b10;border:1px solid #1c2530;border-radius:4px;padding:6px 8px}
-.rd-text:focus-visible{outline:2px solid #7fd0a2;outline-offset:1px}
-.rd-seg{box-decoration-break:clone;-webkit-box-decoration-break:clone}
-.rd-hit{outline:1px solid #cdeaff}
-.rd-cur{outline:2px solid #ffffff;background-color:#ffffff30}
-.rd-fields{max-height:220px;overflow:auto}
-.rd-ft td.rd-v{white-space:normal;max-width:170px;overflow-wrap:anywhere}
-.rd-go{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rd-flag{display:inline-block;font-size:9px;padding:0 6px;border-radius:8px;border:1px solid;white-space:nowrap}
-.rd-not-read{color:#fab219;border-color:#fab219}
-.rd-misrouted{color:#ee7b7b;border-color:#d03b3b}
-.rd-no-specialist-ran{color:#e0a458;border-color:#b9803a}
-.rd-not-in-text{color:#b4b2a9;border-color:#898781}
-.drawer button:focus-visible,table.t tr.click:focus-visible{outline:2px solid #7fd0a2;outline-offset:-2px}
-/* narrow window (e.g. an IDE side pane): stack graph above the rails instead of squeezing it to 0px — last in the sheet so it wins over .ribbon and the rails */
-@media (max-width:900px){html,body{overflow:auto}.app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto auto;height:auto}.ribbon{grid-column:1;flex-wrap:wrap;white-space:normal;gap:6px;padding:8px 10px;overflow:visible}.ribbon .desc{display:none}.ribbon .z{width:100%;margin-left:0;overflow-wrap:anywhere}.prog{margin-left:0}.pbar{width:90px}#bigTitle{font-size:14px;padding:0}.center{order:1}#viewport{height:70vh}.rail{order:2;border-right:0;border-top:1px solid #1c2530}.railR{order:3;border-left:0;border-top:1px solid #1c2530}}
 </style></head><body>
 <div class="app">
-<div class="ribbon"><span id="bigTitle"></span><b>PIPELINE FLOOR · DIGEST-DRIVEN v11</b><span class="desc"> — topology: build_graph.py wiring · numbers: floor_digest.json · </span><em><span id="mode">ALL CLASSES</span></em><button type="button" id="dbg" aria-pressed="false">DEBUG</button><button type="button" id="exp">EXPORT</button><button type="button" id="imp">IMPORT</button><button type="button" id="live" hidden>LIVE</button><input id="impFile" type="file" accept="application/json,.json" hidden><span class="prog" id="prog"><span class="pbar"><i id="pfill"></i></span><span class="pct" id="ptxt"></span></span><span class="z"><span id="share"></span><span id="gen"></span><span id="upd"></span></span></div>
-<div class="rail"><h3 style="margin-top:0">RUNS</h3><form id="registerForm"><label for="runPath">Load previous run</label><input id="runPath" type="text" placeholder="/path/to/run-directory" required style="width:100%;box-sizing:border-box" aria-describedby="registerNote"><button type="submit" id="registerRun">REGISTER RUN</button><div id="registerNote" role="status" style="font-size:10px;overflow-wrap:anywhere">OpenRouter, Modal/vLLM, LM Studio or any recorded provider. Select a directory containing items.jsonl or nodes.jsonl.</div></form><div id="runs"></div><div id="issueBox" hidden><h3>DEBUG — click = isolate</h3><div id="issues"></div><h3 id="modeHead">FAILURE MODES — click = isolate</h3><div id="modes"></div></div><h3>CLASSES — click = isolate</h3><div id="cl"></div>
+<div class="ribbon"><span id="bigTitle"></span><b>PIPELINE FLOOR · DIGEST-DRIVEN v10</b> — topology: build_graph.py wiring · numbers: floor_digest.json · <em><span id="mode">ALL CLASSES</span></em><span class="z" id="gen"></span></div>
+<div class="rail"><h3 style="margin-top:0">RUNS</h3><div id="runs"></div><h3>CLASSES — click = isolate</h3><div id="cl"></div>
 <div style="font-size:8.5px;color:#4d5c6e;margin-top:8px;line-height:1.6">green outline = class route · dim = untouched<br>node = docs that fired it · chip = docs crossed that edge</div></div>
-<div class="center"><div id="viewport"><div id="hud">arrows/drag <b>pan</b> · wheel <b>zoom</b> · click node → <b>its in/out edges light</b> · click empty canvas → <b>clear</b> · click class → <b>isolate</b></div><div id="zoomctl"><div id="zin" tabindex="0" role="button" aria-label="zoom in">+</div><div id="zout" tabindex="0" role="button" aria-label="zoom out">−</div><div id="zfit" tabindex="0" role="button" aria-label="fit graph" style="font-size:9px">fit</div></div><div id="world"><svg id="edges" width="2200" height="1400"><defs>
+<div id="viewport"><div id="hud">arrows/drag <b>pan</b> · wheel <b>zoom</b> · click node → <b>its in/out edges light</b> · click empty canvas → <b>clear</b> · click class → <b>isolate</b></div><div id="zoomctl"><div id="zin">+</div><div id="zout">−</div><div id="zfit" style="font-size:9px">fit</div></div><div id="world"><svg id="edges" width="2200" height="1400"><defs>
 <marker id="arr" markerWidth="13" markerHeight="13" refX="11" refY="6.5" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L13,6.5 L0,13 z" fill="#7e93a8"/></marker>
 <marker id="arrHot" markerWidth="13" markerHeight="13" refX="11" refY="6.5" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L13,6.5 L0,13 z" fill="#7cc4ff"/></marker>
 <marker id="arrSel" markerWidth="15" markerHeight="15" refX="12" refY="7.5" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L15,7.5 L0,15 z" fill="#cdeaff"/></marker>
 <marker id="arrDim" markerWidth="13" markerHeight="13" refX="11" refY="6.5" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L13,6.5 L0,13 z" fill="#4a5a6e" opacity=".45"/></marker></defs></svg></div></div>
-<div class="drawer open" id="drawer"><div class="tabs" role="tablist"><button class="tab sel" data-t="scores" role="tab">SCORES vs GT</button><button class="tab" data-t="docs" role="tab">DOCUMENTS</button><button class="tab" data-t="nodes" role="tab">NODES</button><button class="tab" data-t="debug" role="tab">DEBUG</button><span class="sp"></span><span class="hint" id="tabHint"></span><button class="tab" id="drawerTog" aria-expanded="true">hide ▾</button></div><div class="pane" id="pane"></div></div></div>
-<div class="railR"><h3 style="margin-top:0" id="outHead"></h3><div id="outRows"></div><div class="note2" id="outRev"></div><div class="note2" id="outNote"></div>
+<div class="railR"><h3 style="margin-top:0" id="outHead"></h3><div id="outRows"></div><div class="note2" id="outNote"></div>
 <h3>Node — <span id="selName">(click a node)</span></h3>
-<div class="kv"><span>agent</span><b id="kA">—</b><span>agents seen (run)</span><b id="kAgt">—</b><span>model</span><b id="kM">—</b><span>prompt</span><b id="kP">—</b><span>fire p50 (run)</span><b id="kMs">—</b><span>docs fired</span><b id="kF">—</b><span>aborts here (run)</span><b id="kAb">—</b></div>
-<div class="note2" id="selExtra" style="color:#8fa3b8"></div><div id="nodePrompts"></div><div id="nodeDiag"></div>
-<h3>Document — <span id="docName">(pick one in DOCUMENTS)</span></h3><div class="kv" id="docKv"></div><div id="docDiag"></div>
+<div class="kv"><span>agent</span><b id="kA">—</b><span>agents seen</span><b id="kAgt">—</b><span>model</span><b id="kM">—</b><span>prompt</span><b id="kP">—</b><span>fire p50</span><b id="kMs">—</b><span>docs fired</span><b id="kF">—</b><span>aborts here</span><b id="kAb">—</b></div>
+<div class="note2" id="selExtra" style="color:#8fa3b8"></div>
 <div class="kv" style="margin-top:8px"><span>run tokens</span><b id="kTok"></b><span>digest</span><b id="kGen"></b></div></div>
 </div>
 <script src="floor_digest.js"></script>
 <script>
-let D=window.DIGEST;
+const D=window.DIGEST;
 if(!D||!D.runs||!D.runs.length){document.body.textContent="floor_digest.js missing or empty - run: python reports/dashboard/build_floor_digest.py";throw new Error("no digest")}
-const bootDigest=D;let holdLive=false,shareEpoch=0,registering=false;
-function runKey(r){return r.id||r.name}
-function findRun(runs,key){const i=runs.findIndex(r=>runKey(r)===key);return i>=0?i:runs.findIndex(r=>r.name===key)}
-/** Show the digest's generated time (ribbon and right rail); called at load and after each live refresh. */
-function setGen(){
- document.getElementById("gen").textContent="generated "+D.generated_utc.slice(0,16)+"Z";
- document.getElementById("kGen").textContent=D.generated_utc.slice(0,16)+"Z";
-}
-setGen();
+document.getElementById("gen").textContent="generated "+D.generated_utc.slice(0,16)+"Z";
+document.getElementById("kGen").textContent=D.generated_utc.slice(0,16)+"Z";
 const POS={START:[20,430],intake:[200,430],classify:[450,430],retry_classify:[450,140],review_classify:[730,140],classification_arbiter:[1010,140],
  extract:[730,430],judge_verify:[730,980],arbiter:[1010,980],retry_extract:[450,980],boss_escalation:[1290,980],
  compile_report:[1010,430],catalog_write:[1290,430],archive:[1560,430],human_review:[1560,720],failed:[1830,720],END:[1830,430]};
@@ -191,23 +79,7 @@ const NB={w:186,h:62};
  let col=0;for(const k of known)if(!POS[k]){POS[k]=[20+(col%8)*270,1230+Math.floor(col/8)*90];col++}}
 const W=2200,H=1400, world=document.getElementById("world"), svg=document.getElementById("edges"), vp=document.getElementById("viewport");
 // default run: the last one still running, else the last run in the digest
-let runIdx=(()=>{let i=-1;D.runs.forEach((r,k)=>{if(r.state==="running")i=k});return i>=0?i:D.runs.length-1})(), CLASS=null, selNode=null, selDoc=null, moved=0;
-let TAB="scores";const DF={outcome:"",miss:false,q:"",cell:null,dec:""};   // drawer tab + Documents filters (kept across refreshes)
-let DEBUG=false, ISSUE="problems", MODE=null;
-const ISSUE_IDS=["problems","loop","stuck","held","failed","open","miss","diverted","all"];
-const PROBLEM=["stuck","held","failed","open","miss","diverted"];
-{const q=new URLSearchParams(location.search),ri=findRun(D.runs,q.get("run")),c=q.get("class");   // one-time deep-select: ?run=<id>&class=<name>&debug=1&issue=
- if(ri>=0)runIdx=ri;
- DEBUG=q.get("debug")==="1";
- if(ISSUE_IDS.includes(q.get("issue")))ISSUE=q.get("issue");
- if(q.get("mode"))MODE=q.get("mode");
- if(q.get("doc"))selDoc=q.get("doc");
- if(q.get("node")&&!selDoc)selNode=q.get("node");
- DF.cell=parseCell(q.get("cell"));
- DF.dec=q.get("dec")||"";
- if(DEBUG)TAB="debug";
- const dr=D.runs[runIdx];   // honor ?class= only when THIS run can isolate it (same rule as the class rail's "?" state)
- if(c&&D.classes.includes(c)&&hasClasses(dr)&&dr.per_class[c]&&!classView(dr,c).why){CLASS=c;document.getElementById("mode").textContent="ISOLATED — counts & chips re-computed";const bt=document.getElementById("bigTitle");bt.textContent=c.toUpperCase();bt.classList.add("on")}}
+let runIdx=(()=>{let i=-1;D.runs.forEach((r,k)=>{if(r.state==="running")i=k});return i>=0?i:D.runs.length-1})(), CLASS=null, selNode=null, moved=0;
 function run(){return D.runs[runIdx]}
 /** Return the selected run or class count; failed uses outcome or abort totals. */
 function nodeVal(id){
@@ -230,12 +102,6 @@ function endCount(){return endSources().reduce((t,n)=>t+nodeVal(n),0)}
 const esc=s=>String(s).replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 /** True when the run has per-class data (dataset.jsonl was present); otherwise class counts are unknown. */
 function hasClasses(r){return !!r.per_class&&Object.keys(r.per_class).length>0}
-/** Class-rail count and, when per-class isolation is unavailable for this run, the reason ("" = isolatable). */
-function classView(r,c){
- if(!hasClasses(r))return {agg:"?",why:"no dataset.jsonl for this run: per-class counts unknown"};
- const n=((r.per_class[c]||{}).outcomes||{}).n||0,all=((r.outcomes||{})[c]||{}).n||0;
- if(all>n)return {agg:"?",why:`${all-n} of ${all} items have no dataset label: per-class counts incomplete`};
- return {agg:n,why:""}}
  function mk(html,c){const d=document.createElement("div");if(c)d.className=c;d.innerHTML=html;world.appendChild(d);return d}
 const NONLLM=["(code)","(tray)","(abort terminal)"];
 function isLLM(id){const a=D.graph_reference.node_agents[id];return !!a&&!NONLLM.includes(a)}
@@ -261,246 +127,40 @@ function midFor(a,b,p1,p2,boxes){
  for(const c of cands)if(clear(c,p1,p2,skip,boxes))return c;
  return cands[0]}
 const BOX=Object.fromEntries(Object.entries(POS).map(([k,xy])=>[k,[xy[0],xy[1]]]));
-// ── LIVE mode helpers ───────────────────────────────────────────────────────────
-/** Live only over http(s): a file:// page is a frozen snapshot (no pills, no clocks, no timers). */
-const LIVE=/^https?:$/.test(location.protocol);
-/** Docs in flight on a node for the selected run (older digests carry no inflight: none). */
-function inflightList(id){const f=run().inflight;return (f&&f[id])||[]}
-const seenAt={};   // "run|node" -> client ms when first seen in flight (drives ~Ns when the digest has no timestamp)
-/** since (epoch seconds, epoch ms, or ISO string) -> epoch ms, else null. */
-function sinceMs(v){
- if(typeof v==="number"&&isFinite(v))return v>1e11?v:v*1000;
- if(typeof v==="string"){const t=Date.parse(v);return isNaN(t)?null:t}
- return null}
-/** Stamp first-seen for newly in-flight nodes of the selected run; forget nodes no longer in flight. */
-function pruneSeen(){
- const r=run(),f=r.inflight||{},pre=runKey(r)+"|";
- for(const k of Object.keys(seenAt))if(k.startsWith(pre)&&!(f[k.slice(pre.length)]||[]).length)delete seenAt[k];
- for(const n of Object.keys(f))if(f[n].length&&!(pre+n in seenAt))seenAt[pre+n]=Date.now()}
-const pad2=n=>String(n).padStart(2,"0");
-/** Fill a RUNNING pill with mm:ss from the oldest known timestamp, or ~Ns from first seen, and a count suffix. */
-function paintPill(b,id){
- const list=inflightList(id),now=Date.now(),known=list.map(e=>sinceMs(e.since)).filter(t=>t!=null);
- let el;
- if(known.length){const s=Math.max(0,Math.floor((now-Math.min(...known))/1000));el=pad2(Math.floor(s/60))+":"+pad2(s%60)}
- else{const s=Math.max(0,Math.floor((now-(seenAt[runKey(run())+"|"+id]||now))/1000));el="~"+s+"s"}
- b.innerHTML=`RUNNING<span class="el">${el}</span>`+(list.length>1?`<span class="ct">·${list.length}</span>`:"");
- b.title=list.length+" in flight: "+list.map(e=>e.doc).join(", ")}
-/** Ribbon bar: cursor / total docs, pct, and AVG min/doc; 100% when the run is complete; hidden with no total. */
-function paintProgress(){
- const r=run(),el=document.getElementById("prog");
- if(!(typeof r.total==="number"&&r.total>0)){el.classList.remove("on");document.getElementById("pfill").style.width="0";document.getElementById("ptxt").textContent="";return}
- const done=r.state==="complete",cur=done?r.total:Math.min(r.cursor||0,r.total),pct=cur/r.total*100;
- document.getElementById("pfill").style.width=pct+"%";
- document.getElementById("ptxt").textContent=cur+" / "+r.total+" docs · "+(done?"100":pct.toFixed(1))+"%"+(typeof r.avg_doc_ms==="number"?" · AVG "+(r.avg_doc_ms/60000).toFixed(1)+" min/doc":"");
- el.classList.add("on")}
-const ISSUE_LABEL={problems:"problems",loop:"loops",stuck:"stuck in a loop",held:"human review",failed:"failed",open:"still open",miss:"class miss",diverted:"missed archive",all:"all traffic"};
-function parseCell(raw){
- if(!raw||!raw.includes("\t"))return null;
- const i=raw.indexOf("\t");
- return {gt:raw.slice(0,i),pred:raw.slice(i+1)}}
-function recordedPred(d){return d.pred||(d.gt&&d.outcome!=="open"?"unknown":"")}
-function cellDocs(){
- if(!DF.cell)return null;
- // The confusion matrix is run-wide, so a cell must not follow the class isolate.
- return (run().docs||[]).filter(d=>String(d.gt||"")===DF.cell.gt&&recordedPred(d)===DF.cell.pred)}
-function cellEndpoint(id){
- if(!DF.cell||focusSets())return null;
- const docs=cellDocs()||[];
- if(id==="START")return docs.length;
- return endSources().reduce((t,n)=>t+docs.filter(d=>(d.path||[]).includes(n)).length,0)}
-function cellNodeCount(id){
- if(!DF.cell||focusSets())return null;
- return (cellDocs()||[]).filter(d=>(d.path||[]).includes(id)).length}
-function pathEdges(d){
- const path=d.path||[],out=[];
- for(let i=1;i<path.length;i++)if(path[i]&&path[i]!==path[i-1])out.push([path[i-1],path[i]]);
- return out}
-function cellEdgeCount(a,b){
- if(!DF.cell||focusSets())return null;
- let n=0;
- for(const d of cellDocs()||[])for(const e of pathEdges(d))if(e[0]===a&&e[1]===b)n++;
- return n}
-function cellScope(){return run().docs_truncated>0?"pair, retained docs":"pair"}
-function cellCoverageNote(){
- const n=Number(run().docs_truncated)||0;
- return DF.cell&&n>0?`PARTIAL PAIR VIEW · ${n} run document(s) omitted; graph counts and neighbors cover retained documents only.`:""}
-/** Counts shared by graph badges, selected-node details and neighbor highlighting. */
-function graphNodeVal(id){const n=cellNodeCount(id);return n==null?nodeVal(id):n}
-function graphEdgeVal(a,b){const n=cellEdgeCount(a,b);return n==null?edgeVal(a,b):n}
-function pairFocus(){
- const docs=cellDocs();
- if(!docs||selDocPath())return null;
- const nodes=new Set(),edges=new Set();
- for(const d of docs){
-  for(const n of d.path||[])nodes.add(n);
-  for(const e of pathEdges(d))edges.add(e[0]+">"+e[1])}
- return {nodes,edges}}
-function decisionMatch(d){
- if(!DF.dec)return true;
- const q=DF.dec.toLowerCase();
- const answers=((d.debug||{}).answers||[]).join(" ");
- const why=((d.debug||{}).hops||[]).map(h=>h.why||"").join(" ");
- return (answers+" "+why+" "+((d.debug||{}).causes||[]).join(" ")).toLowerCase().includes(q)}
-function promptFor(runRow, node){
- const agent=node&&(D.graph_reference.node_agents||{})[node];
- const stem=agent&&runRow.prompts&&runRow.prompts[agent];
- return stem?{agent,stem}:null}
-function docAcross(id){
- const rows=[];
- D.runs.forEach(r=>{
-  const d=(r.docs||[]).find(x=>x.id===id);if(!d)return;
-  const mode=d.debug&&d.debug.mode;
-  const prompt=promptFor(r, mode&&mode.node);
-  rows.push({name:r.name,outcome:d.outcome,mode:mode&&mode.id,prompt,replay:!!r.replay})});
- return rows}
-function modeHistory(id){
- const sample=D.runs.map(r=>(r.docs||[]).find(d=>d.debug&&d.debug.mode&&d.debug.mode.id===id)).find(Boolean);
- const node=sample&&sample.debug.mode.node;
- return D.runs.map(r=>({
-  name:r.name,
-  n:(r.docs||[]).filter(d=>d.debug&&d.debug.mode&&d.debug.mode.id===id).length,
-  node,prompt:promptFor(r,node),replay:!!r.replay}))}
-function costText(cost){
- if(!cost)return "";
- const bits=[];
- if(cost.ms!=null)bits.push((cost.ms/1000).toFixed(1)+" s");
- if(cost.prompt!=null)bits.push(cost.prompt+" prompt tokens");
- if(cost.completion!=null)bits.push(cost.completion+" completion tokens");
- return bits.length?" Stored on the repeats: "+bits.join(", ")+".":""}
-function modeNote(mode, n, ids){
- const r=run(),prompt=promptFor(r, mode.node);
- return ["Failure mode: "+mode.id,
-  "Run: "+r.name+(r.replay?" (replay, not model evidence)":""),
-  "Documents in this filter: "+n,
-  "Sample: "+ids.join(", "),
-  "Node: "+(mode.node||""),
-  prompt?"Prompt stem: "+prompt.agent+" = "+prompt.stem:"Prompt stem: none stored for this node",
-  mode.lever,"The past run is left unchanged."].join("\n")}
-function isProblem(d){return ((d.debug||{}).issues||[]).some(i=>PROBLEM.includes(i))}
-/** Documents in the debug isolate, or every document of the run/class when debug is off or set to all traffic. */
-function issueDocs(){
- const docs=runDocs();
- if(!DEBUG||ISSUE==="all")return docs;
- if(ISSUE==="problems")return docs.filter(isProblem);
- return docs.filter(d=>((d.debug||{}).issues||[]).includes(ISSUE))}
-function debugDocs(){
- const docs=issueDocs();
- if(!DEBUG||!MODE)return docs;
- return docs.filter(d=>d.debug&&d.debug.mode&&d.debug.mode.id===MODE)}
-/** Failure modes in the current issue filter, before a single mode is isolated. */
-function modeGroups(docs){
- const map=new Map();
- for(const d of docs||issueDocs()){
-  const m=d.debug&&d.debug.mode;if(!m)continue;
-  const g=map.get(m.id)||{id:m.id,label:m.label,lever:m.lever,node:m.node,n:0,docs:[]};
-  g.n++;if(g.docs.length<8&&!g.docs.includes(d.id))g.docs.push(d.id);
-  map.set(m.id,g)}
- return [...map.values()].sort((a,b)=>b.n-a.n||(a.id<b.id?-1:1))}
-/** The same mode id in other runs of this digest. */
-function modeElsewhere(id){
- const out=[];
- D.runs.forEach((r,i)=>{if(i===runIdx)return;
-  const n=(r.docs||[]).filter(d=>d.debug&&d.debug.mode&&d.debug.mode.id===id).length;
-  if(n)out.push({name:r.name,n})});
- return out}
-function hasDebug(){return (run().docs||[]).some(d=>d.debug)}
-/** Debug isolate; a selected confusion pair or document takes precedence. */
-function focusSets(){
- if(!DEBUG||DF.cell||selDocPath())return null;
- if((!ISSUE||ISSUE==="all")&&!MODE)return null;
- const nodes=new Set(),edges=new Set(),loops=new Set();
- for(const d of debugDocs()){
-  for(const n of d.path||[])nodes.add(n);
-  for(const e of pathEdges(d))edges.add(e[0]+">"+e[1]);
-  for(const L of (d.debug&&d.debug.loops)||[]){loops.add(L.node);nodes.add(L.node)}}
- return {nodes,edges,loops}}
-/** How many isolated documents repeat this node, and the highest visit count among them. */
-function loopMark(id){
- if(!DEBUG)return null;
- const docs=selDoc?[(run().docs||[]).find(d=>d.id===selDoc)].filter(Boolean):(DF.cell?cellDocs():debugDocs());
- let n=0,max=0,why="";
- for(const d of docs){const L=((d.debug||{}).loops||[]).find(x=>x.node===id);if(L){n++;if(L.visits>max){max=L.visits;why=L.why}}}
- return n?{n,max,why}:null}
-/** Group recorded hops into one node by source and reason. */
-function arrivalGroups(node, docs){
- const map=new Map();
- for(const d of (docs||debugDocs())){
-  for(const hop of ((d.debug||{}).hops||[]).filter(h=>h.to===node&&!h.gap)){
-   const key=hop.from+"\n"+hop.why;
-   const g=map.get(key)||{from:hop.from,why:hop.why,n:0,docs:[]};
-   g.n++;if(g.docs.length<4&&!g.docs.includes(d.id))g.docs.push(d.id);
-   map.set(key,g)}}
- return [...map.values()].sort((a,b)=>b.n-a.n)}
-function markTab(){document.querySelectorAll(".tab[data-t]").forEach(x=>{const on=x.dataset.t===TAB;x.classList.toggle("sel",on);x.setAttribute("aria-selected",String(on))})}
-function syncDebug(){
- const b=document.getElementById("dbg");b.classList.toggle("on",DEBUG);b.setAttribute("aria-pressed",String(DEBUG));
- document.getElementById("issueBox").hidden=!DEBUG;
- document.getElementById("hud").innerHTML=DEBUG
-  ?"DEBUG · pick a <b>failure mode</b> to isolate it · click a node for <b>why it was reached</b> · click a document for <b>each hop</b>"
-  :"arrows/drag <b>pan</b> · wheel <b>zoom</b> · click node → <b>its in/out edges light</b> · click empty canvas → <b>clear</b> · click class → <b>isolate</b>";
- const partial=cellCoverageNote();if(partial)document.getElementById("hud").innerHTML+="<br><b>"+esc(partial)+"</b>";
- markTab();
- if(location.protocol==="file:")return;
- const q=new URLSearchParams(location.search);
- if(DEBUG)q.set("debug","1");else q.delete("debug");
- if(DEBUG&&ISSUE&&ISSUE!=="problems")q.set("issue",ISSUE);else q.delete("issue");
- if(DEBUG&&MODE)q.set("mode",MODE);else q.delete("mode");
- q.set("run", runKey(run()));
- if(CLASS)q.set("class", CLASS);else q.delete("class");
- if(selDoc)q.set("doc", selDoc);else q.delete("doc");
- if(selNode&&!selDoc)q.set("node", selNode);else q.delete("node");
- if(DF.cell)q.set("cell", DF.cell.gt+"\t"+DF.cell.pred);else q.delete("cell");
- if(DF.dec)q.set("dec", DF.dec);else q.delete("dec");
- const s=q.toString();
- history.replaceState(null,"",location.pathname+(s?"?"+s:"")+location.hash)}
 /** Redraw graph traffic and detail panels for the current run, class, and node selection. */
 function render(){
  world.querySelectorAll(".node,.chip").forEach(e=>e.remove());
  while(svg.childNodes.length>1)svg.lastChild.remove();
- const r=run(),GR=D.graph_reference,docPath=selDocPath(),docPairs=new Set((docPath||[]).slice(1).map((n,i)=>docPath[i]+">"+n));
- const focus=focusSets()||pairFocus();
+ const r=run(),GR=D.graph_reference;
  // pre-compute edge traffic in current view context
- const ev=GR.edges.map(([a,b])=>({a,b,v:a==="START"?graphNodeVal(b):b==="END"?graphNodeVal(a):graphEdgeVal(a,b)}));
+ const ev=GR.edges.map(([a,b])=>({a,b,v:a==="START"?nodeVal(b):b==="END"?nodeVal(a):edgeVal(a,b)}));
  const zeroSet=new Set(ev.filter(e=>e.v===0).map(e=>e.a+">"+e.b));
  // neighbors of selected node over NON-ZERO edges
  const neighbors=new Set();
  if(selNode)for(const e of ev){ if(e.v>0){ if(e.a===selNode)neighbors.add(e.b); if(e.b===selNode)neighbors.add(e.a);} }
  for(const [id,xy] of Object.entries(POS)){
   if(id==="START"||id==="END"){
-   const lit = docPath ? (id==="START"||docPath.length>0)
-     : selNode ? (neighbors.has(id) || (id==="START"?startTargets().some(t=>t===selNode||neighbors.has(t)):endSources().some(t=>t===selNode||neighbors.has(t))))
-     : focus ? (id==="START"?startTargets().some(t=>focus.nodes.has(t)):endSources().some(t=>focus.nodes.has(t)))
-     : (!CLASS || (id==="START"?(r.items_attempted>0):(endCount()>0)));
-   const endN=cellEndpoint(id);
-   const el=mk(`<div class="nm" style="color:#4d5c6e">${id==="START"?"▶ START":"■ END"}</div><div class="v zero">${endN==null?(id==="START"?r.items_attempted:endCount()):endN}</div>`,"node"+(lit?"":" dim"));
+   const lit = !selNode ? (!CLASS || (id==="START"?(r.items_attempted>0):(endCount()>0))) :
+     (neighbors.has(id) || (id==="START"?startTargets().some(t=>t===selNode||neighbors.has(t)):endSources().some(t=>t===selNode||neighbors.has(t))));
+   const el=mk(`<div class="nm" style="color:#4d5c6e">${id==="START"?"▶ START":"■ END"}</div><div class="v zero">${id==="START"?r.items_attempted:endCount()}</div>`,"node"+(lit?"":" dim"));
    el.style.cssText=`left:${xy[0]}px;top:${xy[1]}px;width:110px;background:none;border:none;box-shadow:none`;
    el.dataset.k=id;continue;
   }
-  const v=graphNodeVal(id);
+  const v=nodeVal(id);
   const isllm=isLLM(id);
   let ncls="node";
   if(id==="human_review")ncls+=" hold";
   if(id==="failed")ncls+=" fail";
-  if(docPath){ ncls += docPath.includes(id)? " route":" dim"; }   // a picked document: its own path lights
-  else if(selNode){
+  if(selNode){
     // selected + any node connected by a NON-ZERO edge stay lit; others grey
     const linked = id===selNode || neighbors.has(id);
     ncls += linked ? (id===selNode?" selnode":" neighbor") : " dim";
   }
-  else if(focus){ ncls += focus.nodes.has(id)? " route":" dim"; }      // debug isolate: only the filtered documents' nodes
   else if(CLASS){ ncls += (v>0)? " route":" dim"; }
   else { ncls += (v===0 && id!=="START" && id!=="END")? " dim":""; }   // base mode: a node with zero fires greys too
-  const mark=loopMark(id);if(mark)ncls+=" loop";
   mk(`<span class="tag ${!isllm?(id==="human_review"||id==="failed"?"tray":"code"):""}">${esc(GR.node_agents[id]||id)}</span><div class="nm">${esc(id)}</div><div class="v ${v===0?"zero":id==="human_review"?"warn":id==="failed"?"bad":""}">${v}</div><div class="s">p50 ${((r.node_ms_p50[id]||0)/1000).toFixed(1)}s</div>`, ncls)
-   .style.cssText=`left:${xy[0]}px;top:${xy[1]}px`;world.lastChild.dataset.k=id;world.lastChild.tabIndex=0;world.lastChild.setAttribute("role","button");world.lastChild.setAttribute("aria-pressed",String(selNode===id));
-  if(mark){const b=document.createElement("span");b.className="loopbadge";b.textContent="LOOP ×"+mark.max;b.title=mark.n+" document(s) repeated this node. "+mark.why;world.lastChild.appendChild(b)}
-  // LIVE: RUNNING pill on the top edge of a visible node with docs in flight (run-level count).
-  // Only for a running run: a finished run's leftover open record must not tick forever.
-  if(LIVE&&r.state==="running"&&!/\bdim\b/.test(ncls)&&inflightList(id).length){const b=document.createElement("span");b.className="rnb";world.lastChild.appendChild(b);paintPill(b,id)}
+   .style.cssText=`left:${xy[0]}px;top:${xy[1]}px`;world.lastChild.dataset.k=id;
  }
- if(LIVE)pruneSeen();
- paintProgress();
  function anc(a,b){const ac={x:a[0]+NB.w/2,y:a[1]+NB.h/2},bc={x:b[0]+NB.w/2,y:b[1]+NB.h/2};const dx=bc.x-ac.x,dy=bc.y-ac.y;
   const t=Math.min(Math.abs(dx)>1?(NB.w/2+15)/Math.abs(dx):1e9,Math.abs(dy)>1?(NB.h/2+13)/Math.abs(dy):1e9);
   return {x:ac.x+dx*Math.min(t,1),y:ac.y+dy*Math.min(t,1)}}
@@ -509,863 +169,85 @@ function render(){
   const p1=anc(POS[a],POS[b]),p2=anc(POS[b],POS[a]);const dx=p2.x-p1.x,dy=p2.y-p1.y,dist=Math.hypot(dx,dy)||1;
   const m=midFor(a,b,p1,p2,BOX);
   const cxm=m.x,cym=m.y;
-  const v=graphEdgeVal(a,b), active=v>0;
+  const v=edgeVal(a,b), active=v>0;
   const selHit=!!selNode&&(a===selNode||b===selNode);
   let cls="edge", marker="url(#arr)";
-  if(docPath){ if(docPairs.has(a+">"+b)){cls="edge sel";marker="url(#arrSel)"}else{cls="edge dim";marker="url(#arrDim)"} }   // picked document: only its own hops
-  else if(!active){ cls="edge dim"; marker="url(#arrDim)"; }                     // zero-document line: grey in ANY mode
+  if(!active){ cls="edge dim"; marker="url(#arrDim)"; }                     // zero-document line: grey in ANY mode
   else if(selNode){
     if(selHit){cls="edge sel";marker="url(#arrSel)"}                        // selected node's in/out edges light
     else {cls="edge dim";marker="url(#arrDim)"}                             // everything else greys when a node is toggled
-  } else if(focus){ if(focus.edges.has(a+">"+b)){cls="edge hot";marker="url(#arrHot)"}else{cls="edge dim";marker="url(#arrDim)"} }
-  else if(CLASS){ cls="edge hot"; marker="url(#arrHot)"; }                // class view: live route edges blue
+  } else if(CLASS){ cls="edge hot"; marker="url(#arrHot)"; }                // class view: live route edges blue
   const ln=document.createElementNS("http://www.w3.org/2000/svg","path");
   ln.setAttribute("d",`M ${p1.x} ${p1.y} Q ${cxm} ${cym} ${p2.x} ${p2.y}`);ln.setAttribute("fill","none");
   ln.setAttribute("class",cls);ln.setAttribute("marker-end",marker);
   svg.appendChild(ln);
   const c=mk(v?v:"","chip");c.style.left=(p1.x+2*cxm+p2.x)/4+"px";c.style.top=(p1.y+2*cym+p2.y)/4+"px";
-  if(!active||(docPath&&!docPairs.has(a+">"+b)))c.classList.add("dim");
-  if(focus&&!selNode&&!focus.edges.has(a+">"+b))c.classList.add("dim");
+  if(!active)c.classList.add("dim");
   if(selNode&&!selHit)c.classList.add("dim");   // node toggled: grey chips not on the selected node's edges
   
   if(selHit)c.classList.add("chipSel");
- }
- // Stage-audit mirror: _emit_stage_audit call sites (parsed from build_graph.py) are side
- // effects on the hash-chained compliance log — dashed arrows to the audit-log box, NOT
- // graph edges; the review arrow carries this run's routed count.
- const AUD=D.graph_reference.audit_events||{},AP=[1560,1120];
- if(Object.keys(AUD).length){
-  const ab=mk(`<span class="tag code">audit A-1</span><div class="nm">audit log</div><div class="s">${esc(Object.entries(AUD).map(([n,e])=>n+" → "+e).join(" · "))}</div>`,"node dim");
-  ab.style.cssText=`left:${AP[0]}px;top:${AP[1]}px`;
-  ab.title="hash-chained stage audit (audit A-1); side effects mirrored from _emit_stage_audit sites in build_graph.py";
-  for(const [n,event] of Object.entries(AUD)){
-   if(!POS[n])continue;
-   const p1=anc(POS[n],AP),p2={x:AP[0]+NB.w/2,y:AP[1]-8};
-   const mx=(p1.x+p2.x)/2,my=(p1.y+p2.y)/2+18;
-   const ln=document.createElementNS("http://www.w3.org/2000/svg","path");
-   ln.setAttribute("d",`M ${p1.x} ${p1.y} Q ${mx} ${my} ${p2.x} ${p2.y}`);
-   ln.setAttribute("fill","none");ln.setAttribute("class","edge dim");
-   ln.setAttribute("marker-end","url(#arrDim)");ln.setAttribute("stroke-dasharray","5 4");
-   svg.appendChild(ln);
-   const dot=n==="human_review"
-     ?(r.review_routed||{total:0}).total+" routed_to_review"
-     :event;
-   const c=mk(esc(dot),"chip");c.style.left=(p1.x+2*mx+p2.x)/4+"px";c.style.top=(p1.y+2*my+p2.y)/4+"px";
-  }
  }
  const rows=document.getElementById("outRows"),head=document.getElementById("outHead");
  head.textContent="Outcomes — "+r.name+(CLASS?" · "+CLASS:"");
  const oc=CLASS?((r.per_class[CLASS]||{}).outcomes||{}):(Object.values(r.outcomes).reduce((a,v)=>{a.ship+=v.ship||0;a.held+=v.held||0;a.failed+=v.failed||0;a.open+=v.open||0;a.n+=v.n||0;return a},{ship:0,held:0,failed:0,open:0,n:0}));
  rows.innerHTML=["ship|#7fd0a2|Fully archived","held|#e8b93f|Human-in-the-loop","failed|#e8543f|Failed","open|#5d6c80|Open mid-graph"]
   .map(x=>x.split("|")).map(([k,c,l])=>`<div class="state"><span><b style="color:${c}">●</b> ${l}</span><span>${Math.round((oc[k]||0)/Math.max(oc.n||1,1)*100)}%<span class="n">${oc[k]||0}/${oc.n||0}</span></span></div>`).join("");
- document.getElementById("outNote").textContent="attempted "+r.items_attempted+" · ok "+r.items_ok+" · state "+r.state+" · cursor "+r.cursor+"/"+(r.total==null?"?":r.total)+(CLASS?" · class n "+(((r.per_class[CLASS]||{}).outcomes||{}).n||0):"")+(r.replay&&r.replay.mode==="recorded"?" · recorded replay ("+(r.replay.engine_kind||"provider")+")"+(r.replay.synthetic_timing?" · synthetic timing":"")+(r.replay.incomplete?" · source run was not terminal":""):"");
- // human review routed here ≠ failed: every parked document stays accounted for per trigger stage
- const rv=r.review_routed||{total:0,by_stage:{}},rn=Object.entries(rv.by_stage||{});
- document.getElementById("outRev").textContent="Routed to human review: "+rv.total+(rn.length?" ("+rn.map(([s,c])=>s+" "+c).join(" · ")+")":" — none in this run");
- const sel=selNode||"",agN=sel?(r.node_agents[sel]||{}):{},countScope=DF.cell?" ("+cellScope()+")":CLASS?" (class)":" (run)";
- document.getElementById("selName").textContent=sel?sel+(DF.cell?" · "+DF.cell.gt+" → "+DF.cell.pred:CLASS?" · "+CLASS:""):"(click a node)";
+ document.getElementById("outNote").textContent="attempted "+r.items_attempted+" · ok "+r.items_ok+" · state "+r.state+" · cursor "+r.cursor+"/"+(r.total==null?"?":r.total)+(CLASS?" · class n "+(((r.per_class[CLASS]||{}).outcomes||{}).n||0):"");
+ const sel=selNode||"",agN=sel?(r.node_agents[sel]||{}):{};
+ document.getElementById("selName").textContent=sel?sel+(CLASS?" · "+CLASS:""):"(click a node)";
  document.getElementById("kA").textContent=sel?(D.graph_reference.node_agents[sel]||"—"):"—";
  document.getElementById("kAgt").textContent=Object.keys(agN).length?JSON.stringify(agN):"—";
- const observed=sel?((r.node_models||{})[sel]||[]):[];
- document.getElementById("kM").textContent=sel&&isLLM(sel)?(observed.length?observed.join(" · ")+" (recorded)":(r.engine.model||"model not recorded")+" · "+(r.profile||r.engine.kind||"provider not recorded")+" (configured engine)"):(sel?"— (deterministic code)":"—");
- // prompt versions per highlighted node only: the resonated stem of each agent that fired it
- const pa=r.prompts||{};
- const pSel=[...new Set(Object.keys(agN).map(a=>pa[a]).filter(Boolean))];
- document.getElementById("kP").textContent=sel?
-   (pSel.length?pSel.join(" · "):(r.prompt_default||"—"))+" · spec "+(r.spec_hash||"").slice(0,8):"—";
- document.getElementById("kP").title=pSel.length?"prompt.lock.json: "+pSel.join(" · "):"";
+ document.getElementById("kM").textContent=sel&&isLLM(sel)?r.engine.model+" · "+r.profile:(sel?"— (deterministic code)":"—");
+ document.getElementById("kP").textContent=sel?(r.prompt_default||"—")+" · spec "+(r.spec_hash||"").slice(0,8):"—";
  document.getElementById("kMs").textContent=sel?((r.node_ms_p50[sel]||0)/1000).toFixed(1)+" s":"—";
- document.getElementById("kF").textContent=sel?graphNodeVal(sel)+countScope:"—";
+ document.getElementById("kF").textContent=sel?nodeVal(sel)+(CLASS?" (class)":" (run)"):"—";
  document.getElementById("kAb").textContent=sel?(r.aborts_by_last_node[sel]||0):"—";
- document.getElementById("kTok").textContent=(r.tokens.prompt+r.tokens.completion).toLocaleString()+" tokens"+(r.tokens.cost_usd!=null?" · "+usd(r.tokens.cost_usd)+" reported ("+r.tokens.cost_items+" doc(s))":"");
+ document.getElementById("kTok").textContent=(r.tokens.prompt+r.tokens.completion).toLocaleString()+" tokens";
  document.getElementById("selExtra").textContent=!sel?"":
-  (D.graph_reference.node_agents[sel]||"")+" · "+graphNodeVal(sel)+" docs fired this node"+countScope+(Object.keys(agN).length?" · agents observed in run: "+Object.entries(agN).map(([a,c])=>a+" "+c).join(" · "):"")
-  +nodeOutcomeText(sel);
- paintDoc();paintMode();paintNodeDiag();renderPane();syncDebug();
- paintPrompts(r,sel);
+  (D.graph_reference.node_agents[sel]||"")+" · "+nodeVal(sel)+" docs fired this node"+(CLASS?" (class)":" (run)")+(Object.keys(agN).length?" · agents observed: "+Object.entries(agN).map(([a,c])=>a+" "+c).join(" · "):"");
 }
-/** List the prompts the highlighted node actually sent (prompts.jsonl), each text expandable. */
-function paintPrompts(r,sel){
- const el=document.getElementById("nodePrompts");if(!el)return;
- const rows=sel&&r.node_prompts?(r.node_prompts[sel]||[]):[];
- if(!sel){el.innerHTML="";return}
- if(!r.node_prompts){el.innerHTML=`<div class="note2">prompts sent: not recorded for this run (no prompts.jsonl)</div>`;return}
- if(!rows.length){el.innerHTML=`<div class="note2">prompts sent: none at this node</div>`;return}
- const texts=r.prompt_texts||{};
- el.innerHTML=`<div class="note2" style="margin-top:6px">prompts sent at ${esc(sel)} (${rows.length})</div>`+rows.map(p=>{
-  const t=texts[p.sha256]||{};
-  const label=`${esc(p.agent)} · ${esc(p.role)} · ${esc(String(p.sha256).slice(0,8))} · ${Number(p.calls)||0} call${Number(p.calls)===1?"":"s"}${p.chars!=null?" · "+Number(p.chars).toLocaleString()+" chars":""}`;
-  return `<details class="prompt"><summary style="cursor:pointer;color:#9fb6cc">${label}</summary><pre style="white-space:pre-wrap;max-height:320px;overflow:auto;font-size:11px;background:#0d141c;padding:6px;border:1px solid #233142">${esc(p.in_run_store?"(this part carries the document or values extracted from it, so its text is not in the digest: read it in the run's prompts.jsonl)":(t.text||"(text not in digest)"))}</pre></details>`}).join("")}
-/** Return the routing-match suffix (predicted equals expected), or empty when the class is unavailable or has no expected count. */
-function routeSuffix(r,c,na){
- const x=!na&&r.routing&&r.routing[c];
- return x&&x.gt>0?`<span class="m" title="routing: ${x.match}/${x.gt} predicted as this class">·${Math.round(x.match/x.gt*100)}%</span>`:""}
 /** Rebuild run and class menus and their selection handlers. */
 function menus(){
- document.getElementById("runs").innerHTML=D.runs.map((r,i)=>`<div class="run${i===runIdx?" sel":""}" data-i="${i}" tabindex="0" role="button" aria-pressed="${i===runIdx}">${esc(r.name)}<small>${esc(r.profile||r.engine.kind||"provider not recorded")} · ${esc(r.engine.model||"model not recorded")}</small><small${r.state==="stalled"?` class="stalled" title="checkpoint says running, but no artifact changed for ${Math.round((r.stalled_s||0)/60)} min (last ${esc(r.last_activity_utc||"?")}): the process likely died"`:""}>${esc(r.state)}${r.state==="stalled"?" ⚠":""} · ${r.items_attempted}/${r.total==null?"?":r.total} · ok ${r.items_ok}</small></div>`).join("");
- document.querySelectorAll(".run").forEach(el=>el.onclick=()=>{runIdx=+el.dataset.i;CLASS=null;selNode=null;selDoc=null;menus();render()});
+ document.getElementById("runs").innerHTML=D.runs.map((r,i)=>`<div class="run${i===runIdx?" sel":""}" data-i="${i}">${esc(r.name)}<small>${esc(r.state)} · ${r.items_attempted}/${r.total==null?"?":r.total} · ok ${r.items_ok}</small></div>`).join("");
+ document.querySelectorAll(".run").forEach(el=>el.onclick=()=>{runIdx=+el.dataset.i;CLASS=null;selNode=null;menus();render()});
  // no dataset.jsonl -> per_class is {}: show "?" (unknown), never a fake 0, and disable isolation.
  // per_class counts dataset-labeled items only; when a class also has unlabeled items (its run
  // total is larger), its per-class view is partial: show "?" and disable isolation for it too.
  // A class with no items in the run keeps its real 0 and stays selectable.
- const rr=run(),agg={},why={};
- if(CLASS&&(!D.classes.includes(CLASS)||classView(rr,CLASS).why))CLASS=null;
- document.getElementById("mode").textContent=(DEBUG?"DEBUG · ":"")+(CLASS?"ISOLATED — counts & chips re-computed":"ALL CLASSES (run totals)")+(DEBUG&&ISSUE!=="all"?" · "+(ISSUE_LABEL[ISSUE]||ISSUE):"")+(DEBUG&&MODE?" · one mode":"");
- syncDebug();
- const issueCounts={};
- for(const id of ISSUE_IDS)issueCounts[id]=id==="all"?runDocs().length:id==="problems"?runDocs().filter(isProblem).length:runDocs().filter(d=>((d.debug||{}).issues||[]).includes(id)).length;
- document.getElementById("issues").innerHTML=ISSUE_IDS.map(id=>`<div class="issue${ISSUE===id?" sel":""}" data-issue="${id}" tabindex="0" role="button" aria-pressed="${ISSUE===id}">${ISSUE_LABEL[id]}<b>${issueCounts[id]}</b></div>`).join("");
- document.querySelectorAll(".issue").forEach(el=>el.onclick=()=>{ISSUE=el.dataset.issue;MODE=null;selDoc=null;selNode=null;menus();render()});
- const modes=DEBUG?modeGroups(issueDocs()):[];
- document.getElementById("modeHead").hidden=!DEBUG||!modes.length;
- document.getElementById("modes").innerHTML=modes.map(m=>`<div class="mode${MODE===m.id?" sel":""}" data-mode="${esc(m.id)}" tabindex="0" role="button" aria-pressed="${MODE===m.id}" title="${esc(m.lever)}"><span>${esc(m.label)}</span><b>${m.n}</b></div>`).join("");
- document.querySelectorAll(".mode").forEach(el=>el.onclick=()=>{MODE=MODE===el.dataset.mode?null:el.dataset.mode;selDoc=null;selNode=null;menus();render()});
- const bt=document.getElementById("bigTitle");bt.textContent=CLASS?CLASS.toUpperCase():"";bt.classList.toggle("on",!!CLASS);
- for(const c of D.classes){const v=classView(rr,c);agg[c]=v.agg;if(v.why)why[c]=v.why}
- document.getElementById("cl").innerHTML=D.classes.map(c=>`<div class="cls${CLASS===c?" sel":""}${why[c]?" na":""}" data-c="${esc(c)}" tabindex="0" role="button" aria-pressed="${CLASS===c}"${why[c]?` aria-disabled="true" title="${esc(why[c])}"`:""}>${esc(c)}<b>${agg[c]}${routeSuffix(rr,c,why[c])}</b></div>`).join("");
- document.querySelectorAll(".cls").forEach(el=>el.onclick=()=>{if(why[el.dataset.c])return;CLASS=CLASS===el.dataset.c?null:el.dataset.c;selDoc=null;
+ const rr=run(),known=hasClasses(rr),agg={},why={};
+ for(const c of D.classes){
+  const n=((rr.per_class[c]||{}).outcomes||{}).n||0,all=((rr.outcomes||{})[c]||{}).n||0;
+  if(!known){agg[c]="?";why[c]="no dataset.jsonl for this run: per-class counts unknown"}
+  else if(all>n){agg[c]="?";why[c]=`${all-n} of ${all} items have no dataset label: per-class counts incomplete`}
+  else agg[c]=n}
+ document.getElementById("cl").innerHTML=D.classes.map(c=>`<div class="cls${CLASS===c?" sel":""}${why[c]?" na":""}" data-c="${esc(c)}"${why[c]?` title="${esc(why[c])}"`:""}>${esc(c)}<b>${agg[c]}</b></div>`).join("");
+ document.querySelectorAll(".cls").forEach(el=>el.onclick=()=>{if(why[el.dataset.c])return;CLASS=CLASS===el.dataset.c?null:el.dataset.c;
+  document.getElementById("mode").textContent=CLASS?"ISOLATED — counts & chips re-computed":"ALL CLASSES (run totals)";
+  const bt=document.getElementById("bigTitle");bt.textContent=CLASS?CLASS.toUpperCase():"";bt.classList.toggle("on",!!CLASS);
   menus();render()});
 }
-
-// ── analysis drawer: scores vs ground truth, per-document flow, per-node outcomes ──
-const pctS=(x)=>x==null?"—":Math.round(x*100)+"%";
-const num3=(x)=>x==null?"—":(+x).toFixed(2);
-const usd=(x)=>"$"+(+x).toFixed(x<0.01?4:2);
-/** Why the headline left a labelled field unscored, in words (the scorer's recorded reason token). */
-const UNSCORED={not_in_scored_schema:"not scored: not in the scored schema",schema_extension_not_requested:"not scored: extension not requested",
- not_in_subclass_schema:"not scored: not in the subclass schema",header_unseen:"not scored: header not in the text",
- outside_subclass_schema:"not scored: another subclass's field, not in this subclass schema"};
-function unscoredText(u){if(u.score!=null)return `${u.reason.replace(/^scored_as_/,"scored beside the headline as ")} ${num3(u.score)}`;
- return UNSCORED[u.reason]||("not scored: "+u.reason.replace(/_/g," "))}
-/** The decision reviewer's recorded answer, or its failure. */
-function reviewerText(v){if(!v)return null;
- const ans=v.failed?`<span class="bad">failed: no answer</span>${v.error?" — "+esc(v.error):""}`:`${esc(v.doc_type||"—")}${v.confidence!=null?" @ "+(+v.confidence).toFixed(2):""}`;
- return `${ans} · ${esc(v.verdict)}${v.arbiter?" · classification arbiter "+esc(v.arbiter):""}`}
-const OUTC={ship:["ok","archived"],held:["warn","human review"],failed:["bad","failed"],open:["mut","open"]};
-/** Documents of the selected run, narrowed to the isolated class when one is set. */
-function runDocs(){const r=run();const d=r.docs||[];return CLASS?d.filter(x=>x.gt===CLASS):d}
-/** The picked document's node path (self-loops collapsed by the builder), or null. */
-function selDocPath(){if(!selDoc)return null;const d=(run().docs||[]).find(x=>x.id===selDoc);return d?(d.path||[]):null}
-function tierBadge(l){if(!l||!l.tier)return '<span class="mut">no GT row</span>';
- const t=l.tier,tip=t==="near_gold"?"near_gold fields: "+l.near_gold.join(", "):t==="interim"?"interim fields: "+l.interim.join(", "):t==="staged"?"staged label cut fields, not Hub GT: "+(l.staged||[]).join(", "):t==="hub"?l.hub+" Hub field(s)":t==="fixture"?l.hub+" hand-written fixture field(s), not Hub GT":"class label only";
- return `<span class="badge ${esc(t)}" title="${esc(tip)}">${esc(t==="none"?"class only":t)}</span>`}
-function pathHtml(p){return p&&p.length?p.map(n=>"<b>"+esc(n)+"</b>").join(" → "):'<span class="mut">no node trace</span>'}
-/** Right-rail line: where the documents that visited a node ended up. */
-function nodeOutcomeText(id){
- const o=((run().node_outcomes)||{})[id];if(!id||!o||CLASS||DF.cell)return "";
- return ` · of ${o.n} doc(s) through here: ${o.ship} archived, ${o.held} review, ${o.failed} failed, ${o.open} open`+(o.class_n?` · classified right ${o.class_ok}/${o.class_n}`:"")}
-/** Right-rail Document block for the picked document. */
-function paintDoc(){
- const kv=document.getElementById("docKv"),nm=document.getElementById("docName");
- const d=selDoc&&(run().docs||[]).find(x=>x.id===selDoc);
- const diag=document.getElementById("docDiag");
- if(!d){nm.textContent="(pick one in DOCUMENTS)";kv.innerHTML="";diag.innerHTML="";return}
- nm.textContent=d.id;
- const miss=d.gt&&d.pred&&d.gt!==d.pred,o=OUTC[d.outcome]||["mut",d.outcome];
- kv.innerHTML=[["GT class",esc(d.gt||"?")],["predicted",`<span class="${miss?"bad":d.pred?"ok":"mut"}">${esc(d.pred||"—")}${miss?" ✗":d.pred&&d.gt?" ✓":""}</span>`],
-  ["outcome",`<span class="${o[0]}">${esc(o[1])}</span>${d.stage?" · "+esc(d.stage):""}`],["review",esc(d.review||"—")],
-  ...(d.subclass!==undefined||d.pred?[["subclass",esc(d.subclass||"not recorded")]]:[]),
-  ...(d.reviewer?[["reviewer",reviewerText(d.reviewer)]]:[]),
-  ["extraction",num3(d.score)+(d.raw_score!=null?` <span class="mut">· raw Dojo ${num3(d.raw_score)}</span>`:"")],
-  ...(d.false_positives?[["false positives",`<span class="${d.false_positives.n?"warn":"mut"}">${d.false_positives.n}</span>${d.false_positives.fields&&d.false_positives.fields.length?" "+esc(d.false_positives.fields.join(", ")):d.false_positives.fields?"":' <span class="mut">(names not recorded)</span>'}`]]:[]),
-  ...(d.extensions?[["extensions",`requested ${esc((d.extensions.requested||[]).join(", ")||(d.extensions.requested?"none":"not recorded"))}${d.extensions.not_requested.length?` · <span class="warn">not requested ${esc(d.extensions.not_requested.join(", "))}</span>`:""}`]]:[]),
-  ...(d.cost_usd!=null?[["cost",usd(d.cost_usd)+' <span class="mut">reported</span>']]:[]),
-  ["labels",tierBadge(d.labels)+(d.labels&&d.labels.near_gold&&d.labels.near_gold.length?" "+esc(d.labels.near_gold.join(", ")):"")],
-  ["latency",d.ms==null?"—":(d.ms/1000).toFixed(1)+" s"],["path",pathHtml(d.path)],["note",esc(d.note||"—")]]
-  .map(([k,v])=>`<span>${k}</span><b style="font-weight:normal;white-space:normal">${v}</b>`).join("");
- const g=DEBUG&&d.debug;
- let h=`<div class="diag">`;
- if(g)h+=`<b>${g.archive&&g.archive.reached?"Reached archive":"Did not archive"}</b><div>${esc((g.archive||{}).why||"")}</div>`;
- if(g&&g.loops&&g.loops.length)h+=`<b>Loops</b>`+g.loops.map(L=>`<div><span class="warn">${esc(L.node)} ×${L.visits} ${esc(L.kind)}</span> — ${esc(L.why+costText(L.cost))}</div>`).join("");
- if(d.fields&&d.fields.length){
-  const byValue=d.fields.some(f=>f.kind!=="stored_score");
-  h+=`<b>Fields</b><div class="mut">Stored comparison beside the extraction score. Not a new score.${byValue?" This item has no per-field scores, so a label the scorer never scores can be listed here.":""}</div>`;
-  d.fields.forEach(f=>{const line=f.kind==="stored_score"?`stored score ${f.score}`:f.kind==="missing"?`label ${f.expected}, no stored value`:`label ${f.expected}, stored ${f.recorded}`;
-   h+=`<div>${esc(f.field)} — ${esc(line)}</div>`})}
- if(d.unscored&&d.unscored.length){
-  h+=`<b>Labels the headline did not score</b><div class="mut">Not a miss: the scorer recorded why each was left out.</div>`;
-  d.unscored.forEach(u=>{h+=`<div>${esc(u.field)} — <span class="mut">${esc(unscoredText(u))}</span></div>`})}
- const across=docAcross(d.id);
- if(across.length>1){h+=`<b>This document in the digest</b>`;
-  across.forEach(row=>{const stem=row.prompt?` · ${row.prompt.agent} ${row.prompt.stem}`:"";
-   h+=`<div>${esc(row.name)} · ${esc(row.outcome)}${row.mode?" · "+esc(row.mode):""}${esc(stem)}${row.replay?" · replay":""}</div>`})}
- if(g&&g.hops&&g.hops.length)h+=`<b>Why each hop</b>`+g.hops.map(hop=>hop.gap?`<div class="mut">${hop.gap} hop(s) omitted here. The next line does not follow the previous one.</div>`:`<div><span class="why">${esc(hop.from)} → ${esc(hop.to)}</span> — ${esc(hop.why)}</div>`).join("");
- if(g&&g.mode)h+=`<b>Next run</b><div>${esc(g.mode.lever)}</div>`;
- diag.innerHTML=h==="<div class=\"diag\">"?"":h+"</div>"}
-function paintMode(){
- if(!DEBUG||!MODE||selDoc)return;
- const sample=issueDocs().find(d=>d.debug&&d.debug.mode&&d.debug.mode.id===MODE);
- const el=document.getElementById("docDiag");
- if(!sample){el.innerHTML=`<div class="diag"><b>Failure mode</b><div class="mut">This run has no document in ${esc(MODE)} under the current filter.</div></div>`;return}
- const elsew=modeElsewhere(MODE);
- el.innerHTML=`<div class="diag"><b>Failure mode</b><div>${esc(sample.debug.mode.label)}</div><b>Next run</b><div>${esc(sample.debug.mode.lever)}</div><b>Other runs in this digest</b><div>${elsew.length?elsew.map(x=>esc(x.name)+" · "+x.n).join("<br>"):"none"}</div></div>`}
-function paintNodeDiag(){
- const el=document.getElementById("nodeDiag");
- if(!DEBUG||!selNode||!hasDebug()){el.innerHTML="";return}
- const docs=DF.cell?cellDocs():debugDocs();
- const groups=arrivalGroups(selNode,docs);
- const looping=docs.filter(d=>((d.debug||{}).loops||[]).some(L=>L.node===selNode));
- const blocked=docs.filter(d=>d.debug&&d.debug.archive&&!d.debug.archive.reached&&((d.path||[]).includes(selNode)||looping.includes(d)));
- let h=`<div class="diag"><b>Why documents reached ${esc(selNode)}</b>`;
- if(!groups.length)h+=`<div class="mut">${looping.length?"No other node handed a document here. The repeats below are on this node.":"No recorded hop into this node in the current filter."}</div>`;
- else groups.slice(0,5).forEach(g=>{h+=`<div><span class="why">${g.n} from ${esc(g.from)}</span> — ${esc(g.why)} <span class="mut">${g.docs.map(esc).join(", ")}</span></div>`});
- if(looping.length){h+=`<b>Stuck or repeating here</b>`;const seen=new Set();looping.forEach(d=>{const L=d.debug.loops.find(x=>x.node===selNode);const key=L.why;if(seen.has(key))return;seen.add(key);h+=`<div><span class="warn">${esc(d.id)}</span> — ${esc(L.why)}</div>`})}
- h+=`<b>Instead of archive</b><div>${blocked.length} filtered document(s) visited here and never recorded archive.</div>`;
- const reasons=[...new Set(blocked.map(d=>d.debug.archive.why))].slice(0,3);
- reasons.forEach(w=>{h+=`<div>${esc(w)}</div>`});
- el.innerHTML=h+"</div>"}
-function pickDoc(id){if(!id)return;selDoc=selDoc===id?null:id;if(selDoc)selNode=null;render()}
-function pickClass(c){if(!D.classes.includes(c)||classView(run(),c).why)return;CLASS=CLASS===c?null:c;selDoc=null;menus();render()}
-function scoresPane(){
- const r=run(),sc=r.scores;
- if(!sc)return '<p class="secnote">This digest predates per-document scoring: rebuild it with the current <code>build_floor_digest.py</code> (sandbox floor does this automatically).</p>';
- const pcSel=CLASS&&(sc.per_class||{})[CLASS];   // isolated class: the KPIs describe that class, not the run
- const cl=pcSel?{accuracy:pcSel.recall,correct:pcSel.correct,n:pcSel.gt_n}:sc.classification,ex=pcSel?{mean:pcSel.extraction_mean,n:pcSel.extraction_n}:sc.extraction,tiers=sc.label_tiers||{};
- const pcAll=sc.per_class||{},pcKeys=Object.keys(pcAll).filter(c=>!CLASS||c===CLASS);
- const tierRows=["hub","fixture","staged","interim","near_gold","none"].filter(t=>tiers[t]).map(t=>`<tr><td>${tierBadge({tier:t,near_gold:[],interim:[],staged:[],hub:0})}</td><td class="num">${tiers[t].docs}</td><td class="num">${tiers[t].scored}</td><td class="num">${num3(tiers[t].extraction_mean)}</td></tr>`).join("");
- let h=`<div class="kpis"><div class="kpi"><div class="l">CLASSIFICATION vs GT${pcSel?" · "+esc(CLASS)+" recall":""}</div><div class="v">${pctS(cl.accuracy)}</div><div class="s">${cl.correct}/${cl.n} finished docs with a GT class (no class = miss)</div></div>
-<div class="kpi"><div class="l">EXTRACTION, ALL LABEL TIERS${pcSel?" · "+esc(CLASS):""}</div><div class="v">${num3(ex.mean)}</div><div class="s">${ex.n} scored doc(s)${!pcSel&&sc.extraction.hub_n!=null?" · Hub GT only "+num3(sc.extraction.hub_mean)+" ("+sc.extraction.hub_n+")":""}</div></div>
-<div class="kpi"><div class="l">NEAR-GOLD FIELDS USED (run)</div><div class="v ${sc.near_gold_fields?"warn":""}" style="${sc.near_gold_fields?"color:#e8b93f":""}">${sc.near_gold_fields}</div><div class="s">${(tiers.near_gold||{}).docs||0} doc(s) · interim fields ${sc.interim_fields}${sc.staged_fields?" · staged cut fields "+sc.staged_fields:""}</div></div>
-<div class="kpi"><div class="l">OUTCOME (run)</div><div class="v" style="font-size:13px">${["ship","held","failed","open"].map(k=>`<span class="${OUTC[k][0]}">${Object.values(r.outcomes||{}).reduce((t,v)=>t+(v[k]||0),0)} ${OUTC[k][1]}</span>`).join(" · ")}</div></div></div>`;
- h+=`<p class="secnote">Ground-truth precedence is Hub &gt; interim &gt; near_gold. A document is listed under the lowest tier that filled any of its fields, so a score that leaned on a near-gold label never reads as a Hub-GT score.${r.engine&&r.engine.kind==="mock"||r.engine&&String(r.engine.kind||"").includes("mock")?" <span class='warn'>Mock run: the fake LLM answers from ground truth, so these numbers check wiring, not model quality.</span>":""}${r.replay?" <span class='warn'>Replay: scripted numbers, not results.</span>":""}${String((r.engine||{}).kind||"").startsWith("api-eval")?" API eval: node paths come from each document's stage audit, so nodes that write no audit entry (compile_report, catalog_write, …) are missing from them.":""}</p>`;
- h+=`<h4>PER CLASS${CLASS?" · "+esc(CLASS):""} — click a row to isolate</h4><table class="t"><tr><th>class</th><th class="num">docs</th><th class="num">recall</th><th class="num">precision</th><th class="num">extraction (all tiers)</th><th class="num">scored</th><th class="num">near-gold docs</th><th class="num">archived</th><th class="num">review</th><th class="num">failed</th><th class="num">open</th></tr>`+
-  pcKeys.map(c=>{const x=pcAll[c],sel=CLASS===c;return `<tr class="click${sel?" sel":""}" tabindex="0" data-cls="${esc(c)}"><td>${esc(c)}</td><td class="num">${x.n}</td><td class="num ${x.recall!=null&&x.recall<1?"warn":""}">${pctS(x.recall)}</td><td class="num">${pctS(x.precision)}</td><td class="num">${num3(x.extraction_mean)}</td><td class="num">${x.extraction_n}</td><td class="num ${x.near_gold_docs?"warn":""}">${x.near_gold_docs}</td>`+["ship","held","failed","open"].map(k=>`<td class="num ${x.outcomes[k]&&k!=="ship"?OUTC[k][0]:""}">${x.outcomes[k]}</td>`).join("")+"</tr>"}).join("")+"</table>";
- h+=`<div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start"><div><h4>LABEL TIER (GT source)</h4><table class="t"><tr><th>tier</th><th class="num">docs</th><th class="num">scored</th><th class="num">extraction</th></tr>${tierRows||'<tr><td colspan="4" class="mut">no dataset rows</td></tr>'}</table></div>`;
- const cm=sc.confusion||{},gts=Object.keys(cm),preds=[...new Set(gts.concat(...gts.map(g=>Object.keys(cm[g]))))].sort();
- if(gts.length)h+=`<div><h4>CONFUSION (rows = GT, columns = predicted)</h4><table class="t cm"><tr><th></th>${preds.map(p=>`<th class="num" title="${esc(p)}">${esc(p.slice(0,10))}</th>`).join("")}</tr>`+
-  gts.map(g=>`<tr><td>${esc(g)}</td>${preds.map(p=>{const v=cm[g][p]||0,on=DF.cell&&DF.cell.gt===g&&DF.cell.pred===p;return `<td class="cell click ${on?"on ":""}${v&&g!==p?"bad":v?"ok":"mut"}" tabindex="0" data-cell="${esc(g)}\t${esc(p)}" title="isolate this ground-truth and prediction pair">${v||"·"}</td>`}).join("")}</tr>`).join("")+"</table></div>";
- return h+"</div>"}
-function docsPane(){
- const r=run();if(!r.docs)return '<p class="secnote">This digest predates per-document rows: rebuild it with the current builder.</p>';
- const q=DF.q.toLowerCase();
- const pool=DF.cell?cellDocs():DEBUG?debugDocs():runDocs();
- const rows=pool.filter(d=>(!DF.outcome||d.outcome===DF.outcome)&&(!DF.miss||(d.gt&&d.pred&&d.gt!==d.pred)||d.outcome==="failed")&&(!q||d.id.toLowerCase().includes(q))&&(!DF.cell||(String(d.gt||"")===DF.cell.gt&&recordedPred(d)===DF.cell.pred))&&decisionMatch(d));
- const shown=rows.slice(0,600);
- const keptNote=r.docs_truncated?` · ${r.docs.length} kept, ${r.docs_truncated} left out${r.docs_omitted_healthy?` (${r.docs_omitted_healthy} healthy; problems kept first)`:""}`:"";
- let h=`<div class="filters"><span>${rows.length} of ${pool.length} doc(s)${CLASS?" in "+esc(CLASS):""}${DEBUG?" · "+esc(ISSUE_LABEL[ISSUE]||ISSUE):""}${DF.cell?" · "+esc(DF.cell.gt+" → "+DF.cell.pred):""}${keptNote}</span>
-<label>outcome <select id="fOut"><option value="">all</option>${["ship","held","failed","open"].map(k=>`<option value="${k}"${DF.outcome===k?" selected":""}>${OUTC[k][1]}</option>`).join("")}</select></label>
-<label><input type="checkbox" id="fMiss"${DF.miss?" checked":""}> misclassified or failed only</label>
-<label>id <input id="fQ" value="${esc(DF.q)}" size="16" placeholder="filter"></label>
-<label>decision <input id="fDec" value="${esc(DF.dec)}" size="16" placeholder="stored answer"></label>
-${DF.cell?`<button type="button" class="tab" id="clearCell">clear cell</button>`:""}<span class="mut">click a row to trace its path on the graph</span></div>`;
- h+=`<table class="t"><tr><th>document</th><th>GT</th><th>predicted</th><th>outcome</th><th class="num">extraction</th><th>labels</th><th>review trigger</th><th class="num">s</th><th>path</th>${DEBUG?"<th>why</th>":""}</tr>`+
-  shown.map(d=>{const miss=d.gt&&d.pred&&d.gt!==d.pred,o=OUTC[d.outcome]||["mut",d.outcome];
-   const why=DEBUG&&d.debug&&d.debug.archive?d.debug.archive.why:"";
-   return `<tr class="click${selDoc===d.id?" sel":""}" tabindex="0" data-doc="${esc(d.id)}" title="${esc(d.note||why)}"><td>${esc(d.id)}</td><td>${esc(d.gt||"?")}</td><td class="${miss?"bad":""}">${esc(d.pred||"—")}${miss?" ✗":""}</td><td class="${o[0]}">${esc(o[1])}</td><td class="num">${num3(d.score)}</td><td>${tierBadge(d.labels)}</td><td>${esc(d.review||"")}</td><td class="num">${d.ms==null?"":(d.ms/1000).toFixed(1)}</td><td class="path">${pathHtml(d.path)}</td>${DEBUG?`<td class="why">${esc(why)}</td>`:""}</tr>`}).join("")+"</table>";
- if(rows.length>shown.length)h+=`<p class="secnote">${rows.length-shown.length} more row(s): narrow the filters.</p>`;
- return h}
-function nodesPane(){
- const r=run(),GR=D.graph_reference,no=r.node_outcomes||{};
- const ids=Object.keys(POS).filter(k=>k!=="START"&&k!=="END");
- return `<p class="secnote">Docs = distinct documents that entered the node${DF.cell?" ("+cellScope()+" view)":CLASS?" (class view)":" (run view)"}. The outcome columns, p50 and aborts use the whole run; "classified right" counts run documents with both a GT and a predicted class.</p><table class="t"><tr><th>node</th><th>agent</th><th class="num">docs</th><th class="num">p50 s</th><th class="num">aborts here</th><th class="num">archived</th><th class="num">review</th><th class="num">failed</th><th class="num">open</th><th class="num">classified right</th></tr>`+
-  ids.map(id=>{const o=no[id]||{ship:0,held:0,failed:0,open:0,n:0,class_n:0,class_ok:0};
-   return `<tr class="click${selNode===id?" sel":""}" tabindex="0" data-node="${esc(id)}"><td>${esc(id)}</td><td class="mut">${esc(GR.node_agents[id]||"")}</td><td class="num">${graphNodeVal(id)}</td><td class="num">${((r.node_ms_p50||{})[id]/1000||0).toFixed(1)}</td><td class="num ${(r.aborts_by_last_node||{})[id]?"bad":""}">${(r.aborts_by_last_node||{})[id]||0}</td>`+
-   ["ship","held","failed","open"].map(k=>`<td class="num ${o[k]&&k!=="ship"?OUTC[k][0]:""}">${o[k]}</td>`).join("")+`<td class="num">${o.class_n?o.class_ok+"/"+o.class_n:"—"}</td></tr>`}).join("")+"</table>"}
-function debugPane(){
- if(!hasDebug())return '<p class="secnote">This digest has no per-document trace. Rebuild it with the current builder (sandbox floor does this on refresh).</p>';
- const docs=DEBUG?debugDocs():runDocs().filter(isProblem);
- const label=DEBUG?(ISSUE_LABEL[ISSUE]||ISSUE):"problems";
- let h=(selDoc&&!selNode?'<div id="docPanel"></div>':"")+`<p class="secnote">Failure modes group documents that failed the same way. A mode names the stage to inspect before the next run. It does not edit this run. Each hop still quotes only a stored decision, review cause, status, or an unconditional edge.${run().replay?" <span class='warn'>Replay: scripted numbers, not results.</span>":""}${DEBUG?"":" Turn DEBUG on to isolate a mode on the graph."}</p>`;
- const groups=modeGroups(DEBUG?issueDocs():runDocs().filter(isProblem));
- h+=`<h4>FAILURE MODES · ${esc(label)} — click a row to isolate that mode</h4>`;
- if(!groups.length)h+=`<p class="secnote">No failure mode in this filter.</p>`;
- else h+=`<table class="t"><tr><th class="num">docs</th><th>mode</th><th>prompt stem</th><th>next run</th><th>other runs</th><th>documents</th><th></th></tr>`+groups.map(m=>{const elsew=modeElsewhere(m.id),prompt=promptFor(run(), m.node);
-  const stem=prompt?prompt.agent+" = "+prompt.stem:"none stored";
-  return `<tr class="click${MODE===m.id?" sel":""}" tabindex="0" data-mode="${esc(m.id)}"><td class="num">${m.n}</td><td class="why">${esc(m.label)}</td><td class="why">${esc(stem)}</td><td class="why">${esc(m.lever)}</td><td class="why">${elsew.length?elsew.map(x=>esc(x.name)+" · "+x.n).join("; "):"—"}</td><td>${m.docs.map(esc).join(", ")}</td><td><button type="button" class="tab" data-copy="${esc(m.id)}">copy note</button></td></tr>`}).join("")+"</table>";
- if(MODE){const hist=modeHistory(MODE);
-  h+=`<h4>THIS MODE ACROSS THE DIGEST</h4><table class="t"><tr><th>run</th><th class="num">docs</th><th>prompt stem</th></tr>`+hist.map(row=>{const stem=row.prompt?row.prompt.agent+" = "+row.prompt.stem:"none stored";
-   return `<tr><td>${esc(row.name)}${row.replay?" · replay":""}</td><td class="num">${row.n}</td><td class="why">${esc(stem)}</td></tr>`}).join("")+"</table>"}
- h+=`<div class="kpis"><div class="kpi"><div class="l">${MODE?"THIS MODE":"IN THIS FILTER"} · ${esc(MODE?groups.find(m=>m.id===MODE)?.label||MODE:label)}</div><div class="v">${docs.length}</div><div class="s">${issueDocs().length} in the issue filter · ${runDocs().length} in view</div></div></div>`;
- if(selNode){
-  const groups=arrivalGroups(selNode, docs),looping=docs.filter(d=>((d.debug||{}).loops||[]).some(L=>L.node===selNode));
-  const blocked=docs.filter(d=>d.debug&&d.debug.archive&&!d.debug.archive.reached&&((d.path||[]).includes(selNode)||((d.debug.loops||[]).some(L=>L.node===selNode))));
-  h+=`<h4>WHY DOCUMENTS REACHED ${esc(selNode)}</h4>`;
-  if(!groups.length)h+=`<p class="secnote">${looping.length?"No other node handed a document here. The repeats are on this node.":"No recorded hop into this node for the current filter."}</p>`;
-  else h+=`<table class="t"><tr><th class="num">arrivals</th><th>from</th><th>why</th><th>documents</th></tr>`+groups.map(g=>`<tr class="click" tabindex="0" data-doc="${esc(g.docs[0]||"")}"><td class="num">${g.n}</td><td>${esc(g.from)}</td><td class="why">${esc(g.why)}</td><td>${g.docs.map(esc).join(", ")}</td></tr>`).join("")+"</table>";
-  if(looping.length)h+=`<h4>REPEATS AT ${esc(selNode)}</h4><table class="t"><tr><th>document</th><th>kind</th><th>why</th></tr>`+looping.map(d=>{const L=d.debug.loops.find(x=>x.node===selNode);return `<tr class="click${selDoc===d.id?" sel":""}" tabindex="0" data-doc="${esc(d.id)}"><td>${esc(d.id)}</td><td class="warn">${esc(L.kind)} ×${L.visits}</td><td class="why">${esc(L.why+costText(L.cost))}</td></tr>`}).join("")+"</table>";
-  h+=`<h4>WHY THEY MISSED ARCHIVE</h4>`;
-  if(!blocked.length)h+=`<p class="secnote">Every filtered document that reached ${esc(selNode)} also recorded archive, or none of them reached it.</p>`;
-  else h+=`<table class="t"><tr><th>document</th><th>stopped</th><th>why not archive</th></tr>`+blocked.slice(0,80).map(d=>`<tr class="click${selDoc===d.id?" sel":""}" tabindex="0" data-doc="${esc(d.id)}"><td>${esc(d.id)}</td><td>${esc(d.debug.archive.stopped||"—")}</td><td class="why">${esc(d.debug.archive.why)}</td></tr>`).join("")+"</table>";
-  return h}
- if(selDoc){
-  const d=docs.find(x=>x.id===selDoc)||(run().docs||[]).find(x=>x.id===selDoc);
-  if(d&&d.debug){h+=`<h4>${esc(d.id)} — HOPS</h4><table class="t"><tr><th>from</th><th>to</th><th>why</th></tr>`+(d.debug.hops||[]).map(hop=>hop.gap?`<tr><td colspan="3" class="why">${hop.gap} hop(s) omitted here. The next row does not follow the previous one.</td></tr>`:`<tr><td>${esc(hop.from)}</td><td>${esc(hop.to)}</td><td class="why">${esc(hop.why)}</td></tr>`).join("")+"</table>";
-   if(d.debug.loops&&d.debug.loops.length)h+=`<h4>LOOPS</h4>`+d.debug.loops.map(L=>`<p class="secnote"><span class="warn">${esc(L.node)} ×${L.visits} ${esc(L.kind)}</span> — ${esc(L.why+costText(L.cost))}</p>`).join("");
-   return h}}
- const listed=docs.filter(decisionMatch);
- h+=`<div class="filters"><label>decision <input id="fDec" value="${esc(DF.dec)}" size="18" placeholder="stored answer"></label></div>`;
- h+=`<h4>DOCUMENTS · ${esc(label)} — click a row to trace it</h4><table class="t"><tr><th>document</th><th>issues</th><th>why not archive, or the repeat</th></tr>`+
-  listed.slice(0,200).map(d=>{const g=d.debug||{issues:[],archive:{}};const line=(g.archive&&g.archive.why)||"";
-   return `<tr class="click${selDoc===d.id?" sel":""}" tabindex="0" data-doc="${esc(d.id)}"><td>${esc(d.id)}</td><td>${(g.issues||[]).map(esc).join(" ")}</td><td class="why">${esc(line)}</td></tr>`}).join("")+"</table>";
- if(listed.length>200)h+=`<p class="secnote">${listed.length-200} more: narrow the issue filter.</p>`;
- return h}
-// READS:BEGIN — pure helpers for the DOCUMENT panel: no DOM and no globals but esc(). The floor selftest runs this block under Node.
-// Offsets in digest.debug.reads are Python code points into the WORKING text; a JS string indexes UTF-16, so they are converted once.
-const RD_ORDER=["intake","sorter","reviewer","specialist","judge","arbiter","decisions","jev","other"];
-// Band colours follow the experiment-figures roles (figure_style.py): colour = system, shade = stage.
-const RD_COLORS={intake:"#b4b2a9",                                 // neutral reference
- sorter:"#eb6834",sorter_reviewer:"#f7a98b",                                   // LLM sorter orange (slot 2) and a tint for its reviewer
- judge:"#7fdcb9",completeness_judge:"#7fdcb9",arbiter:"#0f8f62",               // third-system aqua (slot 3) for the extraction verifiers
- "decisions:closed_field_resolver":"#2a78d6","decisions:extraction_gate":"#6aa5ec","decisions:classification":"#1b4f94",   // decision model blue (slot 1)
- jev:"#898781"};                                                    // muted neutral
-const RD_SPECIALIST="#1baf7a",RD_DECISION="#2a78d6",RD_OTHER="#898781",RD_ALPHA="55",RD_MAX_CHARS=600000,RD_OCC_CAP=500;
-function rdGroup(agent,specSet){
- const a=String(agent);
- if(a==="intake")return "intake";
- if(a==="sorter")return "sorter";
- if(a==="sorter_reviewer")return "reviewer";
- if(a==="judge"||a==="completeness_judge")return "judge";
- if(a==="arbiter")return "arbiter";
- if(a.startsWith("decisions:"))return "decisions";
- if(a==="jev")return "jev";
- if(specSet.has(a)||/_specialist$/.test(a))return "specialist";
- return "other"}
-function rdColor(agent,group){return (Object.prototype.hasOwnProperty.call(RD_COLORS,agent)&&RD_COLORS[agent])||(group==="specialist"?RD_SPECIALIST:group==="decisions"?RD_DECISION:RD_OTHER)}
-/** Mix a #rrggbb colour toward black (k<0) or white (k>0) by |k|; used to tell lanes of one agent apart. */
-function rdShade(hex,k){
- const m=/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(hex);if(!m)return hex;
- return "#"+[m[1],m[2],m[3]].map(x=>{const v=parseInt(x,16),t=k<0?0:255,r=Math.round(v+(t-v)*Math.abs(k));return (r<16?"0":"")+r.toString(16)}).join("")}
-/** Shade of a lane = its ordinal among the lanes of its own agent, in the order the agent's calls first appeared (the recorded run order). An agent with one lane keeps its figure-role colour exactly (shade 0), whatever its node; with several, the first lane keeps it and the next ones are lighter steps, so two lanes of one agent never share a swatch while there are at most RD_SHADES.length of them. Past that the steps repeat (the label still tells the lanes apart). A lane that appears later in a live run takes the next step and never recolours the lanes already drawn.
- *  Shade 0 is the role colour from the figure style and can be dimmer than 3:1 on the track (decisions:classification, #1b4f94, is 2.28:1); it is not changed here. Every lightened step is at least 3:1 against the track (#0d141d) for every role colour, and the band text stays at 4.5:1 or better. */
-const RD_SHADES=[0,0.35,0.5,0.65,0.2,0.8];
-const rdLaneShade=ord=>ord>0?RD_SHADES[1+(ord-1)%(RD_SHADES.length-1)]:0;
-/** The node that sets a call apart from the agent's own lane: "" when there is none or it is the agent's own name. */
-const rdLaneNode=(agent,node)=>typeof node==="string"&&node&&node!==String(agent)?node:"";
-/** One lane per (agent, node). JSON.stringify of the pair is unambiguous for any text ("/", "%", quotes, unicode) and never throws: a lone surrogate is written as an escape. */
-const rdLaneKey=(agent,node)=>JSON.stringify([String(agent),rdLaneNode(agent,node)]);
-/** Lanes with their calls, in toggle order: one per (agent, node). A call with no node, or whose node is its own agent's name, is the agent's own lane.
- *  `key` is unambiguous and safe as a Set member or (escaped) attribute value. `full` is "agent · node" (the tooltip); `label` is the agent alone, plus " · node" (`shownNode`) only when the agent has more than one lane in this document, so a lone lane reads as it always did.
- *  `specialists` = agent names the digest saw under a "specialists" graph node. */
-function rdModel(reads,specialists){
- const spec=new Set(specialists||[]),by=new Map(),nOf=new Map();
- ((reads&&Array.isArray(reads.calls)&&reads.calls)||[]).forEach((c,i)=>{
-  const a=String(c.agent),nd=rdLaneNode(a,c.node),key=rdLaneKey(a,nd);
-  if(!by.has(key)){const ord=nOf.get(a)||0;nOf.set(a,ord+1);by.set(key,{key,agent:a,node:nd,full:nd?a+" · "+nd:a,label:a,shownNode:"",ord,group:rdGroup(a,spec),color:"",calls:[]})}
-  const g=by.get(key);
-  g.calls.push({i,n:g.calls.length+1,node:c.node||"",basis:c.basis||"",ranges:Array.isArray(c.ranges)?c.ranges:[],
-   matched:+c.matched||0,request:+c.request||0,skipped:c.skipped||"",unplaced:+c.unplaced||0,approx:c.approx===true})});
- const cmp=(x,y)=>x<y?-1:x>y?1:0;
- const lanes=[...by.values()].sort((x,y)=>RD_ORDER.indexOf(x.group)-RD_ORDER.indexOf(y.group)||cmp(x.agent,y.agent)||cmp(x.node,y.node));
- const per=new Map();lanes.forEach(g=>per.set(g.agent,(per.get(g.agent)||0)+1));
- lanes.forEach(g=>{g.color=rdShade(rdColor(g.agent,g.group),per.get(g.agent)>1?rdLaneShade(g.ord):0);if(per.get(g.agent)>1&&g.node){g.shownNode=g.node;g.label=g.full}});
- return {lanes}}
-/** Notes lanes not seen before in `seen`; a specialist's new lane joins `on`, so a retry lane that appears while the run is live starts painted like its siblings. */
-function rdAdopt(model,seen,on){model.lanes.forEach(g=>{if(!seen.has(g.key)){seen.add(g.key);if(g.group==="specialist")on.add(g.key)}})}
-/** Code point -> UTF-16 index table; map is null when the text has no surrogate pair (offsets already index it). */
-function rdCpMap(text){
- if(!/[\ud800-\udfff]/.test(text))return {len:text.length,map:null};
- const idx=[];
- for(let i=0;i<text.length;i++){idx.push(i);const c=text.charCodeAt(i);
-  if(c>=0xd800&&c<0xdc00&&i+1<text.length){const d=text.charCodeAt(i+1);if(d>=0xdc00&&d<0xe000)i++}}
- idx.push(text.length);return {len:idx.length-1,map:idx}}
-function rdToU16(cp,r){if(!cp||!cp.map)return [r[0],r[1]];const f=x=>cp.map[Math.max(0,Math.min(cp.len,x))];return [f(r[0]),f(r[1])]}
-function rdMerge(rs){
- const a=rs.filter(r=>r&&r[1]>r[0]).map(r=>[r[0],r[1]]).sort((x,y)=>x[0]-y[0]||x[1]-y[1]),out=[];
- for(const r of a){const l=out[out.length-1];if(l&&r[0]<=l[1]){if(r[1]>l[1])l[1]=r[1]}else out.push(r)}
- return out}
-/** True when [s,e) lies inside one range of the merged, sorted list. */
-function rdCovers(m,s,e){
- let lo=0,hi=m.length-1;
- while(lo<=hi){const mid=(lo+hi)>>1;if(m[mid][1]<=s)lo=mid+1;else if(m[mid][0]>s)hi=mid-1;else return e<=m[mid][1]}
- return false}
-/** Lower-case, whitespace-collapsed copy of text with, for each kept unit, the index it came from. */
-function rdNormalize(text){
- const out=[],map=[];let sp=true;
- for(let i=0;i<text.length;i++){
-  const c=text[i];
-  if(/\s/.test(c)){if(!sp){out.push(" ");map.push(i);sp=true}}
-  else{const l=c.toLowerCase();for(let j=0;j<l.length;j++){out.push(l[j]);map.push(i)}sp=false}}
- if(out.length&&out[out.length-1]===" "){out.pop();map.pop()}
- return {norm:out.join(""),map}}
-/** Non-overlapping occurrences of an already normalised needle, as [start,end) in the original text. */
-function rdFind(nt,needle,cap){
- const out=[];if(!needle)return out;let from=0;
- while(out.length<cap){const k=nt.norm.indexOf(needle,from);if(k<0)break;
-  out.push([nt.map[k],nt.map[k+needle.length-1]+1]);from=k+needle.length}
- return out}
-/** True when any occurrence of any leaf — beyond the navigation cap too — is covered by `merged`.
- *  Stops at the first covered occurrence, so a needle repeated past the cap is still judged fully. */
-function rdCoveredAny(nt,leaves,merged){
- if(!nt)return false;
- for(const l of leaves){const n=rdNormalize(l).norm;if(!n)continue;let from=0;
-  for(;;){const k=nt.norm.indexOf(n,from);if(k<0)break;
-   if(rdCovers(merged,nt.map[k],nt.map[k+n.length-1]+1))return true;
-   from=k+n.length}}
- return false}
-function rdLeaves(v,out,depth){
- out=out||[];depth=depth||0;
- if(out.length>=24||depth>4||v==null||typeof v==="boolean")return out;
- if(typeof v==="string"||typeof v==="number"){const s=String(v);if(s.trim())out.push(s)}
- else if(Array.isArray(v))v.forEach(x=>rdLeaves(x,out,depth+1));
- else if(typeof v==="object")Object.keys(v).forEach(k=>rdLeaves(v[k],out,depth+1));
- return out}
-function rdShow(v){return v==null?"":typeof v==="string"?v:typeof v==="object"?JSON.stringify(v):String(v)}
-function rdOccurrences(nt,leaves){
- const occ=[];leaves.forEach(l=>rdFind(nt,rdNormalize(l).norm,RD_OCC_CAP).forEach(r=>occ.push(r)));
- return occ.sort((a,b)=>a[0]-b[0]).slice(0,RD_OCC_CAP)}
-const rdSing=t=>t.length>3&&t.endsWith("s")&&!t.endsWith("ss")?t.slice(0,-1):t;
-/** contracts_specialist and contract both stem to "contract"; used only to ask "did the specialist for this class run". */
-const rdStem=n=>String(n).replace(/_specialist$/,"").split("_").map(rdSing).join("_");
-/** Per-field flags for one document. Everything the flags use is in `a`; `a.cache` keeps the normalised text between repaints. */
-function rdAnalyse(a){
- const hasText=a.hasText!==false&&typeof a.text==="string"&&a.text.length>0;
- const text=a.text||"",cache=a.cache||{};
- if(hasText&&cache.text!==text){cache.text=text;cache.nt=rdNormalize(text);cache.cp=rdCpMap(text)}
- const nt=hasText?cache.nt:null,cp=cache.cp,reads=a.reads,model=rdModel(reads,a.specialists);
- const noReads=!reads||!Array.isArray(reads.calls);
- const lengthMismatch=!noReads&&hasText&&reads.doc_chars>0&&cp.len!==reads.doc_chars;
- /** The digest hashed the stored text against the tag on the kept read records, and the endpoint
-  *  hashed the text it served against the same tag: ranges from another text never paint. */
- const servedHash=typeof a.textHash==="string"?a.textHash:null;
- const digestHash=reads&&typeof reads.text_hash==="string"?reads.text_hash:null;
- const textMismatch=!noReads&&(reads.text_pairing==="different"||(servedHash!==null&&digestHash!==null&&servedHash!==digestHash));
- const spec=model.lanes.filter(g=>g.group==="specialist"),exact=[];let unknown=0;
- if(hasText)spec.forEach(g=>g.calls.forEach(c=>{if(c.basis==="working"&&!c.skipped)c.ranges.forEach(r=>exact.push(rdToU16(cp,r)));else unknown++}));
- const merged=rdMerge(exact),ran=[...new Set(spec.map(g=>g.agent))],cls=a.cls||{},gt=cls.gt,pred=cls.pred;
- const forGt=!gt||ran.some(n=>rdStem(n)===rdStem(gt))||(pred===gt&&ran.length>0);
- const misrouted=!noReads&&!forGt,canJudgeRange=!noReads&&!lengthMismatch&&!textMismatch&&unknown===0;
- /** A capped call (unread gaps merged in) or one with unplaced pieces is only partly measured:
-  *  a definitive "not read" cannot be judged while any specialist call is. */
- const incomplete=!noReads&&spec.some(g=>g.calls.some(c=>c.unplaced>0||c.approx));
- const expected=a.expected||{},extracted=a.extracted||{},names=[];
- // Overlay selection is not an input: the analysis is reused across agent/call toggles and
- // invalidated when the text, the fields, the class pair, the specialist set or the reads change.
- const sig=JSON.stringify([hasText,expected,extracted,cls.gt||null,cls.pred||null,(a.specialists||[]).join(","),
-  reads&&Array.isArray(reads.calls)?JSON.stringify(reads.calls):null,
-  reads&&reads.doc_chars||null,reads&&reads.text_pairing||null,digestHash,servedHash]);
- if(cache.analysis&&cache.analysisSig===sig&&cache.analysisText===text)return cache.analysis;
- Object.keys(expected).concat(Object.keys(extracted)).forEach(k=>{if(!names.includes(k))names.push(k)});
- const rows=names.map(field=>{
-  const ev=expected[field],xv=extracted[field],leaves=rdLeaves(ev);
-  const hasExpected=ev!=null&&ev!=="",hasExtracted=xv!=null&&xv!=="";
-  const occ=hasText&&leaves.length?rdOccurrences(nt,leaves):[];let flag="";
-  if(leaves.length){
-   if(hasText&&!occ.length)flag="not in text";
-   else if(misrouted)flag=ran.length===0&&pred===gt?"no specialist ran":"misrouted";
-   else if(hasText&&canJudgeRange&&!incomplete&&!rdCoveredAny(nt,leaves,merged))flag="not read"}
-  const result=hasExpected&&hasExtracted?(rdNormalize(rdShow(ev)).norm===rdNormalize(rdShow(xv)).norm?"matches":"differs"):hasExpected?"no value":"";
-  return {field,expected:rdShow(ev),extracted:rdShow(xv),hasExpected,hasExtracted,leaves,occ,flag,result}});
- const out={rows,misrouted,ran,unknown,noReads,lengthMismatch,textMismatch,incomplete,hasText,merged};
- cache.analysisSig=sig;cache.analysisText=text;cache.analysis=out;
- return out}
-/** Cut [0,len) at every range boundary in one sweep; each segment lists the layers covering it. Layers are arrays of [start,end). */
-function rdSegments(len,layers){
- const ev=[];
- layers.forEach((rs,k)=>rs.forEach(r=>{const s=Math.max(0,Math.min(len,r[0])),e=Math.max(0,Math.min(len,r[1]));if(e>s){ev.push([s,1,k]);ev.push([e,-1,k])}}));
- ev.sort((a,b)=>a[0]-b[0]);
- const cnt=new Array(layers.length).fill(0),out=[],active=()=>{const r=[];for(let k=0;k<cnt.length;k++)if(cnt[k]>0)r.push(k);return r};
- const push=(s,e,act)=>{const l=out[out.length-1];if(l&&l.e===s&&l.act.length===act.length&&l.act.every((x,i)=>x===act[i]))l.e=e;else out.push({s,e,act})};
- let pos=0,i=0;
- while(i<ev.length){const p=ev[i][0];if(p>pos){push(pos,p,active());pos=p}while(i<ev.length&&ev[i][0]===p){cnt[ev[i][2]]+=ev[i][1];i++}}
- if(pos<len)push(pos,len,active());
- return out}
-/** Escaped HTML for the segments. Layers below colors.length are bands; the next two are "every hit" and "current hit". */
-function rdTextHtml(text,segs,colors){
- const nb=colors.length;let h="";
- for(const g of segs){
-  const raw=esc(text.slice(g.s,g.e));
-  if(!g.act.length){h+=raw;continue}
-  const bands=g.act.filter(k=>k<nb),n=bands.length;
-  const st=n?` style="background:linear-gradient(to bottom,${bands.map((k,j)=>`${colors[k]}${RD_ALPHA} ${(100*j/n).toFixed(2)}% ${(100*(j+1)/n).toFixed(2)}%`).join(",")})"`:"";
-  h+=`<span class="rd-seg${g.act.includes(nb)?" rd-hit":""}${g.act.includes(nb+1)?" rd-cur":""}"${st}>${raw}</span>`}
- return h}
-const rdPct=x=>(x*100).toFixed(3);
-function rdMinimapHtml(model,callOff,on,total,allowPos){
- let h="";
- for(const g of model.lanes){
-  const shown=g.calls.filter(c=>!callOff.has(c.i)),cov=[];let bars="";
-  shown.forEach(c=>{
-   const raw=c.basis!=="working";
-   c.ranges.forEach(r=>{
-    if(!raw&&!c.skipped)cov.push(r);
-    if(allowPos&&total>0&&r[1]>r[0]){const l=Math.max(0,r[0])/total,w=(Math.min(total,r[1])-Math.max(0,r[0]))/total;
-     bars+=`<i class="mm-r" style="left:${rdPct(l)}%;width:${rdPct(Math.max(0,w))}%;${raw?`background:transparent;border:1px dashed ${g.color}`:`background:${g.color}`}"></i>`}})});
-  const m=rdMerge(cov),chars=m.reduce((t,r)=>t+r[1]-r[0],0);
-  const label=`${g.full}: ${g.calls.length} call${g.calls.length===1?"":"s"}, `+(total>0?`${Math.round(100*chars/total)}% of ${total.toLocaleString("en-US")} characters in exact ranges`:"document length unknown");
-  h+=`<div class="mm-lane${on.has(g.key)?"":" off"}" role="img" aria-label="${esc(label)}" title="${esc(label)}"><span class="mm-name"><i class="sw" style="background:${g.color}"></i><span class="mm-ag">${esc(g.agent)}</span>${g.shownNode?`<span class="mm-nd"> · ${esc(g.shownNode)}</span>`:""}</span><span class="mm-track">${bars}</span></div>`}
- return h}
-function rdCallTag(c){return c.skipped?`skipped: ${c.skipped}`:c.basis==="raw"?"raw":c.basis!=="working"?"basis ?":""}
-function rdTogglesHtml(model,on,callOff){
- let h="";
- for(const g of model.lanes){
-  const sole=g.calls.length===1?g.calls[0]:null,tag=sole?rdCallTag(sole):"";
-  h+=`<span class="rd-agent"><button type="button" data-rd="agent" data-lane="${esc(g.key)}" data-agent="${esc(g.agent)}" aria-pressed="${on.has(g.key)}" title="Paint ${esc(g.full)}'s reads on the text (${g.calls.length} call${g.calls.length===1?"":"s"})"><i class="sw" style="background:${g.color}"></i>${esc(g.label)}${g.calls.length>1?` ×${g.calls.length}`:""}${tag?` <small class="mut">${esc(tag)}</small>`:""}</button>`;
-  if(g.calls.length>1)h+=`<span class="rd-calls">`+g.calls.map(c=>{const t=rdCallTag(c);
-   return `<button type="button" data-rd="call" data-lane="${esc(g.key)}" data-agent="${esc(g.agent)}" data-i="${c.i}" aria-pressed="${!callOff.has(c.i)}" title="${esc(g.full)} call ${c.n}${t?" ("+esc(t)+")":""}">#${c.n}${t?` <small class="mut">${esc(t)}</small>`:""}</button>`}).join("")+`</span>`;
-  h+=`</span>`}
- return h}
-const RD_FLAG_TITLE={"not read":"The value occurs in the working text, but in no range a specialist read (every specialist call counts, retries included; withheld while a specialist call is only partly measured).",
- "misrouted":"No specialist for this document's true class ran, so no field was extracted for it.",
- "no specialist ran":"The document was classified correctly, but no specialist ran for it, so no field was extracted.",
- "not in text":"The value does not occur in the working text at all (a label or OCR difference, or a rewritten text)."};const rdTrunc=(s,n)=>s.length>n?s.slice(0,n-1)+"…":s;
-/** The whole panel as escaped HTML. `v` is plain data (see rdView in the glue); nothing in it is trusted. */
-/** The field table, shared by the text pane and the text-less layout. `occ` is the selected field's occurrence list. */
-function rdFieldsHtml(an,v,occ){
- if(an&&an.rows.length){
-  let h=`<table class="t rd-ft"><tr><th>field</th><th>expected</th><th>extracted</th><th>flag</th></tr>`+an.rows.slice(0,300).map(r=>{
-   const sel=v.field===r.field,k=sel&&occ.length?` <small class="mut">${(((v.hit||0)%occ.length)+occ.length)%occ.length+1} of ${occ.length}</small>`:r.occ.length?` <small class="mut">×${r.occ.length}</small>`:"";
-   const fl=r.flag?`<span class="rd-flag rd-${r.flag.replace(/ /g,"-")}" title="${esc(RD_FLAG_TITLE[r.flag])}">${esc(r.flag)}</span>`:"";
-   return `<tr data-f="${esc(r.field)}"${sel?' class="sel"':""}><td><button type="button" class="rd-go" data-rd="field" data-f="${esc(r.field)}" title="Scroll to this value in the text">${esc(r.field)}</button></td><td class="rd-v" title="${esc(r.expected)}">${esc(rdTrunc(r.expected,60))}${k}</td><td class="rd-v" title="${esc(r.extracted)}">${esc(rdTrunc(r.extracted,60))}${r.result?` <small class="${r.result==="matches"?"ok":"warn"}">${r.result}</small>`:""}</td><td>${fl}</td></tr>`}).join("")+`</table>`;
-  h+=`<p class="secnote">Flags are computed here from the stored text and ranges: <b>not read</b>, <b>misrouted</b>, <b>no specialist ran</b>, <b>not in text</b>. "matches" and "differs" compare the strings only (whitespace and case ignored); they are not the Dojo score.`+(an.unknown?` ${an.unknown} specialist call${an.unknown===1?"":"s"} ha${an.unknown===1?"s":"ve"} no exact range (raw basis or size skip), so <b>not read</b> is not claimed.`:"")+(an.incomplete?` A specialist call was only partly measured (unplaced pieces or a capped range list), so <b>not read</b> is not claimed.`:"")+(an.noReads?" No reads were recorded, so only <b>not in text</b> can be judged.":"")+(an.hasText?"":" No working text is available, so <b>not in text</b> and <b>not read</b> cannot be judged.")+`</p>`;
-  return h}
- if(an)return `<p class="secnote">The dataset row has no expected fields and the item stored no extraction.</p>`;
- return ""}
-function rdPanelHtml(v){
- const data=v.status==="ok"&&v.data?v.data:null,reads=v.reads,model=rdModel(reads,v.specialists);
- const on=new Set(v.on||[]),callOff=new Set((v.callOff||[]).map(Number)),cls=v.cls||{},cache=v.cache||{};
- const working=data&&typeof data.working==="string"?data.working:null,original=data&&typeof data.original==="string"?data.original:null;
- const useOrig=original!==null&&(!!v.original||working===null),text=useOrig?original:working;
- const an=data?rdAnalyse({text:working||"",hasText:working!==null,expected:data.expected,extracted:data.extracted,reads,cls,
-  specialists:v.specialists,textHash:data.text_hash,cache}):null;
- const total=an&&an.hasText?cache.cp.len:(reads&&reads.doc_chars>0?reads.doc_chars:0);   // loaded working text wins; doc_chars only scales a text-less map
- const pairingOff=!(!reads||!Array.isArray(reads.calls))&&reads.text_pairing==="different";
- const bandsOff=pairingOff||(an&&an.textMismatch);
- let h=`<div class="rd"><div class="rd-head"><b>DOCUMENT</b><span>${esc(v.id)}</span>`;
- if(cls.gt||cls.pred)h+=`<span class="mut">class ${esc(cls.gt||"?")} → ${esc(cls.pred||"—")}</span>`;
- if(total>0)h+=`<span class="mut">${total.toLocaleString("en-US")} characters</span>`;
- if(data&&data.rewritten)h+=`<span class="badge near_gold" title="The working text differs from the dataset row's text beyond whitespace at the ends. Read ranges index the working text.">rewritten${typeof data.overlap==="number"?" · "+Math.round(data.overlap*100)+"% verbatim":""}</span>`;
- if(data)h+=`<span class="rd-view"><button type="button" data-rd="view" data-view="working" aria-pressed="${!useOrig}"${working===null?" disabled":""}>Working</button><button type="button" data-rd="view" data-view="original" aria-pressed="${useOrig}"${original===null?" disabled":""}>Original</button></span>`;
- h+=`</div>`;
- if(v.status==="loading")h+=`<p class="secnote">Loading the document text…</p>`;
- else if(!data)h+=`<p class="secnote"><span class="warn">Text unavailable</span> — ${esc(v.reason||"no reason recorded")}. The read ranges below come from the digest and still show where each agent looked.${v.status==="unavailable"&&v.retry?` <button type="button" data-rd="retry">retry</button>`:""}</p>`;
- else if(text===null)h+=`<p class="secnote"><span class="warn">Text unavailable</span> — the run store holds no text for this document.</p>`;
- if(!reads||!Array.isArray(reads.calls))h+=`<p class="secnote">Read ranges: not recorded for this run.</p>`;
- else if(!model.lanes.length)h+=`<p class="secnote">Read ranges: this document has no recorded agent call.</p>`;
- if(bandsOff)h+=`<p class="secnote"><span class="warn">Bands withheld.</span> The read ranges are from a different text than the one stored or served (a resumed run rewrote it, possibly to the same length), so they would not line up.</p>`;
- else if(an&&an.lengthMismatch)h+=`<p class="secnote"><span class="warn">Bands withheld.</span> The served working text has ${cache.cp.len.toLocaleString("en-US")} characters but the run recorded a working text of ${reads.doc_chars.toLocaleString("en-US")} characters; its ranges would not line up.</p>`;
- if(model.lanes.length){
-  h+=`<div class="rd-tog" role="group" aria-label="Agents, and the nodes they ran at, whose reads are painted on the text">${rdTogglesHtml(model,on,callOff)}</div>`;
-  h+=`<div class="rd-mm">${rdMinimapHtml(model,callOff,on,total,!(bandsOff||(an&&an.lengthMismatch)))}</div>`;
-  if(model.lanes.some(g=>g.calls.some(c=>c.basis!=="working")))h+=`<p class="secnote">Dashed bars (raw): calls made before intake finished, matched against the row's raw text. They are not painted on the working text.</p>`}
- if(text!==null){
-  const rowFor=an&&v.field!=null?an.rows.find(r=>r.field===v.field):null;
-  let occ=[];
-  if(rowFor&&!useOrig)occ=rowFor.occ;
-  else if(rowFor&&useOrig){if(cache.origText!==original){cache.origText=original;cache.origNt=rdNormalize(original)}occ=rdOccurrences(cache.origNt,rowFor.leaves)}
-  const cur=occ.length?occ[((v.hit||0)%occ.length+occ.length)%occ.length]:null;
-  const shown=text.slice(0,RD_MAX_CHARS),layers=[],colors=[];
-  if(!useOrig&&an&&!an.lengthMismatch&&!an.textMismatch)for(const g of model.lanes){
-   if(!on.has(g.key))continue;
-   const rs=[];g.calls.forEach(c=>{if(!callOff.has(c.i)&&c.basis==="working"&&!c.skipped)c.ranges.forEach(r=>rs.push(rdToU16(cache.cp,r)))});
-   layers.push(rdMerge(rs));colors.push(g.color)}
-  layers.push(occ);layers.push(cur?[cur]:[]);
-  const segs=rdSegments(shown.length,layers);
-  h+=`<div class="rd-main"><div><div id="rdText" class="rd-text" tabindex="0" role="region" aria-label="${useOrig?"Original":"Working"} text of ${esc(v.id)}">${rdTextHtml(shown,segs,colors)}</div>`;
-  if(text.length>RD_MAX_CHARS)h+=`<p class="secnote">Showing the first ${RD_MAX_CHARS.toLocaleString("en-US")} of ${text.length.toLocaleString("en-US")} characters.</p>`;
-  if(useOrig)h+=`<p class="secnote">Original row text. Read ranges index the working text, so no bands are drawn here.</p>`;
-  h+=`</div><div class="rd-fields">${rdFieldsHtml(an,v,occ)}</div></div>`}
- else if(data)h+=`<div class="rd-fields">${rdFieldsHtml(an,v,[])}</div>`;
- return h+`</div>`}
-// READS:END
-// ── DOCUMENT panel glue: the only part that touches the DOM, fetch and the selected run ──
-const DOCV={key:"",status:"idle",reason:"",retry:false,data:null,on:new Set(),seen:new Set(),callOff:new Set(),original:false,field:null,hit:0,cache:{},scroll:0,jump:false,epoch:0,scrollReset:false,fetchedFor:null};
-/** Agents that are specialists by the digest's own data: those observed under a graph node labelled "specialists …". Names ending _specialist are caught in rdGroup. */
-function rdSpecialistNames(){
- const out=new Set(),na=D.graph_reference.node_agents||{},seen=run().node_agents||{};
- for(const [node,label] of Object.entries(na))if(/^specialists/.test(String(label)))for(const a of Object.keys(seen[node]||{}))out.add(a);
- return [...out]}
-const rdObj=x=>x&&typeof x==="object"&&!Array.isArray(x)?x:{};
-const rdStr=x=>typeof x==="string"?x:null;
-/** Treat the endpoint's answer as untrusted: keep only the shapes the panel reads. */
-function rdCleanDoc(x){
- if(!x||typeof x!=="object"||Array.isArray(x))return null;
- const c=rdObj(x.class);
- return {working:rdStr(x.working),original:rdStr(x.original),expected:rdObj(x.expected),extracted:rdObj(x.extracted),
-  class:{gt:rdStr(c.gt),pred:rdStr(c.pred)},rewritten:x.rewritten===true,overlap:typeof x.overlap==="number"&&isFinite(x.overlap)?x.overlap:null,
-  text_hash:rdStr(x.text_hash)}}
-function rdFetch(d){
- const why=!LIVE?"no floor server: this page is a file or a static copy, so the document text cannot be fetched"
-  :holdLive?"this is an imported digest, and text is only served for the live run store"
-  :run().replay?"a replay run has no recorded document text":"";
- if(why){DOCV.status="unavailable";DOCV.reason=why;DOCV.retry=false;return}
- DOCV.status="loading";DOCV.retry=false;
- const key=DOCV.key,epoch=DOCV.epoch,fail=(msg)=>{if(DOCV.key!==key||DOCV.epoch!==epoch)return;DOCV.status="unavailable";DOCV.retry=true;DOCV.reason=msg;paintDocPanel()};
- fetch("/api/floor/doc?run="+encodeURIComponent(runKey(run()))+"&doc="+encodeURIComponent(d.id),{cache:"no-store"})
-  .then(res=>{if(!res.ok)throw new Error(res.status===404?"the floor server has no recorded text for this run or document (HTTP 404)":"the floor server answered HTTP "+res.status);return res.json()})
-  .then(raw=>{if(DOCV.key!==key||DOCV.epoch!==epoch)return;const data=rdCleanDoc(raw);if(!data){fail("the floor server sent an unreadable answer");return}
-   DOCV.data=data;DOCV.status="ok";paintDocPanel()})
-  .catch(err=>fail(err instanceof TypeError?"the floor server did not answer":String(err&&err.message||err)))}
-function rdEnsure(d){
- const key=runKey(run())+"\u0000"+d.id+"\u0000"+(holdLive?"snapshot":"live");
- const reads=(d.debug&&d.debug.reads)||null;
- const storeHash=reads&&typeof reads.text_hash==="string"?reads.text_hash:null;
- const served=DOCV.data&&typeof DOCV.data.text_hash==="string"?DOCV.data.text_hash:null;
- if(DOCV.key===key&&served&&storeHash&&served!==storeHash&&DOCV.fetchedFor!==storeHash){
-  // The run store rewrote this document's text after the digest read it: one refetch per digest
-  // generation. A mismatch that survives it (the digest has not rebuilt yet) keeps the response
-  // with its bands withheld instead of refetching the same text on every repaint.
-  DOCV.fetchedFor=storeHash;
-  DOCV.status="idle";DOCV.data=null;DOCV.cache={};DOCV.scroll=0}
- if(DOCV.key!==key){
-  Object.assign(DOCV,{key,status:"idle",reason:"",retry:false,data:null,callOff:new Set(),original:false,field:null,hit:0,cache:{},scroll:0,jump:false,fetchedFor:storeHash});
-  DOCV.epoch++;
-  DOCV.on=new Set();DOCV.seen=new Set();
-  document.getElementById("pane").scrollTop=0}
- rdAdopt(rdModel(d.debug&&d.debug.reads,rdSpecialistNames()),DOCV.seen,DOCV.on);
- if(DOCV.status==="idle")rdFetch(d)}
-function rdView(d){
- const data=DOCV.data,c=(data&&data.class)||{};
- return {id:d.id,reads:(d.debug&&d.debug.reads)||null,cls:{gt:c.gt||d.gt||null,pred:c.pred||d.pred||null},specialists:rdSpecialistNames(),
-  status:DOCV.status,reason:DOCV.reason,retry:DOCV.retry,data,on:[...DOCV.on],callOff:[...DOCV.callOff],original:DOCV.original,field:DOCV.field,hit:DOCV.hit,cache:DOCV.cache}}
-/** Fill #docPanel (DEBUG tab, one document selected). Keeps the text pane's scroll unless a field was just clicked. */
-function paintDocPanel(){
- const el=document.getElementById("docPanel");if(!el)return;
- const d=selDoc&&(run().docs||[]).find(x=>x.id===selDoc);
- if(!d){el.innerHTML="";return}
- rdEnsure(d);
- const old=document.getElementById("rdText");if(old&&!DOCV.scrollReset)DOCV.scroll=old.scrollTop;
- el.innerHTML=rdPanelHtml(rdView(d));
- const tx=document.getElementById("rdText");
- if(tx){const cur=DOCV.jump?tx.querySelector(".rd-cur"):null;
-  if(cur){const a=cur.getBoundingClientRect().top-tx.getBoundingClientRect().top;tx.scrollTop=Math.max(0,tx.scrollTop+a-tx.clientHeight/3)}
-  else tx.scrollTop=DOCV.scroll;
-  DOCV.jump=false}
- DOCV.scrollReset=false}
-function rdAct(b){
- const k=b.dataset.rd,a=b.dataset.lane,i=b.dataset.i,view=b.dataset.view,f=b.dataset.f;
- if(k==="agent"){if(DOCV.on.has(a))DOCV.on.delete(a);else DOCV.on.add(a)}
- else if(k==="call"){const n=Number(i);if(DOCV.callOff.has(n))DOCV.callOff.delete(n);else DOCV.callOff.add(n)}
- else if(k==="view"){DOCV.original=view==="original";DOCV.scroll=0;DOCV.hit=0;DOCV.scrollReset=true}
- else if(k==="field"){if(DOCV.field===f)DOCV.hit++;else{DOCV.field=f;DOCV.hit=0}DOCV.jump=true}
- else if(k==="retry"){DOCV.status="idle";DOCV.cache={}}
- paintDocPanel();
- const n=[...document.querySelectorAll("#docPanel [data-rd]")].find(x=>x.dataset.rd===k&&x.dataset.lane===a&&x.dataset.i===i&&x.dataset.view===view&&x.dataset.f===f);
- if(n)n.focus()}
-// every panel control is a native <button>, so Enter and Space reach it through the browser (the keyboard handler below skips buttons)
-document.getElementById("pane").addEventListener("click",e=>{
- if(!selDoc||!e.target.closest||!e.target.closest("#docPanel"))return;
- let b=e.target.closest("[data-rd]");
- if(!b){const row=e.target.closest("tr[data-f]");b=row&&row.querySelector('[data-rd="field"]')}
- if(b)rdAct(b)});
-/** Repaint the drawer's active tab and wire its rows; keeps the pane's scroll position. */
-function renderPane(){
- const pane=document.getElementById("pane");if(!document.getElementById("drawer").classList.contains("open"))return;
- const top=pane.scrollTop,f=document.activeElement&&document.activeElement.id;
- pane.innerHTML=TAB==="docs"?docsPane():TAB==="nodes"?nodesPane():TAB==="debug"?debugPane():scoresPane();
- pane.scrollTop=top;
- paintDocPanel();
- document.getElementById("tabHint").textContent=run().name+(CLASS?" · "+CLASS:"");
- pane.querySelectorAll("tr[data-mode]").forEach(el=>el.onclick=()=>{MODE=MODE===el.dataset.mode?null:el.dataset.mode;if(MODE)DEBUG=true;selDoc=null;selNode=null;menus();render()});
- pane.querySelectorAll("tr[data-doc]").forEach(el=>el.onclick=()=>pickDoc(el.dataset.doc));
- pane.querySelectorAll("tr[data-cls]").forEach(el=>el.onclick=()=>pickClass(el.dataset.cls));
- pane.querySelectorAll("tr[data-node]").forEach(el=>el.onclick=()=>{selNode=selNode===el.dataset.node?null:el.dataset.node;selDoc=null;render()});
- const fo=document.getElementById("fOut"),fm=document.getElementById("fMiss"),fq=document.getElementById("fQ"),fd=document.getElementById("fDec");
- if(fo)fo.onchange=()=>{DF.outcome=fo.value;renderPane()};
- if(fm)fm.onchange=()=>{DF.miss=fm.checked;renderPane()};
- if(fq){fq.oninput=()=>{DF.q=fq.value;renderPane()};if(f==="fQ"){fq.focus();fq.setSelectionRange(fq.value.length,fq.value.length)}}
- if(fd){fd.oninput=()=>{DF.dec=fd.value;renderPane()};if(f==="fDec"){fd.focus();fd.setSelectionRange(fd.value.length,fd.value.length)}}
- const clear=document.getElementById("clearCell");
- if(clear)clear.onclick=()=>{DF.cell=null;render()};
- pane.querySelectorAll("td[data-cell]").forEach(el=>el.onclick=()=>{
-  const raw=el.getAttribute("data-cell")||"",i=raw.indexOf("\t");if(i<0)return;
-  const gt=raw.slice(0,i),pred=raw.slice(i+1);
-  DF.cell=DF.cell&&DF.cell.gt===gt&&DF.cell.pred===pred?null:{gt,pred};render()});
- pane.querySelectorAll("button[data-copy]").forEach(el=>el.onclick=(ev)=>{
-  ev.stopPropagation();
-  const m=modeGroups().find(x=>x.id===el.getAttribute("data-copy"));if(!m)return;
-  const text=modeNote(m,m.n,m.docs);
-  const mark=ok=>{el.textContent=ok?"copied":"copy failed"};
-  const fallback=()=>{const ta=document.createElement("textarea");ta.value=text;ta.readOnly=true;ta.style.position="fixed";ta.style.left="-1000px";document.body.appendChild(ta);ta.select();let ok=false;try{ok=document.execCommand("copy")}catch(err){ok=false}ta.remove();mark(ok)};
-  const clip=navigator.clipboard;
-  if(clip&&clip.writeText)clip.writeText(text).then(()=>mark(true),fallback);else fallback()})}
-document.getElementById("exp").onclick=floorDownload;
-document.getElementById("imp").onclick=()=>document.getElementById("impFile").click();
-document.getElementById("impFile").onchange=()=>{
- const input=document.getElementById("impFile"),f=input.files&&input.files[0];input.value="";if(!f)return;
- const reader=new FileReader();
- reader.onload=()=>floorShareText(String(reader.result||""));
- reader.onerror=()=>paintShare("read failed");
- reader.readAsText(f)};
-document.getElementById("live").onclick=()=>{floorResumeLive()};
-document.getElementById("dbg").onclick=()=>{
- DEBUG=!DEBUG;
- if(DEBUG){TAB="debug";const dr=document.getElementById("drawer");if(!dr.classList.contains("open"))document.getElementById("drawerTog").click()}
- else if(TAB==="debug")TAB="docs";
- MODE=null;selNode=null;selDoc=null;
- menus();render()};
-document.querySelectorAll(".tab[data-t]").forEach(b=>b.onclick=()=>{TAB=b.dataset.t;document.querySelectorAll(".tab[data-t]").forEach(x=>{x.classList.toggle("sel",x===b);x.setAttribute("aria-selected",String(x===b))});
- const dr=document.getElementById("drawer");if(!dr.classList.contains("open"))document.getElementById("drawerTog").click();else renderPane()});
-document.getElementById("drawerTog").onclick=()=>{const dr=document.getElementById("drawer"),open=!dr.classList.contains("open");dr.classList.toggle("open",open);
- document.getElementById("pane").style.display=open?"":"none";const t=document.getElementById("drawerTog");t.textContent=open?"hide ▾":"show ▴";t.setAttribute("aria-expanded",String(open));if(open)renderPane()};
 window.onerror=(m)=>{document.getElementById("mode").textContent="JS ERROR: "+m};
 menus();render();
-// Keyboard: Enter/Space activates a run, class, node or zoom control like a click.
-// menus()/render() rebuild those elements, so focus moves to the rebuilt one.
-document.addEventListener("keydown",e=>{
- if(e.key!=="Enter"&&e.key!==" ")return;
- if(e.target.closest&&e.target.closest("button,input,textarea,select"))return;
- const cell=e.target.closest&&e.target.closest("td[data-cell]");if(cell){e.preventDefault();cell.click();return}
- const row=e.target.closest&&e.target.closest("tr.click");if(row){e.preventDefault();const k=row.dataset.mode?"mode":row.dataset.doc?"doc":row.dataset.cls?"cls":"node",v=row.dataset[k];row.click();const n=document.querySelector(`tr[data-${k}="${CSS.escape(v)}"]`);if(n)n.focus();return}
- const t=e.target.closest&&e.target.closest(".run,.mode,.issue,.cls,.node,#zoomctl>div,#dbg");if(!t)return;
- e.preventDefault();
- const sel=t.id?`#${t.id}`:t.classList.contains("run")?`.run[data-i="${t.dataset.i}"]`:
-  t.classList.contains("mode")?`.mode[data-mode="${CSS.escape(t.dataset.mode)}"]`:
-  t.classList.contains("issue")?`.issue[data-issue="${CSS.escape(t.dataset.issue)}"]`:
-  t.classList.contains("cls")?`.cls[data-c="${CSS.escape(t.dataset.c)}"]`:`.node[data-k="${CSS.escape(t.dataset.k)}"]`;
- t.click();const n=document.querySelector(sel);if(n)n.focus()});
 vp.addEventListener("click",e=>{
  if(moved>4)return;
  const nd=e.target.closest(".node");
- if(nd&&nd.dataset.k&&nd.dataset.k!=="START"&&nd.dataset.k!=="END"){selNode=(selNode===nd.dataset.k)?null:nd.dataset.k;selDoc=null;render();return}
+ if(nd&&nd.dataset.k&&nd.dataset.k!=="START"&&nd.dataset.k!=="END"){selNode=(selNode===nd.dataset.k)?null:nd.dataset.k;render();return}
  if(e.target.closest(".chip,#hud,#zoomctl"))return;
- if(selNode||selDoc){selNode=null;selDoc=null;render()}  // click empty space: clear edge highlight only; class route stays lit
+ if(selNode){selNode=null;render()}  // click empty space: clear edge highlight only; class route stays lit
 });
 let tx=10,ty=40,z=.55,drag=null; // placeholder-anchor
 function apply(){world.style.transform=`translate(${tx}px,${ty}px) scale(${z})`}
 /** Clamp the scale to 0.2–2.5, keeping the viewport point (cx, cy) fixed. */
-function zoom(nz,cx,cy){nz=Math.max(.2,Math.min(2.5,nz));cx=cx??vp.clientWidth/2;cy=cy??vp.clientHeight/2;const wx=(cx-tx)/z,wy=(cy-ty)/z;tx=cx-wx*nz;ty=cy-wy*nz;z=nz;userView=true;apply()}
+function zoom(nz,cx,cy){nz=Math.max(.2,Math.min(2.5,nz));cx=cx??vp.clientWidth/2;cy=cy??vp.clientHeight/2;const wx=(cx-tx)/z,wy=(cy-ty)/z;tx=cx-wx*nz;ty=cy-wy*nz;z=nz;apply()}
 apply();
-addEventListener("keydown",e=>{const st=150;if(e.key.startsWith("Arrow"))userView=true;if(e.key=="ArrowLeft")tx+=st;if(e.key=="ArrowRight")tx-=st;if(e.key=="ArrowUp")ty+=st;if(e.key=="ArrowDown")ty-=st;
+addEventListener("keydown",e=>{const st=150;if(e.key=="ArrowLeft")tx+=st;if(e.key=="ArrowRight")tx-=st;if(e.key=="ArrowUp")ty+=st;if(e.key=="ArrowDown")ty-=st;
  if(e.key=="+")zoom(z*1.25);if(e.key=="-"||e.key=="_")zoom(z/1.25);
  if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","+","-","_"].includes(e.key)){e.preventDefault();apply()}});
 vp.addEventListener("wheel",e=>{e.preventDefault();const r=vp.getBoundingClientRect();zoom(z*(e.deltaY<0?1.12:.89),e.clientX-r.left,e.clientY-r.top)},{passive:false});
 vp.addEventListener("mousedown",e=>{drag={x:e.clientX,y:e.clientY,tx,ty};moved=0});
-addEventListener("mousemove",ev=>{if(!drag)return;const dx=ev.clientX-drag.x,dy=ev.clientY-drag.y;moved=Math.max(moved,Math.abs(dx)+Math.abs(dy));if(moved>4){tx=drag.tx+dx;ty=drag.ty+dy;userView=true;apply()}});
+addEventListener("mousemove",ev=>{if(!drag)return;const dx=ev.clientX-drag.x,dy=ev.clientY-drag.y;moved=Math.max(moved,Math.abs(dx)+Math.abs(dy));if(moved>4){tx=drag.tx+dx;ty=drag.ty+dy;apply()}});
 addEventListener("mouseup",()=>{drag=null;setTimeout(()=>moved=0,0)});
 addEventListener("blur",()=>{drag=null;moved=0});
 document.getElementById("zin").onclick=()=>zoom(z*1.25);document.getElementById("zout").onclick=()=>zoom(z/1.25);
-// fit-to-viewport at load, too: every node's figures are in frame from the first paint
-// a zero-size viewport (hidden or collapsed pane) would set zoom 0 and keep the graph invisible: skip it and refit once there is room.
-// userView: the user zoomed or panned since the last fit, so a viewport resize keeps their view instead of refitting.
-let fitOk=false,userView=false;
-/** Bounding box of every drawn box (nodes, START/END, the audit box), in world pixels. */
-function contentBox(){let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;const add=(x,y,w,h)=>{x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x+w);y1=Math.max(y1,y+h)};
- for(const [k,xy] of Object.entries(POS))add(xy[0],xy[1]-14,k==="START"||k==="END"?110:NB.w,NB.h+14);
- if(Object.keys(D.graph_reference.audit_events||{}).length)add(1560,1120,NB.w,NB.h+30);
- return x0<x1?{x0,y0,x1,y1}:{x0:0,y0:0,x1:W,y1:H}}
-// fit the drawn graph, not the fixed 2200x1400 canvas: the old fit left most of the pane empty and the node text unreadably small
-const fitGraph=()=>{if(!vp.clientWidth||!vp.clientHeight)return;const b=contentBox(),P=24,bw=b.x1-b.x0,bh=b.y1-b.y0;
- z=Math.max(.2,Math.min(1.4,Math.min((vp.clientWidth-2*P)/bw,(vp.clientHeight-2*P)/bh)));
- tx=(vp.clientWidth-bw*z)/2-b.x0*z;ty=(vp.clientHeight-bh*z)/2-b.y0*z;apply();fitOk=true;userView=false};
-document.getElementById("zfit").onclick=fitGraph;fitGraph();
-if(window.ResizeObserver)new ResizeObserver(()=>{if(!fitOk||!userView)fitGraph()}).observe(vp);
-// ── Shareable digest (the viewer contract, not the raw run logs) ──
-function shareFocus(){return {run:runKey(run()),class:CLASS,debug:DEBUG?1:0,issue:ISSUE,mode:MODE,doc:selDoc,node:selNode,tab:TAB,filters:{...DF,cell:DF.cell?{...DF.cell}:null}}}
-function floorExportObject(){
- return {mailroom_floor_export:1,exported_utc:new Date().toISOString().replace(/\.\d{3}Z$/,"Z"),focus:shareFocus(),digest:D}}
-function usableDigest(d){
- const object=x=>!!x&&typeof x==="object"&&!Array.isArray(x);
- return !!(d&&typeof d==="object"&&!Array.isArray(d)&&Array.isArray(d.runs)&&d.runs.length
-  &&d.runs.every(r=>object(r)&&typeof r.name==="string"&&r.name
-    &&(r.id===undefined||(typeof r.id==="string"&&r.id))
-    &&(r.docs===undefined||(Array.isArray(r.docs)&&r.docs.every(x=>object(x)&&typeof x.id==="string")))
-    &&(r.node_models===undefined||(object(r.node_models)&&Object.values(r.node_models).every(models=>Array.isArray(models)&&models.every(m=>typeof m==="string"))))
-    &&["engine","per_class","node_fires","edge_fires","node_agents","node_ms_p50","aborts_by_last_node","outcomes","tokens"].every(k=>object(r[k])))
-  &&d.graph_reference&&typeof d.graph_reference==="object"&&Array.isArray(d.graph_reference.edges)
-  &&object(d.graph_reference.node_agents)&&d.graph_reference.edges.every(e=>Array.isArray(e)&&e.length===2&&e.every(n=>typeof n==="string"))
-  &&Array.isArray(d.classes)&&d.classes.every(c=>typeof c==="string")&&typeof d.generated_utc==="string"&&d.generated_utc)}
-function readShare(obj){
- if(!obj||typeof obj!=="object"||Array.isArray(obj))return null;
- if(Object.prototype.hasOwnProperty.call(obj,"mailroom_floor_export")){
-  if(obj.mailroom_floor_export!==1||!usableDigest(obj.digest))return null;
-  return {digest:obj.digest,focus:obj.focus&&typeof obj.focus==="object"?obj.focus:null}}
- if(usableDigest(obj))return {digest:obj,focus:null};
- return null}
-function paintShare(msg){
- const el=document.getElementById("share"),live=document.getElementById("live");
- const snap=holdLive?"SNAPSHOT":"";
- el.textContent=!msg||msg===snap?snap:(snap?msg+" · "+snap:msg);
- live.hidden=!holdLive;live.classList.toggle("on",holdLive)}
-function applyShareFocus(focus, keepFilters=false){
- let i=-1;D.runs.forEach((r,n)=>{if(r.state==="running")i=n});
- const name=focus&&typeof focus.run==="string"?focus.run:"";
- const named=name?findRun(D.runs,name):-1;
- runIdx=named>=0?named:(i>=0?i:D.runs.length-1);
- CLASS=null;selNode=null;selDoc=null;DEBUG=false;ISSUE="problems";MODE=null;TAB="scores";
- if(!keepFilters)Object.assign(DF,{outcome:"",miss:false,q:"",cell:null,dec:""});
- const filters=focus&&focus.filters;
- if(filters&&typeof filters==="object"&&!Array.isArray(filters)){
-  if(["ship","held","failed","open"].includes(filters.outcome))DF.outcome=filters.outcome;
-  DF.miss=filters.miss===true;
-  if(typeof filters.q==="string")DF.q=filters.q;
-  if(typeof filters.dec==="string")DF.dec=filters.dec;
-  const c=filters.cell;
-  if(c&&typeof c.gt==="string"&&typeof c.pred==="string")DF.cell={gt:c.gt,pred:c.pred}}
- const dr=D.runs[runIdx],c=focus&&focus.class;
- if(typeof c==="string"&&D.classes.includes(c)&&hasClasses(dr)&&dr.per_class[c]&&!classView(dr,c).why)CLASS=c;
- if(focus&&(focus.debug===1||focus.debug===true)){DEBUG=true;TAB="debug"}
- if(focus&&ISSUE_IDS.includes(focus.issue))ISSUE=focus.issue;
- if(focus&&typeof focus.mode==="string"&&focus.mode)MODE=focus.mode;
- if(focus&&typeof focus.doc==="string"&&(dr.docs||[]).some(d=>d.id===focus.doc))selDoc=focus.doc;
- const node=focus&&focus.node,graph=D.graph_reference||{};
- const known=typeof node==="string"&&node!=="START"&&node!=="END"&&Object.prototype.hasOwnProperty.call(POS,node)
-  &&(Object.prototype.hasOwnProperty.call(graph.node_agents||{},node)||(graph.edges||[]).some(e=>e[0]===node||e[1]===node));
- if(!selDoc&&known)selNode=node;
- if(focus&&["scores","docs","nodes","debug"].includes(focus.tab))TAB=focus.tab}
-function takeDigest(nd,focus,snapshot){
- if(snapshot)shareEpoch++;
- D=nd;window.DIGEST=nd;holdLive=!!snapshot;applyShareFocus(snapshot?focus:null,!snapshot);
- const bt=document.getElementById("bigTitle");
- if(CLASS){document.getElementById("mode").textContent="ISOLATED — counts & chips re-computed";bt.textContent=CLASS.toUpperCase();bt.classList.add("on")}
- else{document.getElementById("mode").textContent="ALL CLASSES";bt.textContent="";bt.classList.remove("on")}
- setGen();menus();render()}
-function floorShareText(text){
- let obj;try{obj=JSON.parse(String(text||""))}catch(e){paintShare("not json");return "not json"}
- const pack=readShare(obj);if(!pack){paintShare("not a floor digest");return "not a floor digest"}
- takeDigest(pack.digest,pack.focus,true);paintShare("SNAPSHOT");return "ok"}
-function floorDownload(){
- const blob=new Blob([JSON.stringify(floorExportObject())],{type:"application/json"});
- const a=document.createElement("a"),safe=String(run().name||"runs").replace(/[^A-Za-z0-9._-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,80)||"runs";
- a.download="floor-digest-"+safe+".json";a.href=URL.createObjectURL(blob);document.body.appendChild(a);a.click();a.remove();
- setTimeout(()=>URL.revokeObjectURL(a.href),1500);if(!holdLive)paintShare("exported")}
-async function floorResumeLive(){
- if(!LIVE){shareEpoch++;takeDigest(bootDigest,null,false);paintShare("");return}
- if(busy||registering)return;
- const epoch=++shareEpoch;busy=true;
- try{
-  const res=await fetch("floor_digest.json?ts="+Date.now(),{cache:"no-store"});
-  if(epoch!==shareEpoch)return;
-  const nd=res.ok?await res.json():null;
-  if(epoch!==shareEpoch)return;
-  if(!usableDigest(nd)){paintShare("live digest unavailable");return}
-  const key=runKey(run());takeDigest(nd,null,false);
-  const i=findRun(D.runs,key);if(i>=0)runIdx=i;menus();render();paintShare("");
- }catch(e){paintShare("live digest unavailable")}
- finally{busy=false}}
-document.getElementById("registerForm").onsubmit=async e=>{
- e.preventDefault();const note=document.getElementById("registerNote"),button=document.getElementById("registerRun");
- if(!LIVE){note.textContent="Registration needs the local sandbox floor server.";return}
- if(registering)return;
- const epoch=++shareEpoch;registering=true;
- button.disabled=true;note.textContent="Loading run…";
- try{
-  const res=await fetch("/api/floor/register",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:document.getElementById("runPath").value})});
-  const result=await res.json();if(!res.ok)throw new Error(result.error||"Registration failed");
-  if(epoch!==shareEpoch){note.textContent="Run registered. Current view retained.";return}
-  const reply=await fetch("floor_digest.json?ts="+Date.now(),{cache:"no-store"});
-  const nd=reply.ok?await reply.json():null;if(!usableDigest(nd))throw new Error("Run registered; digest unavailable. Reload to retry.");
-  if(epoch!==shareEpoch)return;
-  shareEpoch++;takeDigest(nd,null,false);const index=findRun(D.runs,result.run_id||result.run);if(index>=0)runIdx=index;
-  menus();render();paintShare("");note.textContent="Loaded "+result.run+". Source logs unchanged.";
- }catch(error){note.textContent=error.message||"Registration failed"}
- finally{registering=false;button.disabled=false}};
-// ── LIVE refresh (all server views discover history; file:// stays static) ──
-let busy=false,stale=0;   // module-scope: stampUpdated() reads stale (it is not inside if(LIVE))
-const upd=document.getElementById("upd");
-/** Show the local time of the latest successful digest refresh, plus a stale poll-miss counter. */
-function stampUpdated(){const t=new Date();upd.textContent=" · updated "+pad2(t.getHours())+":"+pad2(t.getMinutes())+":"+pad2(t.getSeconds())
- +(stale>=3?" · STALE ("+stale+" poll misses)":"")}
-if(LIVE){
- setInterval(async()=>{
-  if(busy||registering||holdLive)return;
-  const epoch=shareEpoch;busy=true;
-  try{
-   const res=await fetch("floor_digest.json?ts="+Date.now(),{cache:"no-store"});
-   if(holdLive||epoch!==shareEpoch)return;
-   if(!res.ok){stale++;stampUpdated();return}
-   const nd=await res.json();
-   if(holdLive||registering||epoch!==shareEpoch)return;
-   if(!usableDigest(nd)){stale++;stampUpdated();return}   // retain the last good view on invalid data
-   const same=JSON.stringify(nd)===JSON.stringify(D),key=runKey(run()),i=findRun(nd.runs,key);
-   D=nd;runIdx=i>=0?i:Math.min(runIdx,nd.runs.length-1);
-   if(CLASS&&!D.classes.includes(CLASS))CLASS=null;
-   if(selDoc&&!(run().docs||[]).some(x=>x.id===selDoc))selDoc=null;
-   stale=0;setGen();stampUpdated();
-   if(!same){menus();render()}   // unchanged digest: keep the DOM (and keyboard focus) intact
-  }catch(e){stale++;stampUpdated();/* transient fetch/parse failure: keep the last good view */}
-  finally{busy=false}
- },3000);
-}
-// elapsed counters tick client-side every second from the last digest (no re-fetch for the seconds)
-if(LIVE)setInterval(()=>{document.querySelectorAll(".rnb").forEach(b=>{const n=b.parentNode&&b.parentNode.dataset.k;if(n&&inflightList(n).length)paintPill(b,n)})},1000);
+document.getElementById("zfit").onclick=()=>{z=Math.min(vp.clientWidth/W,vp.clientHeight/H)*0.99;tx=6;ty=6;apply()};
 </script></body></html>

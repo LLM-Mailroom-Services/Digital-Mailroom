@@ -13,73 +13,19 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from mailroom_sandbox.paths import data_dir
 from mailroom_sandbox.services._exec import ServiceError
 
 _log = logging.getLogger("mailroom_sandbox.job.spec")
 
-# Canonical Hub tag ``v9.3`` (2026-11-06; re-pointed that day to include the merger
-# routing fix). The tag commit records the release; the ``ground_truth`` parquet was
-# last written at ``FAMILY_HF_DATA_REVISION`` (the v9.3 merger-routing amendment).
-# Rows, document_ids and text are unchanged since v9.1: the blind ``default`` parquet
-# is still the v9.1 row set (ed7576b6). v9.3 changes labels only: the v9.2.1 corporate
-# repair (entity_name, record_type, subject_matter, keywords; 12 corporate subclasses
-# reassigned), per-subclass corporate ``gt_presence`` keys, merger agreements routed to
-# ``merger_agreement_specialist``, six-regime ``annotation_method``, and the
-# build-internal ``_published`` column removed. Measured against v9.1 on all 3,302 rows:
-# every corporate record changes labels (``gt_presence``, ``record_type``; ``entity_name``,
-# ``keywords``, ``subject_matter`` on 412; ``intent`` on 12; ``expected_subclass`` on 12), and
-# 23 correspondence documents change ``related_document_ids`` (14 also ``relationships``).
-# ``annotation_method`` changes on 1,541 rows: it now varies within a class and follows the
-# subclass, which the runbook split draw and its mix gate account for (``experiment_splits``).
-FAMILY_HF_TAG = "v9.3"
-FAMILY_HF_REVISION = "ff4ca546d4346991628c2616ae014afc15e9fe04"
-FAMILY_HF_DATA_REVISION = "7fd99b406ab1b627f43602dd6a3af5fb5b7a3ac5"
-# Superseded pins, tag -> (tag commit, parquet parent). Run YAMLs, locks, reports and
-# label campaigns measured on them keep naming them; never rewrite those to the current
-# pin (scores are only comparable on the same label revision).
-LEGACY_FAMILY_HF_REVISIONS: dict[str, tuple[str, str]] = {
-    "v9.1": ("bc9eab280044befb51e19dda3071d290a8677f42", "ed7576b676343e0b402ec5412cded301e629bdee"),
-}
-# Text amendment of the pinned release: the Hub branch ``correspondence-headers-v9.3`` (not a tag)
-# puts each of the 1,000 Enron correspondence emails' own header lines (Date, From, To, Cc,
-# Subject, X-From, X-To, X-cc; verbatim from the CMU maildir) above the unchanged v9.3 text, and
-# recomputes the hashes and token estimate. Rows, document_ids and every label are v9.3's, so the
-# label tooling, overlays and the mailroom_cache keep FAMILY_HF_REVISION; ``text_lineage`` lets a
-# label read from the v9.3 text apply to the restored text. New live runs that score extraction
-# read text from FAMILY_HF_TEXT_REVISION (``job.launch_gate.text_check``); a run on the v9.3 text
-# keeps its pin and SHF-019. Scores on the two texts are not comparable: ``family_tag_commit``
-# keeps them apart.
-FAMILY_HF_TEXT_BRANCH = "correspondence-headers-v9.3"
-FAMILY_HF_TEXT_REVISION = "cb1e8c988bfd14bd2c6b425d0250a29ab391e8ea"
-# Every revision a family artifact may legitimately name: the current pair, the text amendment
-# and the superseded ones. Use it to check recorded provenance, never to pick a revision.
-KNOWN_FAMILY_HF_REVISIONS: frozenset[str] = frozenset(
-    (FAMILY_HF_REVISION, FAMILY_HF_DATA_REVISION, FAMILY_HF_TEXT_REVISION,
-     *(sha for pair in LEGACY_FAMILY_HF_REVISIONS.values() for sha in pair))
-)
-
-
-def family_tag_commit(revision: str) -> str:
-    """The Hub tag commit for a family revision: a tag name (``v9.3``) or its parquet parent
-    maps to the tag commit; any other value is returned unchanged. Compare revisions through
-    it, since a run, a split and a registry may each record a different spelling."""
-    if revision == FAMILY_HF_TEXT_BRANCH:
-        return FAMILY_HF_TEXT_REVISION
-    pairs = {FAMILY_HF_TAG: (FAMILY_HF_REVISION, FAMILY_HF_DATA_REVISION), **LEGACY_FAMILY_HF_REVISIONS}
-    return next((tag for name, (tag, data) in pairs.items() if revision in (name, tag, data)), revision)
-
-
-def family_label_commit(revision: str) -> str:
-    """The tag commit whose labels and rows a revision carries: :func:`family_tag_commit`, except
-    that the text amendment maps to the release it amends. Use it to find artifacts keyed on the
-    row set and labels (splits, field registries), never to compare scores."""
-    commit = family_tag_commit(revision)
-    return FAMILY_HF_REVISION if commit == FAMILY_HF_TEXT_REVISION else commit
-
-
+# Canonical Hub tag ``v9.1`` (2026-09-27). This commit only records the tag;
+# the parquet row set is ``FAMILY_HF_DATA_REVISION`` (mailroom-issues#196
+# Phase B). SAND-032 run YAMLs keep the data SHA they were measured against.
+FAMILY_HF_TAG = "v9.1"
+FAMILY_HF_REVISION = "bc9eab280044befb51e19dda3071d290a8677f42"
+FAMILY_HF_DATA_REVISION = "ed7576b676343e0b402ec5412cded301e629bdee"
 HF_DEFAULT_REPO = "Lucius-Morningstar/mailroom-dataset"
 # Full corpus row count at FAMILY_HF_REVISION (train+test; mailroom-ml pin).
 FAMILY_CORPUS_SIZE = 3302
@@ -141,8 +87,6 @@ class InvalidRunIdError(ValueError):
 class PromptRef(BaseModel):
     """One agent's prompt resolution: local file-, Langfuse pin, or code default."""
 
-    model_config = {"extra": "forbid"}
-
     source: Literal["local", "langfuse", "code-default"] = "code-default"
     file: str | None = None  # config/prompts/<file>.txt stem
     name: str | None = None  # Langfuse managed name (default: mailroom-<agent>)
@@ -170,8 +114,6 @@ class PromptRef(BaseModel):
 class DatasetSpec(BaseModel):
     """HF dataset (full corpus or subset) or a local JSONL file."""
 
-    model_config = {"extra": "forbid"}
-
     provider: Literal["huggingface", "file"] = "huggingface"
     repo: str = HF_DEFAULT_REPO
     config: str = "ground_truth"  # None/'' = blind "default"
@@ -193,97 +135,13 @@ class DatasetSpec(BaseModel):
     # column was computed on 45 of 50 documents for exactly this reason. Off by
     # default: synthetic fixtures and other studies draw deliberately unlabeled rows.
     require_task_gt: bool = False
-    # With require_task_gt: a contract whose cuad_clause_labels map names no category still
-    # qualifies when its field labels, after this spec's own label overlay, number at least this
-    # many (gate.labelled_count, as the scorer scores such a row on its fields under SHF-016).
-    # The near-gold and staged repairs label these contracts' entity fields, so the draw can use
-    # them. Mergers keep the strict MAUD rule. Hashed only when set.
-    task_gt_min_field_labels: int | None = None
-    # Drop, before the draw, every document whose labelled units after this spec's own label
-    # overlay (gate.labelled_count, what the scorer scores it on) number fewer than this. A floor
-    # just above the gate's min_labelled keeps near-unscorable documents out of a slice without
-    # reshaping its class mix. Hashed only when set.
-    min_labelled_units: int | None = None
     # Merge the interim GT overlay (data/labels/interim, mailroom_sandbox.interim_labels) into the
     # drawn rows' expected_fields: the labels the next dataset revision is expected to publish.
     # Off by default; the lock records the overlay's sha256 so such scores never pass for Hub-GT ones.
     interim_labels: bool = False
-    # Fill fields that neither the Hub nor the interim overlay labels with the Claude near-gold
-    # labels (data/labels/gold-overlay, mailroom_sandbox.gold_labels): two agreeing passes or an
-    # Opus review, still near_gold (not gold) until EDA releases them. Off by default; the lock
-    # records the overlay's sha256 and each row names the fields it filled.
-    near_gold_labels: bool = False
-    # Score against a staged production label overlay from the mailroom-issues mailroom_cache
-    # (mailroom_sandbox.staged_overlay): a version pinned in config/staged_overlays.yaml, e.g.
-    # "9.3.1-rc.9". It is the merged master of the Hub, interim and near-gold layers, so it
-    # replaces interim_labels / near_gold_labels (never both). The pinned MANIFEST.json sha256 is
-    # hashed into the spec and each row names the fields and Hub overrides it took.
-    staged_overlay: str | None = None
-    # Repo-relative path to a text file of document ids (one per line; blank lines and `#`
-    # comments ignored) dropped BEFORE the draw, so a slice never re-draws a tuning document.
-    # The file's sha256 is hashed into the spec; a missing file is a preflight error.
-    exclude_ids_file: str | None = None
-    # Seeded draw order. ``shuffle`` (default, every existing config) permutes each bucket, so
-    # excluding one more document reshuffles it. ``ranked`` orders each bucket by a per-document
-    # sha256, so excluding documents keeps the rest in order: same-slice re-runs and nested
-    # slices survive an exclusion-list update. Hashed only when ``ranked``.
-    draw: Literal["shuffle", "ranked"] = "shuffle"
     columns: dict[str, str] | None = None
     expected_fields: list[str] | None = None
-    local_path: str | None = None  # file:// or a path, ${VAR} expanded (offline)
-    # Named dataset (config/datasets.yaml). The entry supplies provider/repo/local_path;
-    # explicit fields here win. name/source_sha256/pull are provenance: they are
-    # recorded in the run lock but not hashed (the resolved file's sha256 is).
-    name: str | None = None
-    source_sha256: str | None = None  # registry pin, verified when the dataset is prepared
-    pull: dict[str, Any] | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _named_dataset(cls, data: Any) -> Any:
-        """Resolve ``name:`` from the registry and expand ``${VAR}`` in ``local_path``."""
-        from mailroom_sandbox import dataset_registry
-
-        if not isinstance(data, dict):
-            return data
-        data = dataset_registry.resolve(data)
-        local = data.get("local_path")
-        if isinstance(local, str):
-            where = f"dataset {(data.get('name') or 'local_path')!r}"
-            data = {**data, "local_path": dataset_registry.expand_env(local, where=where)}
-        return data
-
-    @model_validator(mode="after")
-    def _one_label_overlay_source(self) -> "DatasetSpec":
-        """The staged overlay already merges the interim and near-gold layers: never stack them."""
-        if self.staged_overlay and (self.interim_labels or self.near_gold_labels):
-            raise ValueError("dataset.staged_overlay already contains the interim and near-gold labels; "
-                             "drop interim_labels / near_gold_labels")
-        if self.staged_overlay:
-            from mailroom_sandbox.staged_overlay import pin
-
-            pin(self.staged_overlay)  # an unpinned version fails at parse, not after the draw
-        return self
-
-    @model_validator(mode="after")
-    def _field_label_fallback_needs_task_gt(self) -> "DatasetSpec":
-        """The field-label fallback widens ``require_task_gt``; without it there is nothing to widen."""
-        if self.task_gt_min_field_labels is not None:
-            if not self.require_task_gt:
-                raise ValueError("dataset.task_gt_min_field_labels requires require_task_gt: true")
-            if self.task_gt_min_field_labels < 1:
-                raise ValueError("dataset.task_gt_min_field_labels must be >= 1")
-        if self.min_labelled_units is not None and self.min_labelled_units < 1:
-            raise ValueError("dataset.min_labelled_units must be >= 1")
-        return self
-
-    @field_validator("source_sha256")
-    @classmethod
-    def _sha256_shape(cls, v: str | None) -> str | None:
-        """Reject a pin that can never match a sha256 (wrong length or characters)."""
-        if v is not None and not re.fullmatch(r"[0-9a-f]{64}", v):
-            raise ValueError("dataset.source_sha256 must be 64 lowercase hex characters")
-        return v
+    local_path: str | None = None  # file:// or absolute path (offline)
 
     @field_validator("limit")
     @classmethod
@@ -355,88 +213,30 @@ class DatasetSpec(BaseModel):
         url = self.local_path
         if url.startswith("file://"):
             url = url[len("file://") :]
-        return Path(url).expanduser()
+        return Path(url)
 
-    def exclude_ids_path(self) -> Path | None:
-        """``exclude_ids_file`` resolved against the repo root (absolute paths kept), or None."""
-        if not self.exclude_ids_file:
-            return None
-        from mailroom_sandbox.paths import repo_root
+    def request_core(self) -> dict[str, Any]:
+        """The reproducibility-relevant spec (never row counts/hashes).
 
-        path = Path(self.exclude_ids_file).expanduser()
-        return path if path.is_absolute() else repo_root() / path
-
-    def exclude_ids_bytes(self) -> bytes | None:
-        """The exclusion file's bytes, or None when unset. A set but missing file raises ValueError."""
-        path = self.exclude_ids_path()
-        if path is None:
-            return None
-        if not path.is_file():
-            raise ValueError(f"dataset.exclude_ids_file not found: {path}")
-        return path.read_bytes()
-
-    def request_core(self, *, source_sha256: str | None = None,
-                     exclude_ids_sha256: str | None = None,
-                     near_gold_sha256: str | None = None) -> dict[str, Any]:
-        """The reproducibility-relevant spec (never row counts/attempt results).
-
-        ``interim_labels`` and ``near_gold_labels`` are hashed only when set (with the overlay's fingerprint, so a rebuilt
-        overlay is a new spec; ``near_gold_sha256`` supplies the fingerprint the prepared
-        rows used, so an export landing after preparation cannot relabel the lock). A local dataset's identity uses ``local.name`` (the file
-        name), plus ``source_sha256`` when supplied, otherwise the file-byte sha256
-        when ``local.is_file()``. File read errors propagate. The registry
-        ``name`` is not hashed. Existing file-dataset specs receive a new spec_hash under
-        this scheme, so resume refuses until --force relocks. Hub-dataset hashes are
-        unaffected. ``exclude_ids_sha256`` likewise supplies the exclusion hash that
-        ``prepare_subset`` recorded, instead of rereading the file.
+        ``interim_labels`` is hashed only when set (with the overlay's fingerprint, so a rebuilt
+        overlay is a new spec), so every pre-existing run YAML keeps its spec_hash.
         """
-        core = self._request_core(source_sha256=source_sha256)
-        # This filter changes the drawn rows for local and Hub datasets alike.
-        # Omit the default so existing unfiltered specs retain their hashes.
-        if self.require_task_gt:
-            core["require_task_gt"] = True
-        if self.task_gt_min_field_labels is not None:
-            core["task_gt_min_field_labels"] = self.task_gt_min_field_labels
-        if self.min_labelled_units is not None:
-            core["min_labelled_units"] = self.min_labelled_units
-        if self.draw != "shuffle":
-            core["draw"] = self.draw
-        # Hashed by content (never the path) and only when set, so existing specs keep their hash.
-        if self.exclude_ids_file and exclude_ids_sha256 is not None:
-            core["exclude_ids_sha256"] = exclude_ids_sha256
-        else:
-            excluded = self.exclude_ids_bytes()
-            if excluded is not None:
-                core["exclude_ids_sha256"] = hashlib.sha256(excluded).hexdigest()
+        core = self._request_core()
         if self.interim_labels:
             from mailroom_sandbox.interim_labels import overlay_fingerprint
 
             core["interim_labels"] = overlay_fingerprint()
-        if self.near_gold_labels:
-            from mailroom_sandbox.gold_labels import near_gold_fingerprint
-
-            core["near_gold_labels"] = near_gold_sha256 or near_gold_fingerprint()
-        if self.staged_overlay:
-            from mailroom_sandbox.staged_overlay import fingerprint
-
-            core["staged_overlay"] = {"version": self.staged_overlay.removeprefix("v"),
-                                      "manifest_sha256": fingerprint(self.staged_overlay)}
         return core
 
-    def _request_core(self, *, source_sha256: str | None = None) -> dict[str, Any]:
-        """Return the local or Hub dataset identity before optional filters.
-
-        For a local file, ``source_sha256`` overrides hashing the current bytes.
-        File read errors propagate when the hash is computed here.
-        """
+    def _request_core(self) -> dict[str, Any]:
         if self.is_local() and self.local_file():
             local = self.local_file()
-            # Portable identity: the file NAME + source bytes, never the checkout
-            # path — the same dataset hashes the same in any clone (DMR-116).
-            core: dict[str, Any] = {"provider": "file", "file": local.name}
-            if source_sha256 is not None:
-                core["sha256"] = source_sha256
-            elif local.is_file():
+            core = {"provider": "file"}
+            try:
+                core["relative"] = str(local.resolve().relative_to(Path.cwd().resolve()))
+            except ValueError:
+                core["absolute"] = str(local.resolve())
+            if local.is_file():
                 import hashlib
 
                 core["sha256"] = hashlib.sha256(local.read_bytes()).hexdigest()
@@ -474,8 +274,6 @@ class VLLMSpec(BaseModel):
     Short-doc scale-matrix cells override ``max_num_seqs`` to 256 and should
     export matching ``MODAL_VLLM_MAX_NUM_SEQS`` at deploy time.
     """
-
-    model_config = {"extra": "forbid"}
 
     max_model_len: int = 16384
     gpu_memory_utilization: float = 0.90
@@ -553,8 +351,6 @@ class ModalSpec(BaseModel):
     ``gpu=L4:2`` + tensor parallel for 8B-class models that fit on one L4.
     """
 
-    model_config = {"extra": "forbid"}
-
     app: str = "sandbox-vllm"
     gpu: str = "L4"
     image_tag: str = "v0.29.0"
@@ -624,7 +420,6 @@ MODEL_SERVE_DEFAULTS: dict[str, dict[str, Any]] = {
 
 
 class EngineSpec(BaseModel):
-    model_config = {"extra": "forbid"}
     kind: Literal["vllm-local", "vllm-remote", "modal-vllm", "openrouter"] = "modal-vllm"
     model: str = DEFAULT_ENGINE_MODEL
     vllm: VLLMSpec = Field(default_factory=VLLMSpec)
@@ -704,60 +499,6 @@ def known_tasks() -> tuple[str, ...]:
     return base + agents
 
 
-def _merger_reads_shas() -> dict[str, str]:
-    """sha256 of the committed files job.merger reads: its tables and the section locator's rules.
-
-    A change to either after the lock refuses a resume, so one measurement never mixes two locators.
-    """
-    from mailroom_sandbox import merger_sections, merger_tables
-
-    return {"merger_tables_sha256": merger_tables.sha256(),
-            "merger_section_rules_sha256": hashlib.sha256(merger_sections.RULES_PATH.read_bytes()).hexdigest()}
-
-
-def _subclass_fields_sha256() -> str:
-    """sha256 of the committed subclass field lists (job.subclass_schemas)."""
-    from mailroom_sandbox.subclass_fields import field_lists_sha256
-
-    return field_lists_sha256()
-
-
-def judge_core(judge: JudgeSpec) -> dict[str, Any]:
-    """The hashed and locked ``judge:`` entry: the section plus the reference pool's sha256.
-
-    ``field_definitions`` is read only by the correcting judge, so a ``mode: verify`` entry leaves it
-    out: a verify spec keeps the hash it had before the key existed.
-    """
-    pool = judge.reference_pool
-    core = judge.model_dump()
-    if judge.mode != "correct":
-        core.pop("field_definitions", None)
-    return {**core, "reference_pool_sha256": _optional_file_sha256(pool) if pool else None}
-
-
-def _optional_file_sha256(path: str) -> str | None:
-    """``_file_sha256``, or None for a missing file (preflight refuses it by name)."""
-    try:
-        return _file_sha256(path)
-    except FileNotFoundError:
-        return None
-
-
-def _file_sha256(path: str) -> str:
-    """sha256 of a repo-relative (or absolute) input file the spec hash pins by content."""
-    from mailroom_sandbox.paths import repo_root
-
-    resolved = Path(path) if Path(path).is_absolute() else repo_root() / path
-    return hashlib.sha256(resolved.read_bytes()).hexdigest()
-
-
-#: Tasks that run one isolated specialist (``job.pipeline_handoff`` applies only to these):
-#: the level-1/2 ``specialist`` task and each agent's own task (eval.agents.SPECIALIST_CLASS).
-SPECIALIST_TASKS = frozenset({"specialist", "contracts_specialist", "merger_agreement_specialist",
-                              "corporate_records_specialist", "correspondence_specialist",
-                              "insurance_claims_specialist"})
-
-
 def _check_task(value: str) -> str:
     tasks = known_tasks()
     if value not in tasks:
@@ -765,127 +506,12 @@ def _check_task(value: str) -> str:
     return value
 
 
-#: Phase 4 judge models (spec "The models, balanced for cost"): Plus by default, Flash for mergers.
-JUDGE_MODEL = "qwen/qwen3.7-plus"
-JUDGE_MODELS_BY_CLASS = {"merger_agreement": "deepseek/deepseek-v4.1-flash-1017"}
-
-
-class JudgeSpec(BaseModel):
-    """Phase 4 correcting judge (``mailroom_sandbox.correcting_judge``). Off unless the section is set.
-
-    ``mode: verify`` is today's judge plus the record (it runs on the pipeline's own judge model, so
-    the model, class overrides and references apply to ``mode: correct`` only). ``catalog`` references
-    are refused until a catalog source exists (unscored real mail, phase 6).
-    """
-
-    model_config = {"extra": "forbid"}
-    mode: Literal["verify", "correct"] = "verify"
-    model: str = Field(default=JUDGE_MODEL, min_length=1)
-    models_by_class: dict[str, str] = Field(default_factory=lambda: dict(JUDGE_MODELS_BY_CLASS))
-    references: Literal["off", "train_pool", "catalog"] = "off"
-    reference_pool: str | None = None
-    max_examples: int = Field(default=2, ge=0, le=2)
-    max_attempt_chars: int = Field(default=4000, ge=0)
-    max_example_chars: int = Field(default=3000, ge=0)
-    #: Field definitions in the ruling prompt: ``specialist`` (new locks) shows each requested field's
-    #: description from the request schema the specialist was sent, under the same switches
-    #: (``job.schema_guide``, the subclass guide, ``confidence.specialist_field_definitions``);
-    #: ``guide`` is the curated guide text whatever the specialist read, which a lock from before
-    #: this key keeps (``correcting_judge.rule``).
-    field_definitions: Literal["guide", "specialist"] = "specialist"
-
-    @field_validator("references", mode="before")
-    @classmethod
-    def _yaml_off(cls, value: Any) -> Any:
-        return "off" if value is False else value  # YAML 1.1 reads a bare ``off`` as false
-
-    @model_validator(mode="after")
-    def _consistent(self) -> "JudgeSpec":
-        if self.references == "catalog":
-            raise ValueError("judge.references: catalog is refused: no catalog source exists, and catalog "
-                             "examples are only for unscored real mail")
-        if self.references == "train_pool" and not self.reference_pool:
-            raise ValueError("judge.references: train_pool needs judge.reference_pool (the committed pool file)")
-        if self.reference_pool and self.references != "train_pool":
-            raise ValueError("judge.reference_pool is read only with judge.references: train_pool")
-        if self.mode == "verify":
-            set_here = [name for name, changed in (
-                ("model", self.model != JUDGE_MODEL),
-                ("models_by_class", self.models_by_class != JUDGE_MODELS_BY_CLASS),
-                ("references", self.references != "off")) if changed]
-            if set_here:
-                raise ValueError(f"judge.mode verify runs today's judge on the pipeline's judge model; "
-                                 f"{', '.join(set_here)} apply to judge.mode correct only")
-        return self
-
-
-class GovernorSpec(BaseModel):
-    """Per-document loop budgets (phase 2, ``mailroom_sandbox.governor``). Off unless set.
-
-    The 50-document pilot set ``retries`` to 3: one classify retry, one confidence re-extraction
-    and one arbiter-ordered re-extraction. An arbiter ruling is not one of those rounds until the
-    judge has passed the extraction; a ruling after that pass still counts, except in judge
-    mode correct, where any arbiter proposal returns before the counter. Two
-    counted rounds parked documents at 6–10 model calls, before that ruling. Call budgets stay
-    below the hard call ceiling (``job.call_guard.CALL_CEILING["pipeline"]``, 40), which remains
-    the backstop.
-    """
-
-    model_config = {"extra": "forbid"}
-
-    retries: int = Field(3, ge=0)
-    calls: int = Field(30, ge=1, lt=40)
-    calls_by_class: dict[str, int] = Field(default_factory=lambda: {"merger_agreement": 36})
-    spend_usd: float | None = Field(None, gt=0)
-    sorter_ceiling: float | None = Field(None, gt=0, le=1)
-    near_empty_chars: int = Field(64, ge=0)
-    link_duplicates: bool = True
-    near_duplicate_jaccard: float = Field(0.9, gt=0, le=1)
-
-    @field_validator("calls_by_class")
-    @classmethod
-    def _class_calls_below_ceiling(cls, v: dict[str, int]) -> dict[str, int]:
-        bad = {k: n for k, n in v.items() if not 1 <= int(n) < 40}
-        if bad:
-            raise ValueError(f"governor.calls_by_class must stay in 1..39 (hard ceiling 40): {bad}")
-        return v
-
-
-class MergerReadsSpec(BaseModel):
-    """Phase 5 part 2 merger reads (``mailroom_sandbox.merger_reads``, HF-030/HF-031). Off unless set.
-
-    ``subclass_fields`` asks each merger subclass only for its valid fields; ``question_groups``
-    re-asks the MAUD question groups from their located sections; ``gap_retry`` makes one targeted
-    retry for missing or invalid items. ``groups`` (1 to 3) is the number of group reads.
-    Design: docs/design/specs/2026-11-27-phase5-merger-maud-design.md.
-    """
-
-    model_config = {"extra": "forbid"}
-
-    subclass_fields: StrictBool = False
-    question_groups: StrictBool = False
-    gap_retry: StrictBool = False
-    groups: StrictInt = Field(3, ge=1, le=3)
-
-    @model_validator(mode="after")
-    def _needs_subclass_fields(self) -> "MergerReadsSpec":
-        for name in ("question_groups", "gap_retry"):
-            if getattr(self, name) and not self.subclass_fields:
-                raise ValueError(f"job.merger.{name} requires job.merger.subclass_fields (it uses its field set)")
-        return self
-
-
 class JobSpec(BaseModel):
-    model_config = {"extra": "forbid"}
     mode: Literal["endpoint", "modal"] = "endpoint"
     task: str = "sorter"
     mock: bool = True
     checkpoint_every: int = 1
     max_retries: int = 2
-    # task: pipeline: a document that raised after making guarded model calls is not restarted (the
-    # restart reruns the whole graph and re-bills completed calls). True restores that retry, still
-    # inside the document's one call ceiling. Attempts that made no model call are always retried.
-    retry_billed_documents: StrictBool = False
     fail_fast: bool = False
     # Modal-throughput alignment: how many rows the per-item loop runs at
     # once, so vLLM's continuous batching sees concurrent requests (offline
@@ -904,95 +530,11 @@ class JobSpec(BaseModel):
     # cost_cap_usd estimates GPU time only; a paid run that bills API tokens needs
     # this too, and a known price for every API model (job/api_budget.py).
     api_cost_cap_usd: float | None = None
-    # Pipeline runs: keep the dataset labels (expected class and fields) out of the graph's
-    # state, so routing cannot read them and the graph never scores itself against them mid-run
-    # (llm-mailroom #207: the class-miss gate and the coverage-floor retry are oracles). Scoring
-    # happens after the graph, in the sandbox, against the full locked row. Unset resolves to
-    # true for task: pipeline (RunSpec._blind_in_pipeline); false is an oracle-routing run, which
-    # preflight refuses for a live run.
-    blind_routing: bool | None = None
-    # Specialist runs: send each document the extract node's handoff (the sorter-class line and
-    # the vendored doc_inventories note, no subclass) and apply the node's post-extraction
-    # inventory normalization, so an isolated A/B sees what the pipeline's specialist sees.
-    pipeline_handoff: bool = False
-    # Pipeline runs: record which character ranges of each document every LLM call read
-    # (reads.jsonl and doc_texts/ in the run store; offsets only). Strict: a string is refused.
-    trace_reads: StrictBool = True
-    # Specialist runs with pipeline_handoff: the subclass the handoff names (graph state
-    # doc_subclass / contract_subtype), which also drives the vendored post-extraction
-    # derivations (insurance cms_source_table, corporate record_type). ``none`` (default): no
-    # subclass, as an isolated specialist sees. ``gold``: the row's expected subclass, the
-    # pipeline behind a correct sorter (derived fields then copy the truth). ``sorter``: a saved
-    # sorter pass (``specialist_subclass_file``: JSONL with id, sorter_doc_subclass,
-    # sorter_contract_subtype), the pipeline behind that sorter. Hashed only when set.
-    specialist_subclass: Literal["none", "gold", "sorter"] = "none"
-    specialist_subclass_file: str | None = None
-    # Specialist output-schema field descriptions follow the gold labeling guide for the fields
-    # the repaired (interim / near-gold) labels score (mailroom_sandbox.schema_guide). Off by
-    # default, so a baseline keeps the vendored descriptions; hashed only when set. ``true``
-    # guides every class; a list of classes guides only those (a pipeline can then run each
-    # specialist prompt under the guide setting it was adopted with).
-    schema_guide: bool | list[Literal["contract", "corporate_record", "correspondence", "insurance_claim",
-                                      "merger_agreement"]] = False
-    # Dispatch the longest documents first (by doc_text length). Rows are still recorded and
-    # scored by their drawn index, so only the request order changes: a chunked long document
-    # no longer starts last and runs alone while the rest of the batch sits idle on the GPU.
-    # Off by default; hashed only when set.
-    longest_first: bool = False
-    # Preflight fails when a long-context reader is still on the short input budget.
-    # Off by default, so a Modal run and every existing YAML keep their spec_hash.
-    # OpenRouter experiment create turns it on. Hashed only when set.
-    require_expanded_inputs: bool = False
-    # Phase 2 loop governor: per-document retry, call and spend budgets with named stop outcomes,
-    # plus loop fixes L2, L4 and L5 (mailroom_sandbox.governor). `true` means the defaults. Off by
-    # default; hashed only when set.
-    governor: GovernorSpec | None = None
-    # Phase 3 (X1): the predicted subclass picks the extraction schema from the committed field
-    # lists (mailroom_sandbox.subclass_extraction, HF-023). Always on for task: pipeline (an
-    # explicit false is refused) and off for every other task (resolved in RunSpec). Hashed when
-    # on, together with the sha256 of config/extraction/subclass_extraction_fields.json.
-    subclass_schemas: bool | None = None
-    # With subclass schemas, a specialist sent a narrowed subclass schema also gets a short note after
-    # its (frozen, class-level) system prompt naming the fields that subclass does not request and the
-    # fields it adds (mailroom_sandbox.subclass_extraction.field_note). Pipeline runs only. Off by
-    # default; hashed only when set. Plan: docs/design/plans/2026-11-27-subclass-field-note.md.
-    subclass_field_note: StrictBool = False
-    # HF-029: a list item a one-call read cannot quote from its document is dropped and recorded
-    # (mailroom_sandbox.evidence_check). Pipeline runs only. Off by default; hashed only when set.
-    # Design: docs/design/specs/2026-11-27-phase5-attempt-hygiene-design.md.
-    evidence_check: StrictBool = False
-    # Phase 5 part 2 (mailroom_sandbox.merger_reads): merger subclass fields, MAUD question-group reads
-    # from located sections and a targeted gap retry (HF-030/HF-031). Pipeline runs only. Hashed only when set.
-    # Design: docs/design/specs/2026-11-27-phase5-merger-maud-design.md.
-    merger: MergerReadsSpec | None = None
-    # Phase 5 part 2 (HF-032/HF-033): on an API route the sorter and intake read only the opening of a
-    # document over merger_reads.HEAD_THRESHOLD characters. Pipeline and sorter runs. Hashed only when set.
-    long_document_head: StrictBool = False
-
-    @field_validator("governor", mode="before")
-    @classmethod
-    def _governor_shorthand(cls, v: Any) -> Any:
-        if v is True:
-            return {}
-        if v is False:
-            return None
-        return v
 
     @field_validator("task")
     @classmethod
     def _task_known(cls, v: str) -> str:
         return _check_task(v)
-
-    @field_validator("schema_guide", mode="before")
-    @classmethod
-    def _guide_classes(cls, v: Any) -> Any:
-        # A strict boolean (a YAML "yes" is not a switch) or a non-empty list of distinct classes,
-        # kept sorted so the same classes always hash the same.
-        if isinstance(v, bool):
-            return v
-        if not isinstance(v, list) or not v or len(set(v)) != len(v):
-            raise ValueError("schema_guide must be true, false or a non-empty list of distinct document classes")
-        return sorted(v)
 
     @field_validator("checkpoint_every")
     @classmethod
@@ -1053,9 +595,6 @@ class ReviewerSpec(BaseModel):
     # A finished sorter run, a saved pass (data/handoff/<name>/<split>.jsonl), or several of
     # these merged (later entries win on overlap).
     handoff_run: str | list[str] | None = None
-    # Decisions classify only: raise the question set's document window up to the model's
-    # context. Omitted when unset, so older reviewer blocks keep their hash. Never lowers a set.
-    max_input_chars: int | None = None
 
     @field_validator("classes", mode="before")
     @classmethod
@@ -1087,77 +626,7 @@ class ReviewerSpec(BaseModel):
             out.pop("allow_chat_model", None)
         if out.get("handoff_run") is None:
             out.pop("handoff_run", None)
-        if out.get("max_input_chars") is None:
-            out.pop("max_input_chars", None)
         return out
-
-    def _guard_decisions_backend(self, is_decisions_model) -> None:
-        if self.backend != "decisions":
-            return
-        if not is_decisions_model(self.model):
-            raise ValueError(
-                "reviewer backend decisions needs a Decisions-API model "
-                "(e.g. 'openai/gpt-6-luna-decisions'); "
-                f"{self.model!r} is a chat model"
-            )
-        if not self.questions:
-            raise ValueError(
-                "reviewer backend decisions needs questions: <stem> (config/decisions/<stem>.yaml)"
-            )
-        # A human verdict gates at confidence 0.0, parked only by a cutoff above 0.
-        zero = sorted(name for name, cutoff in self.classes.items() if cutoff <= 0)
-        if zero:
-            raise ValueError(
-                f"reviewer backend decisions needs cutoffs above 0 ({', '.join(zero)}): "
-                "a human verdict gates at 0.0 and a cutoff of 0 would never park it"
-            )
-
-    def _guard_decisions_model_on_other_backend(self, is_decisions_model) -> None:
-        if self.backend != "decisions" and is_decisions_model(self.model):
-            raise ValueError(
-                f"{self.model!r} is a Decisions-API model; "
-                f"use reviewer backend decisions, not {self.backend!r}"
-            )
-
-    def _guard_max_input_chars(self) -> None:
-        if self.max_input_chars is None:
-            return
-        if isinstance(self.max_input_chars, bool) or self.max_input_chars < 1:
-            raise ValueError("reviewer.max_input_chars must be a positive character count")
-        if self.backend != "decisions":
-            raise ValueError("reviewer.max_input_chars applies only to reviewer backend decisions")
-        self._guard_decision_window()
-
-    def _guard_decision_window(self) -> None:
-        from mailroom_sandbox.decision_backends import (
-            decision_model,
-            decision_window_chars,
-        )
-
-        # Context length is a property of the model. A routing variant
-        # (``openai/gpt-6-luna-decisions:nitro``) is accepted by is_decisions_model
-        # and has no catalog row of its own. Pricing stays on the exact id.
-        base = str(self.model).split(":", 1)[0]
-        row = decision_model(self.model) or decision_model(base) or {}
-        context = int(row.get("context_length") or 0)
-        # Use the Decisions sizing contract's default question reserve, rather than
-        # the chat-reader ratio and fixed 80k-token reserve. Do not load a mutable
-        # question file here: locked activation carries its own frozen question set.
-        # Preflight reserves the actual questions; execution also reserves the handoff.
-        room = decision_window_chars(self.model) or 0
-        if self.max_input_chars is not None and self.max_input_chars > room:
-            raise ValueError(
-                f"reviewer.max_input_chars={self.max_input_chars} exceeds the {context}-token "
-                f"window of {self.model} once the question payload is reserved ({room} characters)"
-            )
-
-    def _guard_chat_api_opt_in(self) -> None:
-        if self.backend == "api" and not self.allow_chat_model:
-            raise ValueError(
-                f"reviewer backend api runs the chat model {self.model!r} as the decision reviewer; "
-                "the decision reviewer is a Decisions-API model (backend decisions). "
-                "Set allow_chat_model: true only to compare against a chat model on purpose"
-            )
 
     @model_validator(mode="after")
     def _decision_model_guard(self) -> "ReviewerSpec":
@@ -1167,15 +636,27 @@ class ReviewerSpec(BaseModel):
         # explicit opt-in, so the two can no longer be swapped silently.
         from mailroom_sandbox.decision_backends import is_decisions_model
 
-        self._guard_decisions_backend(is_decisions_model)
-        self._guard_decisions_model_on_other_backend(is_decisions_model)
-        self._guard_max_input_chars()
-        self._guard_chat_api_opt_in()
+        if self.backend == "decisions" and not is_decisions_model(self.model):
+            raise ValueError(f"reviewer backend decisions needs a Decisions-API model (e.g. 'openai/gpt-6-luna-decisions'); "
+                             f"{self.model!r} is a chat model")
+        if self.backend == "decisions" and not self.questions:
+            raise ValueError("reviewer backend decisions needs questions: <stem> (config/decisions/<stem>.yaml)")
+        if self.backend == "decisions":
+            # A human verdict gates at confidence 0.0, parked only by a cutoff above 0.
+            zero = sorted(name for name, cutoff in self.classes.items() if cutoff <= 0)
+            if zero:
+                raise ValueError(f"reviewer backend decisions needs cutoffs above 0 ({', '.join(zero)}): "
+                                 "a human verdict gates at 0.0 and a cutoff of 0 would never park it")
+        if self.backend != "decisions" and is_decisions_model(self.model):
+            raise ValueError(f"{self.model!r} is a Decisions-API model; use reviewer backend decisions, not {self.backend!r}")
+        if self.backend == "api" and not self.allow_chat_model:
+            raise ValueError(f"reviewer backend api runs the chat model {self.model!r} as the decision reviewer; "
+                             "the decision reviewer is a Decisions-API model (backend decisions). "
+                             "Set allow_chat_model: true only to compare against a chat model on purpose")
         return self
 
 
 class TraceSpec(BaseModel):
-    model_config = {"extra": "forbid"}
     sink: Literal["langfuse", "phoenix", "otlp", "none"] = "langfuse"
     otlp: bool = True
     endpoint: str | None = None
@@ -1203,296 +684,6 @@ class ExtractionGateSpec(BaseModel):
         return self
 
 
-class ClosedFieldResolverSpec(BaseModel):
-    """The Decisions-model closed-field resolver of a ``decision_slots`` block (llm-mailroom
-    ``agents.closed_field_resolver``)."""
-    model_config = {"extra": "forbid"}
-    model: str = Field(min_length=1)
-    # The question-set stem, config/decisions/<stem>.yaml, of kind closed_field_resolver (locked by content).
-    questions: str = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _decisions_model(self) -> "ClosedFieldResolverSpec":
-        from mailroom_sandbox.decision_backends import is_decisions_model
-
-        if not is_decisions_model(self.model):
-            raise ValueError(f"decision_slots.resolver model {self.model!r} is not a Decisions-API model")
-        return self
-
-
-# llm-mailroom graph/decision_slots.py: the slot names and the shared keys of its taxonomy
-# ``decision_slots:`` block. The vendored module validates the values (preflight); these
-# names only catch a typo before anything is loaded.
-DECISION_SLOT_NAMES = ("sorter_reviewer", "archive_gate", "judge_replacement", "arbiter_veto",
-                       "judge_check", "boss_check", "closed_field_resolver", "field_review")
-_DECISION_SLOT_SHARED = ("gate_support_min", "cap_warmup", "gate_key_fields")
-# Slots that read the pipeline extraction gate's field_support.
-GATE_SLOTS = ("archive_gate", "judge_replacement", "arbiter_veto", "judge_check", "boss_check")
-
-
-def _slot_mode(slots: dict[str, Any], slot: str) -> str:
-    block = slots.get(slot) or {}
-    return str(block.get("mode", "baseline")) if isinstance(block, dict) else "baseline"
-
-
-def slots_are_baseline(slots: dict[str, Any] | None) -> bool:
-    """True when a ``decision_slots`` mapping changes nothing: every mode baseline, no reviewer park cap.
-
-    Shared by preflight and runtime activation, so an older vendored mailroom without slot
-    support runs exactly the blocks preflight accepted.
-    """
-    slots = slots or {}
-    reviewer = slots.get("sorter_reviewer") or {}
-    park_cap = reviewer.get("park_cap") if isinstance(reviewer, dict) else None
-    return all(_slot_mode(slots, s) == "baseline" for s in DECISION_SLOT_NAMES) and park_cap is None
-
-
-class DecisionSlotsSpec(BaseModel):
-    """llm-mailroom's ``decision_slots`` for a pipeline run, plus the resolver model.
-
-    Every key but ``resolver`` is written verbatim to the runtime taxonomy's
-    ``decision_slots:`` block (the vendored llm-mailroom validates it at preflight).
-    Slots that read the gate need the run's ``extraction_gate`` block; a
-    ``closed_field_resolver`` mode other than baseline needs ``resolver``; a
-    ``sorter_reviewer.park_cap`` needs a ``reviewer`` block.
-    """
-    model_config = {"extra": "allow"}
-    resolver: ClosedFieldResolverSpec | None = None
-
-    @model_validator(mode="after")
-    def _names(self) -> "DecisionSlotsSpec":
-        extra = dict(self.model_extra or {})
-        unknown = sorted(set(extra) - set(DECISION_SLOT_NAMES) - set(_DECISION_SLOT_SHARED))
-        if unknown:
-            raise ValueError(f"decision_slots: unknown keys {unknown}; slots are {list(DECISION_SLOT_NAMES)}")
-        for name in DECISION_SLOT_NAMES:
-            block = extra.get(name)
-            if block is not None and not isinstance(block, dict):
-                raise ValueError(f"decision_slots.{name} must be a mapping")
-            if isinstance(block, dict) and isinstance(block.get("mode"), bool):
-                raise ValueError(f"decision_slots.{name}.mode is a YAML boolean; write the mode as a word")
-        return self
-
-    def slots(self) -> dict[str, Any]:
-        """The llm-mailroom ``decision_slots:`` block (everything but ``resolver``)."""
-        return {k: v for k, v in sorted((self.model_extra or {}).items())}
-
-    def mode(self, slot: str) -> str:
-        return _slot_mode(self.slots(), slot)
-
-    def is_baseline(self) -> bool:
-        """True when no slot would change anything (every mode baseline, no reviewer park cap)."""
-        return slots_are_baseline(self.slots())
-
-
-# Routing thresholds a run may override (vendored graph/routing.py reads them per class).
-# arbiter_full_source_min_confidence (HF-014): the extraction confidence a whole-source arbiter
-# acceptance needs to archive; unset, the class's own ``low``. It can only lower the bar: the
-# vendored route already archives at ``low``, so a floor above it changes nothing.
-# archive_min_extraction_confidence (HF-035, per class only): an extraction under it never archives.
-# While the class's retry_max allows, an extraction node re-extracts it instead of archiving or asking
-# the judge, except a re-read HF-027 owes a correct-mode judge ruling, which gets that ruling. With
-# the budget spent, a judge proposal goes to the judge lane and an archive proposal goes straight to a
-# person, as does any archive proposal under the floor after a judge, arbiter, boss or governor
-# ruling. Unlike ``low`` it leaves classification routing alone.
-# HF-037: per-node bands; each falls back to the shared high / low (vendor_hotfixes.NODE_THRESHOLD_KEYS).
-_NODE_THRESHOLDS = ("sorter_high", "sorter_low", "reviewer_high", "arbiter_high", "extraction_low")
-_THRESHOLD_UNIT = ("high", "low", "judge_band_high", "arbiter_full_source_min_confidence",
-                   "archive_min_extraction_confidence", *_NODE_THRESHOLDS)
-# transient_retry_max (HF-012): node-level re-runs after a transient provider error.
-_THRESHOLD_COUNT = ("retry_max", "arbiter_retry_max", "judge_max_passes", "transient_retry_max")
-# Routing flags. judge_rejudge_retry (llm-mailroom #241, ships false): a retry whose
-# earlier attempt was judged goes back to judge_verify while judge passes remain.
-# Upstream reads it by truthiness, so only a real boolean is accepted here: a quoted
-# "false" would otherwise switch it on. The archive checks (llm-mailroom #309, all ship
-# false, which keeps the checks on): judge_complete_archives, arbiter_accept_archives and
-# judge_clears_low_confidence; true restores the old route, e.g. for a baseline arm.
-# judge_exhausted_to_arbiter (HF-011): a partial verdict on the last judge pass asks the arbiter.
-# arbiter_full_source (HF-014/HF-015): on a context-fitted route an arbiter acceptance from a
-# whole-source reading archives, and a ruling with no re-extraction budget left is final.
-# keep_best_attempt (llm-mailroom #254, ships false): the report and review handoff use the
-# best-judged extraction attempt instead of the latest; routing never reads it (Phase 5 part 1,
-# docs/design/specs/2026-11-27-phase5-attempt-hygiene-design.md).
-# caveat_acceptance_parks (HF-034): an arbiter accept_with_caveats parks for human review instead
-# of archiving, for a class whose self-reported confidence does not separate good from bad.
-# HF-038/HF-039/HF-041 default on in the overlay; explicit boolean overrides are locked per run.
-# specialist_field_definitions (overlay default on): the corporate composer (HF-020/HF-021) sends each
-# factual field's definition, the vendored core text and the Dojo registry's extension text.
-# judge_above_band (HF-007, overlay default true): false restores the judge band for that class, so
-# an extraction at or above judge_band_high skips the judge. It needs an explicit judge_band_high in
-# the same class block or at the top level (the vendored 0.85 would skip nearly every flash read), and
-# it is the per-class, locked replacement for the MAILROOM_JUDGE_HIGH_BAND shell switch.
-# skip_settled_verification (HF-040, overlay default on): an extraction under its HF-035 archive
-# floor whose confidence retry and arbiter repair are spent parks without more verification calls.
-# schema_error_detail (HF-047), judge_length_reask (HF-048) and park_below_floor_after_reread (HF-049)
-# default off (no overlay value): a run opts in, and its locked confidence block records the switch.
-_THRESHOLD_FLAG = ("judge_rejudge_retry", "judge_complete_archives", "arbiter_accept_archives",
-                   "judge_clears_low_confidence", "judge_exhausted_to_arbiter", "arbiter_full_source",
-                   "keep_best_attempt", "caveat_acceptance_parks", "judge_before_confidence_retry",
-                   "judge_class_guidance", "skip_settled_verification", "judge_above_band",
-                   "judge_field_contract", "specialist_field_definitions", "schema_error_detail",
-                   "judge_length_reask", "park_below_floor_after_reread")
-
-
-def _threshold_error(key: str, v: Any) -> str | None:
-    """Why one threshold value is invalid, or ``None`` when it is valid."""
-    if key in _THRESHOLD_FLAG:
-        return None if isinstance(v, bool) else "must be true or false (unquoted)"
-    number = isinstance(v, (int, float)) and not isinstance(v, bool)
-    if key in _THRESHOLD_COUNT:
-        return None if number and isinstance(v, int) and v >= 0 else "must be a non-negative integer"
-    # judge_band_high may sit just above 1.0 to judge every in-band extraction.
-    top = 1.01 if key == "judge_band_high" else 1.0
-    ok = number and math.isfinite(v) and 0 <= v <= top
-    return None if ok else f"must be a number in [0, {top}]"
-
-
-# A self-reported confidence scale is the model's own, so an HF-035 floor names the specialist
-# model it was calibrated on (archive_floor_model, required beside the floor, per class only);
-# ``archive_floor_mismatches`` refuses a run whose specialist for that class is another model.
-ARCHIVE_FLOOR_KEY = "archive_min_extraction_confidence"
-ARCHIVE_FLOOR_MODEL_KEY = "archive_floor_model"
-_THRESHOLD_TEXT = (ARCHIVE_FLOOR_MODEL_KEY,)
-# Document class -> its specialist agent (eval.primary.SPECIALISTS; a test keeps them equal).
-_CLASS_SPECIALIST = {"contract": "contracts_specialist", "merger_agreement": "merger_agreement_specialist",
-                     "corporate_record": "corporate_records_specialist",
-                     "correspondence": "correspondence_specialist", "insurance_claim": "insurance_claims_specialist"}
-# Keys that only mean something for one class: a top-level value would apply to every class.
-_THRESHOLD_CLASS_ONLY = (ARCHIVE_FLOOR_KEY, ARCHIVE_FLOOR_MODEL_KEY)
-
-
-def _check_thresholds(where: str, block: dict[str, Any]) -> None:
-    unknown = (set(block) - set(_THRESHOLD_UNIT) - set(_THRESHOLD_COUNT) - set(_THRESHOLD_FLAG)
-               - set(_THRESHOLD_TEXT))
-    if unknown:
-        raise ValueError(f"{where}: unsupported thresholds {sorted(unknown)}")
-    for key in _THRESHOLD_TEXT:
-        if key in block and not (isinstance(block[key], str) and block[key].strip()):
-            raise ValueError(f"{where}.{key} must be a non-empty model id")
-    for key in (*_THRESHOLD_FLAG, *_THRESHOLD_UNIT, *_THRESHOLD_COUNT):
-        error = _threshold_error(key, block[key]) if key in block else None
-        if error:
-            raise ValueError(f"{where}.{key} {error}")
-    if "low" in block and "high" in block and block["low"] > block["high"]:
-        raise ValueError(f"{where}: low must not exceed high")
-    if "sorter_low" in block and "sorter_high" in block and block["sorter_low"] > block["sorter_high"]:
-        raise ValueError(f"{where}: sorter_low must not exceed sorter_high")
-
-
-# Run-scoped generation parameters. Sampling keys match specialist_posture and
-# sampling.extra_overrides, so a YAML preset can carry the same role parameters
-# the posture table applies. Transports stay on agent_routes.
-GENERATION_KNOBS = frozenset({
-    "max_tokens", "temperature", "max_input_chars", "reasoning_effort",
-    "chunk_chars", "overlap_chars", "top_p", "top_k", "presence_penalty", "length_retries",
-})
-
-
-def _finite_number(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
-
-
-def _reject_range(value: Any, low: float, high: float, message: str, *, low_open: bool = False) -> None:
-    above = value > low if low_open else value >= low
-    if not _finite_number(value) or not above or value > high:
-        raise ValueError(message)
-
-
-def _reject_count(value: Any, minimum: int, message: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise ValueError(message)
-
-
-def _check_reasoning(value: Any) -> None:
-    if value is not None and not isinstance(value, str):
-        raise ValueError("reasoning_effort must be a string")
-
-
-def _check_temperature(value: Any) -> None:
-    _reject_range(value, 0, 2, "temperature must be finite in [0, 2]")
-
-
-def _check_top_p(value: Any) -> None:
-    _reject_range(value, 0, 1, "top_p must be finite in (0, 1]", low_open=True)
-
-
-def _check_presence(value: Any) -> None:
-    _reject_range(value, -2, 2, "presence_penalty must be finite in [-2, 2]")
-
-
-def _check_length_retries(value: Any) -> None:
-    _reject_count(value, 0, "length_retries must be an integer >= 0")
-
-
-def _check_count_knob(key: str, value: Any) -> None:
-    minimum = 0 if key == "overlap_chars" else 1
-    _reject_count(value, minimum, f"{key} must be a positive integer (overlap may be zero)")
-
-
-_KNOB_CHECKS = {
-    "reasoning_effort": _check_reasoning,
-    "temperature": _check_temperature,
-    "top_p": _check_top_p,
-    "presence_penalty": _check_presence,
-    "length_retries": _check_length_retries,
-}
-
-
-def _check_knob(key: str, value: Any) -> None:
-    """Reject a generation knob the runtime would misread."""
-    check = _KNOB_CHECKS.get(key)
-    if check is None:
-        _check_count_knob(key, value)
-        return
-    check(value)
-
-
-def archive_floor_mismatches(spec: Any) -> list[str]:
-    """Each class whose HF-035 floor names another model than the run's specialist for that class.
-
-    The specialist model is its ``agent_models`` entry, else its ``agent_routes`` entry, else
-    ``engine.model``. Preflight runs this again after the CLI overrides (``--model``,
-    ``--agent-model``, ``--agent-route``), which bypass the spec validators.
-    """
-    out: list[str] = []
-    for cls, block in sorted(((spec.confidence or {}).get("by_class") or {}).items()):
-        if not isinstance(block, dict) or ARCHIVE_FLOOR_KEY not in block:
-            continue
-        want = block.get(ARCHIVE_FLOOR_MODEL_KEY)
-        agent = _CLASS_SPECIALIST.get(cls)
-        route = spec.agent_routes.get(agent) if agent else None
-        have = (spec.agent_models or {}).get(agent) or (route.model if route is not None else spec.engine.model)
-        if have != want:
-            out.append(f"confidence.by_class.{cls}.{ARCHIVE_FLOOR_KEY} was calibrated on {want}, but this run "
-                       f"extracts {cls} with {have}; recalibrate it for {have} or drop it")
-    return out
-
-
-def parse_agent_knob_assignments(items: list[str] | None) -> dict[str, dict[str, Any]]:
-    """Parse ``NAME.key=value`` assignments into an agent-knob map.
-
-    ``value`` is YAML, so ``800000`` is an int and ``0.1`` is a float. Unknown
-    keys and a missing ``=`` raise ``ValueError``.
-    """
-    import yaml
-
-    out: dict[str, dict[str, Any]] = {}
-    for item in items or []:
-        agent, dot, rest = str(item).partition(".")
-        key, eq, raw = rest.partition("=")
-        if not dot or not eq or not agent.strip() or key not in GENERATION_KNOBS:
-            raise ValueError(
-                f"--agent-knob needs NAME.key=value (key one of {sorted(GENERATION_KNOBS)}), got {item!r}"
-            )
-        try:
-            value = yaml.safe_load(raw)
-        except yaml.YAMLError as exc:
-            raise ValueError(f"--agent-knob {item!r}: {exc}") from exc
-        _check_knob(key, value)
-        out.setdefault(agent.strip(), {})[key] = value
-    return out
-
-
 class RunSpec(BaseModel):
     schema_name: str = Field(default="sandbox.run/v1", alias="schema")
     run_id: str | None = None
@@ -1513,54 +704,25 @@ class RunSpec(BaseModel):
     agent_routes: dict[str, AgentRoute] = Field(default_factory=dict)
     reviewer: ReviewerSpec | None = None
     extraction_gate: ExtractionGateSpec | None = None
-    decision_slots: DecisionSlotsSpec | None = None
-    # Phase 4 correcting judge (spec "The switch"). Off, and unhashed, unless set.
-    judge: JudgeSpec | None = None
-    # Run-scoped routing thresholds (the taxonomy `confidence` block), merged over the
-    # vendored + overlay values. Thresholds are calibrated per model: a self-reported
-    # confidence scale differs between Qwen on OpenRouter and a Modal-served 9B.
-    confidence: dict[str, Any] = Field(default_factory=dict)
 
-    model_config = {"populate_by_name": True, "extra": "forbid"}
-
-    @field_validator("confidence")
-    @classmethod
-    def _confidence(cls, value: dict[str, Any]) -> dict[str, Any]:
-        _check_thresholds("confidence", {k: v for k, v in value.items() if k != "by_class"})
-        top = sorted(set(value) & set(_THRESHOLD_CLASS_ONLY))
-        if top:
-            raise ValueError(f"confidence: {top} apply to one class; set them under confidence.by_class.<class>")
-        by_class = value.get("by_class", {})
-        if not isinstance(by_class, dict):
-            raise ValueError("confidence.by_class must map doc classes to thresholds")
-        if value.get("judge_above_band") is False and "judge_band_high" not in value:
-            raise ValueError("confidence.judge_above_band: false needs an explicit confidence.judge_band_high "
-                             "(the band above which the judge is skipped)")
-        for name, block in by_class.items():
-            if not isinstance(block, dict):
-                raise ValueError(f"confidence.by_class.{name} must be a mapping")
-            _check_thresholds(f"confidence.by_class.{name}", block)
-            if block.get("judge_above_band") is False and "judge_band_high" not in block \
-                    and "judge_band_high" not in value:
-                raise ValueError(f"confidence.by_class.{name}.judge_above_band: false needs an explicit "
-                                 "judge_band_high for the class (or at the top level): the band above which "
-                                 "the judge is skipped")
-            if (ARCHIVE_FLOOR_KEY in block) != (ARCHIVE_FLOOR_MODEL_KEY in block):
-                raise ValueError(f"confidence.by_class.{name}: {ARCHIVE_FLOOR_KEY} and {ARCHIVE_FLOOR_MODEL_KEY} "
-                                 "go together (the floor is calibrated on one specialist model)")
-        return value
+    model_config = {"populate_by_name": True}
 
     @field_validator("agent_knobs")
     @classmethod
     def _knobs(cls, values: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        allowed = {"max_tokens", "temperature", "max_input_chars", "reasoning_effort", "chunk_chars", "overlap_chars"}
         for name, knobs in values.items():
-            if set(knobs) - GENERATION_KNOBS:
-                raise ValueError(
-                    f"{name}: unsupported generation knobs {sorted(set(knobs) - GENERATION_KNOBS)}; "
-                    "configure transports with agent_routes"
-                )
+            if set(knobs) - allowed:
+                raise ValueError(f"{name}: unsupported generation knobs {sorted(set(knobs) - allowed)}; configure transports with agent_routes")
             for key, value in knobs.items():
-                _check_knob(key, value)
+                if key == "reasoning_effort":
+                    if value is not None and not isinstance(value, str):
+                        raise ValueError("reasoning_effort must be a string")
+                elif key == "temperature":
+                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 2:
+                        raise ValueError("temperature must be finite in [0, 2]")
+                elif isinstance(value, bool) or not isinstance(value, int) or value < (0 if key == "overlap_chars" else 1):
+                    raise ValueError(f"{key} must be a positive integer (overlap may be zero)")
         return values
 
     @field_validator("task")
@@ -1573,112 +735,6 @@ class RunSpec(BaseModel):
         if self.extraction_gate is not None and self.task != "pipeline":
             raise ValueError(f"extraction_gate reviews pipeline extractions; task {self.task!r} runs none "
                              "(calibrate the gate with task: extraction_gate and a reviewer block)")
-        return self
-
-    @model_validator(mode="after")
-    def _slots_in_pipeline(self) -> "RunSpec":
-        slots = self.decision_slots
-        if slots is None:
-            return self
-        if self.task != "pipeline":
-            raise ValueError(f"decision_slots change pipeline routing; task {self.task!r} runs none")
-        needs_gate = [s for s in GATE_SLOTS if slots.mode(s) != "baseline"]
-        if needs_gate and self.extraction_gate is None:
-            raise ValueError(f"decision_slots {needs_gate} read the extraction gate: add an extraction_gate block")
-        if slots.mode("closed_field_resolver") != "baseline" and slots.resolver is None:
-            raise ValueError("decision_slots.closed_field_resolver needs decision_slots.resolver (model, questions)")
-        if slots.resolver is not None and slots.mode("closed_field_resolver") == "baseline":
-            raise ValueError("decision_slots.resolver is set but closed_field_resolver is baseline: nothing would call it")
-        if (slots.slots().get("sorter_reviewer") or {}).get("park_cap") is not None and self.reviewer is None:
-            raise ValueError("decision_slots.sorter_reviewer.park_cap caps the decision reviewer: add a reviewer block")
-        return self
-
-    @model_validator(mode="after")
-    def _subclass_schemas_in_pipeline(self) -> "RunSpec":
-        if self.job.subclass_schemas and self.task != "pipeline":
-            raise ValueError(f"job.subclass_schemas picks pipeline extraction schemas; task {self.task!r} runs no graph extraction")
-        if self.job.subclass_field_note and self.task != "pipeline":
-            raise ValueError(f"job.subclass_field_note annotates pipeline subclass schemas; task {self.task!r} "
-                             "runs no graph extraction")
-        if self.job.evidence_check and self.task != "pipeline":
-            raise ValueError(f"job.evidence_check filters pipeline extractions; task {self.task!r} runs no graph "
-                             "extraction")
-        if self.job.merger is not None and self.task != "pipeline":
-            raise ValueError(f"job.merger changes pipeline merger extraction; task {self.task!r} runs no graph "
-                             "extraction")
-        # ``isolated`` is the historical alias that runs the sorter spec alone (docs/jobs.md).
-        if self.job.long_document_head and self.task not in ("pipeline", "sorter", "isolated"):
-            raise ValueError(f"job.long_document_head cuts sorter and intake reads; task {self.task!r} runs "
-                             "neither")
-        if self.job.subclass_schemas is False and self.task == "pipeline":
-            raise ValueError("job.subclass_schemas is always on for pipeline runs: the predicted subclass's "
-                             "extraction schema is used whenever one is listed")
-        if self.job.subclass_schemas is None and self.task == "pipeline":
-            # A copy, so a JobSpec shared with another RunSpec is never changed; other tasks stay
-            # unset, so a dump re-validates for any task.
-            self.job = self.job.model_copy(update={"subclass_schemas": True})
-        return self
-
-    @model_validator(mode="after")
-    def _judge_in_pipeline(self) -> "RunSpec":
-        if self.judge is not None and self.task != "pipeline":
-            raise ValueError(f"judge: rules on pipeline extractions; task {self.task!r} runs no graph judge")
-        return self
-
-    @model_validator(mode="after")
-    def _keep_best_needs_verify_judge(self) -> "RunSpec":
-        # HF-025 writes a correct-mode judge's verified fixes into extracted_data, not into the
-        # attempt history, so restoring an earlier attempt could drop them.
-        if self.judge is None or self.judge.mode != "correct":
-            return self
-        blocks = [self.confidence or {}, *((self.confidence or {}).get("by_class") or {}).values()]
-        if any(isinstance(b, dict) and b.get("keep_best_attempt") is True for b in blocks):
-            raise ValueError("confidence.keep_best_attempt keeps an earlier attempt, but judge.mode correct "
-                             "applies fixes the attempt history does not hold; use judge.mode verify or drop "
-                             "the flag")
-        return self
-
-    @model_validator(mode="after")
-    def _archive_floor_on_its_model(self) -> "RunSpec":
-        mismatches = archive_floor_mismatches(self)
-        if mismatches:
-            raise ValueError("; ".join(mismatches))
-        return self
-
-    @model_validator(mode="after")
-    def _governor_in_pipeline(self) -> "RunSpec":
-        if self.job.governor is not None and self.task != "pipeline":
-            raise ValueError(f"job.governor budgets pipeline routing; task {self.task!r} runs no graph routing")
-        return self
-
-    @model_validator(mode="after")
-    def _blind_in_pipeline(self) -> "RunSpec":
-        if self.job.blind_routing and self.task != "pipeline":
-            raise ValueError(f"job.blind_routing hides labels from pipeline routing; task {self.task!r} runs no graph routing")
-        if self.job.blind_routing is None:
-            # Labels never reach a pipeline graph unless a spec asks for oracle routing by name.
-            self.job.blind_routing = self.task == "pipeline"
-        return self
-
-    @model_validator(mode="after")
-    def _handoff_in_specialist(self) -> "RunSpec":
-        if self.job.pipeline_handoff and self.task not in SPECIALIST_TASKS:
-            raise ValueError(f"job.pipeline_handoff reproduces the extract node's handoff for an isolated specialist; "
-                             f"task {self.task!r} is not a specialist run")
-        return self
-
-    @model_validator(mode="after")
-    def _specialist_subclass_source(self) -> "RunSpec":
-        mode, path = self.job.specialist_subclass, self.job.specialist_subclass_file
-        if mode != "none" and not self.job.pipeline_handoff:
-            raise ValueError("job.specialist_subclass names the subclass in the extract node's handoff; "
-                             "it needs job.pipeline_handoff: true")
-        if (mode == "sorter") != bool(path):
-            raise ValueError("job.specialist_subclass: sorter needs job.specialist_subclass_file "
-                             "(a saved sorter pass), and the file is used only in that mode")
-        if mode == "gold" and self.task == "merger_agreement_specialist":
-            raise ValueError("job.specialist_subclass: gold hands the merger specialist its scored "
-                             "merger_consideration token; use sorter or none")
         return self
 
     @model_validator(mode="after")
@@ -1745,20 +801,12 @@ def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
 
 
 def prompt_resolution_map(spec: RunSpec) -> dict[str, Any]:
-    """Normalize the prompt section (default + per-agent overrides).
-
-    Agents the section does not name are pinned to their lineage frontrunner
-    (:mod:`mailroom_sandbox.prompt_lineage`), as the run lock records them, so the
-    hash states the prompts that run, never the vendored defaults.
-    """
-    from mailroom_sandbox.prompt_lineage import with_lineage_defaults
-
-    prompt = with_lineage_defaults(spec.prompt, spec.task)
-    agents = prompt.get("agents", {}) if isinstance(prompt.get("agents"), dict) else {}
+    """Normalize the prompt section (default + per-agent overrides)."""
+    agents = spec.prompt.get("agents", {}) if isinstance(spec.prompt.get("agents"), dict) else {}
     normalized: dict[str, Any] = {}
     default = spec.prompt.get("default", {}) if isinstance(spec.prompt.get("default"), dict) else {}
-    # Absent and explicit code-default hash alike (the lineage defaults fill ``agents``).
-    normalized["default"] = _strip_none(dict(PromptRef(**(default or {"source": "code-default"}))))
+    if default:
+        normalized["default"] = _strip_none(dict(PromptRef(**default)))
     for agent, ref in agents.items():
         normalized.setdefault("agents", {})[agent] = _strip_none(dict(PromptRef(**ref)))
     # Hashed only when set, so every pre-existing run YAML keeps its spec_hash.
@@ -1782,16 +830,8 @@ def _vllm_core(vllm: VLLMSpec) -> dict[str, Any]:
     return core
 
 
-def spec_core(spec: RunSpec, *, source_sha256: str | None = None,
-              exclude_ids_sha256: str | None = None,
-              near_gold_sha256: str | None = None) -> dict[str, Any]:
-    """Return the behavioral core covered by spec_hash, excluding run_id/timestamps.
-
-    ``source_sha256`` supplies the local dataset hash instead of rereading it, and
-    ``exclude_ids_sha256`` the exclusion-file hash the prepared draw used, and
-    ``near_gold_sha256`` the near-gold overlay fingerprint the prepared rows used.
-    Errors resolving prompts or reading local dataset bytes propagate.
-    """
+def spec_core(spec: RunSpec) -> dict[str, Any]:
+    """The behavioral core the spec_hash covers (excludes run_id/timestamps)."""
     return {
         **({"agent_models": dict(sorted(spec.agent_models.items()))} if spec.agent_models else {}),
         **({"agent_knobs": spec.agent_knobs} if spec.agent_knobs else {}),
@@ -1799,13 +839,6 @@ def spec_core(spec: RunSpec, *, source_sha256: str | None = None,
         **({"reviewer": spec.reviewer.model_dump()} if spec.reviewer else {}),
         # Hashed only when set, so every pre-existing run YAML keeps its spec_hash.
         **({"extraction_gate": spec.extraction_gate.model_dump()} if spec.extraction_gate else {}),
-        # Hashed only when set, so every pre-existing run YAML keeps its spec_hash.
-        **({"decision_slots": spec.decision_slots.model_dump()} if spec.decision_slots else {}),
-        # Hashed only when set (with the reference pool's sha256), so every pre-existing run YAML
-        # keeps its spec_hash.
-        **({"judge": judge_core(spec.judge)} if spec.judge else {}),
-        # Hashed only when set, so every pre-existing run YAML keeps its spec_hash.
-        **({"confidence": spec.confidence} if spec.confidence else {}),
         "task": spec.task,
         # Hashed only when set, so every pre-existing run YAML keeps its spec_hash.
         **({"target": spec.target} if spec.target else {}),
@@ -1816,31 +849,12 @@ def spec_core(spec: RunSpec, *, source_sha256: str | None = None,
             "vllm": _vllm_core(spec.engine.vllm),
             "modal": _modal_core(spec.engine.modal),
         },
-        # api_cost_cap_usd, blind_routing, pipeline_handoff, schema_guide, longest_first,
-        # require_expanded_inputs, subclass_field_note, evidence_check, retry_billed_documents and governor are hashed only when set, so older YAMLs keep their
-        # hash. subclass_schemas is always on for pipeline runs, so it is hashed when on (with the
-        # field list's sha256) and absent for other tasks.
-        "job": {**{key: value for key, value in spec.job.model_dump().items()
-                   if not (key == "api_cost_cap_usd" and value is None)
-                   and not (key in ("blind_routing", "pipeline_handoff", "schema_guide", "longest_first",
-                                    "require_expanded_inputs", "subclass_field_note", "evidence_check",
-                                    "long_document_head", "retry_billed_documents")
-                                    and value is False)
-                   and not (key == "merger" and value is None)
-                   and not (key == "subclass_schemas" and not value)
-                   and key != "trace_reads"  # observational: never changes what a run does
-                   and not (key == "specialist_subclass" and value == "none")
-                   and not (key == "specialist_subclass_file" and value is None)
-                   and not (key == "governor" and value is None)},
-                **({"specialist_subclass_sha256": _file_sha256(spec.job.specialist_subclass_file)}
-                   if spec.job.specialist_subclass_file else {}),
-                **({"subclass_fields_sha256": _subclass_fields_sha256()} if spec.job.subclass_schemas else {}),
-                **(_merger_reads_shas() if spec.job.merger is not None else {})},
+        # api_cost_cap_usd is hashed only when set, so pre-SAND-089 YAMLs keep their hash.
+        "job": {key: value for key, value in spec.job.model_dump().items()
+                if not (key == "api_cost_cap_usd" and value is None)},
         "trace": spec.trace.model_dump(),
         "prompt": prompt_resolution_map(spec),
-        "dataset": spec.dataset.request_core(source_sha256=source_sha256,
-                                             exclude_ids_sha256=exclude_ids_sha256,
-                                             near_gold_sha256=near_gold_sha256),
+        "dataset": spec.dataset.request_core(),
     }
 
 
@@ -1856,12 +870,7 @@ def _route_core(route: Any) -> dict[str, Any]:
 
 
 def spec_hash(spec: RunSpec) -> str:
-    """Hash the behavioral core, resolving its current local inputs."""
-    return core_hash(spec_core(spec))
-
-
-def core_hash(core: dict[str, Any]) -> str:
-    """Hash an already frozen behavioral core without rereading local inputs."""
+    core = spec_core(spec)
     blob = json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 

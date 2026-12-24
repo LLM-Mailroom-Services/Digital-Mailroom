@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _art as art
+import _art as art  # noqa: E402  (shared kit lives beside this file)
 
 HERO = {
     'title': 'Mailroom Corpus EDA',

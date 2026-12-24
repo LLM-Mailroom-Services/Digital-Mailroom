@@ -1,6 +1,6 @@
 # AGENTS.md — The-Mailroom
 
-The-Mailroom is the **visual engine** for the `llm-mailroom` multi-agent legal-document pipeline. The Observatory and display API are trace-backend neutral: **Phoenix and Langfuse are primary backends**, and other sinks plug into `mailroom_ui.source_registry` via the `TraceSource` contract and source conformance kit. Every displayed run value is derived from the configured backends' traces, observations, scores and sessions. Never fabricate run data or fall back to local canned data. Python 3.11+, no build step.
+The-Mailroom is the **visual engine** for the `llm-mailroom` multi-agent legal-document pipeline: a pixel-art console (web + planned TUI) that renders every run from its Langfuse traces. **Langfuse is the sole source of truth** — every displayed value is derived from Langfuse traces, observations, scores, and sessions. This repo never fabricates or falls back to locally-canned data. Python 3.11+, no build step.
 
 ## Skills (tool selection)
 
@@ -15,7 +15,7 @@ open exactly one specialty skill. Companion to
 | `mailroom-tool-router` | Choosing among the stacks below |
 | `langfuse` | Default document display (SDK 2.50–4.x) |
 | `apache-phoenix` | Optional `MAILROOM_SOURCE=phoenix\|both` |
-| `braintrust` | External sink tooling; document display requires a registered conformant adapter |
+| `braintrust` | Not a display source — do not add one |
 | `huggingface` | Hub eval/pilot scripts; copied catalogs; offline scoring delegates to the optional Dojo engine |
 | `ollama` | Local LLM lives in sandbox/pipeline, not here |
 | `modal` | Remote GPU lives in sandbox/pipeline, not here |
@@ -32,8 +32,8 @@ open exactly one specialty skill. Companion to
 
 - **Expected location**: a sibling of this repo, i.e. `../llm-mailroom` from this checkout (e.g. `/Users/luciusjmorningstar/Downloads/llm-mailroom`). It is **not currently present on this machine** — clone it before relying on `MAILROOM_TAXONOMY`.
 - **Import pin**: optional extra `[pipeline]` installs dist `mailroom` from
-  `git+https://github.com/Exios66/llm-mailroom.git@41581508f5a29c6a5eee1ed0909fa24b526801ea` (package 0.9.3,
-  reviewed source adoption; llm-dojo-scoring v0.28.1, mailroom-dataset tag `v9.1`).
+  `git+https://github.com/Exios66/llm-mailroom.git@1a1ec3dfb4e71f615f5d34f6198f9d06fd8c26dd` (package 0.8.1,
+  reviewed source adoption; llm-dojo-scoring v0.24.2, mailroom-dataset tag `v9.1`).
   `mailroom_ui/producer.py` is the only import adapter — `pipeline.review_resolve`
   - `schemas.manifest` for REVIEW dispositions / `serialize_document`. Default
   `pip install -e ".[dev]"` stays light; missing extra falls back to the same
@@ -43,7 +43,7 @@ open exactly one specialty skill. Companion to
   local scoring formulas. Bump `MAILROOM_GIT_SHA` and the extra together.
 - It is the **upstream**: The-Mailroom reads *its* Langfuse project (US cloud, project `llm-mailroom`). Its `AGENTS.md` is authoritative for pipeline internals; consult it whenever the pipeline's tracing contract is in doubt.
 - **What we mirror from it, and must keep in sync (the #1 maintenance duty)** — when the pipeline changes, update all of these in one change:
-  - `mailroom_ui/pipeline_schema.py` — loads pipeline facts from the generated display contract `mailroom_ui/contract/mailroom-contract.json` (ADR-001; provenance in `contract/source.json`): graph nodes and spans, **`NODE_OBSERVATION_TYPES`**, the agent roster, live `DOC_CLASSES` with specialists, extraction fields and subclasses, **`FAILURE_CLASSES`**, Langfuse score aliases and confidence thresholds (incl. `by_class`). It keeps only visualizer decisions locally: `SPAN_STAGE_MAP` (span/node → floor `Stage`), `STAGE_PHASE`, `NODE_ORDER`, agent labels/roles, failure-class labels, `READ_SCORE_NAMES`. `contract_gaps()` lists anything in the contract the floor cannot show; `tests/test_contract_conformance.py` requires it to be empty. Never hand-edit the vendored JSON: run `python scripts/bump_producer_pin.py <sha> --version <x.y.z> --checkout ../llm-mailroom`.
+  - `mailroom_ui/pipeline_schema.py` — mirrors `src/graph/routing.py` + `src/config/taxonomy.yaml` + `src/observability/tracing.py` + `src/pipeline/failures.py`: node/span names (`SPAN_STAGE_MAP` incl. `normalize-intake` and the ModernBERT `intake-ml-triage` span), **`NODE_OBSERVATION_TYPES`** (chain/agent/evaluator/retriever/generation/span), stage→phase map, node order, agent roster (incl. `intake`, `sorter_reviewer`, `arbiter`, `judge`, `merger_agreement_specialist`, `insurance_claims_specialist`; reporter is procedural), live `DOC_CLASSES` (5 extract classes incl. live `merger_agreement` MAUD with its own specialist + `unknown` routing token; retired `court_opinion` / `due_diligence` / `compliance_filing` stay off the roster), Hub `DOC_SUBCLASS_BY_CLASS` + CUAD `CONTRACT_SUBTYPE_KEYS`, Langfuse score aliases (`extraction_verified_precision`), `SUITE_EXTRA_SCORES` (Enron/MAUD), `SPECIALIST_BY_DOC_CLASS`, confidence thresholds (+ `judge_band_high` 0.95, severity `by_class` bundled as `DEFAULT_BY_CLASS`), **`FAILURE_CLASSES`** + pared `EXTRACTION_FIELD_KEYS_BY_CLASS` (incl. MAUD `MergerAgreementExtraction`) / `validate_operator_extraction` (bundled schema provenance: llm-mailroom @959bb0b).
   - `mailroom_ui/prompt_registry.py` — verbatim `prompt_templates()` (all 18 agents; regenerate from an llm-mailroom checkout with llm-dojo-scoring importable).
   - `mailroom_ui/trace_interpreter.py` — maps its span names, Langfuse observation types (`type` / v4 `observationType`), trace metadata/input/output fields (`user_id`, `release`, `doc_subclass` / `contract_subtype`, `expected_hf_class` / `expected_subclass`, `normalize-intake` stats, `failure_class` / tagged `run aborted [<class>]:`), and score names (`JUDGE_VERDICT_SCORES` = `mailroom-pipeline-judge`, `JUDGE_QUALITY_SCORES` = `mailroom-pipeline-quality`, plus suite extras and the verified-precision alias).
   - Tests — `tests/fake_langfuse.py` fixtures mirror the trace contract (v2/v3 `type` and v4 `observationType`).
@@ -55,7 +55,7 @@ open exactly one specialty skill. Companion to
 
 ```bash
 pip install -e ".[dev]"        # install (deps NOT vendored; no venv in repo)
-pip install -e ".[pipeline]"   # pin llm-mailroom @ 41581508f5a29c6a5eee1ed0909fa24b526801ea (0.9.3, reviewed source adoption) (optional import)
+pip install -e ".[pipeline]"   # pin llm-mailroom @ 1a1ec3dfb4e71f615f5d34f6198f9d06fd8c26dd (0.8.1, reviewed source adoption) (optional import)
 python -m pytest tests/ -q     # whole suite (never hits real Langfuse)
 python -m server.main          # FastAPI web server on :8001 (also: mailroom-web)
 mailroom-hosted                # Observatory on 0.0.0.0 (public /live UI)
@@ -74,7 +74,7 @@ python scripts/eval_pipeline.py --session pilot-hf-...   # score existing traces
 python scripts/release.py --help     # semver release workflow (see below)
 scripts/publish_pages.sh       # build site/ + push gh-pages:/docs (NO Actions;
                                # one-time UI toggle: Pages → gh-pages → /docs)
-# Hosted Observatory: HF Docker Space (docs/deployment.md; Railway retired, ADR-005; platform PORT wins)
+# Railway Observatory: .railway/railway.py (IaC) + docs/deployment.md (platform PORT wins)
 python scripts/publish_space.py --check  # Hugging Face Docker Space payload
 # HF_TOKEN + LANGFUSE_* in the env — never commit keys:
 # python scripts/publish_space.py --repo <user>/mailroom-observatory
@@ -83,18 +83,17 @@ python scripts/publish_space.py --check  # Hugging Face Docker Space payload
 - Tests: `pytest tests/ -v`; coverage via `--cov=. --cov-report=html`.
 - **No linter, formatter, or typechecker is configured — don't invent one.**
 - Frontend is **vanilla HTML/CSS/JS with no build step and no npm** — never introduce a Node toolchain.
-- **CI is CircleCI** (`.circleci/config.yml`; never GitHub Actions). Job `python`: `scripts/bump_producer_pin.py --check` (one pin everywhere; vendored contract byte-identical to what was fetched) then the full pytest suite, including contract and source conformance. Job `desk`: `npm ci`, type-check + build, `npm audit --audit-level=high --omit=dev` for the React desk. The project must be enabled once in the CircleCI UI.
 - **GitHub Pages is deploy-from-branch only** (`scripts/publish_pages.sh` → `gh-pages:/docs`, folder `/docs` selected in Settings → Pages) — never add an Actions workflow for it (account cannot rely on Actions).
 - **main ↔ gh-pages sync**: enable the committed hook once per clone (`git config core.hooksPath hooks`) so pushing main auto-republishes the site; check drift with `scripts/publish_pages.sh --status` (exit 1 = stale). The publisher runs only from `main` — if GitHub Desktop left another branch checked out, switch back first.
 - Config lives in `.env` (see `.env.example`); copy `.env.example` → `.env` and add `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`.
 
 ## Architecture (not obvious from filenames)
 
-- `mailroom_ui/` — data core (reads configured trace backends through source adapters):
+- `mailroom_ui/` — data core (everything reads Langfuse only):
   - `langfuse_source.py` — Langfuse SDK adapter: `client.api.trace.list/get`, `client.api.observations.get_many`, `client.api.scores.get_many`, `client.api.sessions.list/get`; `TTLCache`; `LangfuseUnavailable`. `list_recent_runs()` uses trace-list responses only (cheap "light" runs for the floor); `get_run()` fetches observations+scores for drill-down.
   - `trace_interpreter.py` — `interpret_trace(trace, observations?, scores?)` → `PipelineRun`. Accepts **both v2/v3 snake_case and v4 camelCase** observation shapes (see SDK tolerance). Light runs (no observations arg) have empty span/generation detail. Re-run clustering: deterministic trace ids are reused by pilot/attempt re-runs, so a trace can carry several full runs — observations are clustered by time gaps (`RUN_GAP_S`) and only the latest cluster is kept.
   - `pipeline_schema.py` — topology mirror (see sister-repo section).
-  - `producer.py` — pinned llm-mailroom import adapter (`[pipeline]` extra @ `41581508f5a29c6a5eee1ed0909fa24b526801ea` / 0.9.3 (reviewed source adoption)).
+  - `producer.py` — pinned llm-mailroom import adapter (`[pipeline]` extra @ `1a1ec3dfb4e71f615f5d34f6198f9d06fd8c26dd` / 0.8.1 (reviewed source adoption)).
   - `models.py` — pydantic: `PipelineRun` (`doc_id`, `review_causes`, `needs_reconsideration`, `needs_human` includes archived objective misses, `failure_class` / `run_aborted`), `NodeSpan`, `Generation`, `Score`, `SessionSummary`, `Metrics`, `Stage`, `Phase`.
   - `reconsideration.py` — objective review causes (GT miss, judge MISS/PARTIAL, extraction score floor, schema/guardrail/parse, incomplete reporting). Never uses self-reported confidence.
   - `pipeline_ops.py` — producer watcher/inbox liveness (`MAILROOM_PIPELINE_URL`).
@@ -141,13 +140,11 @@ python scripts/publish_space.py --check  # Hugging Face Docker Space payload
   v9.1, pinned revision tag `v9.1` / ed7576b).
 - `scripts/seed_demo.py` — planned (M5): generates demo traces **into Langfuse** (env `demo`), never served directly.
 
-## Configured trace backends are the source of visualization
+## Langfuse is ALWAYS the source of visualization
 
-- Phoenix and Langfuse are primary adapters; neither is required when another conformant adapter is configured. `MAILROOM_SOURCE` selects one or more registered names; installed `mailroom.sources` entry points can add others.
-- Every run value comes from the configured source adapters through the backend. Keep sink-specific SDK code inside adapters; UI and poller code consume the normalized contract.
-- Demo/dev runs must be written into a trace backend (the current seed script targets Langfuse), never generated inside the display.
-- When all configured sources are unavailable, show **MAILROOM CLOSED — trace source unavailable**, never stale/canned runs. Explicit historical snapshot downloads remain separate from the live floor.
-- A new adapter must pass `tests/source_conformance.py` before being used for document display. Unsupported sinks need an adapter; do not silently route them through Langfuse.
+- Every display value comes from Langfuse via the backend; no local JSON fallbacks anywhere in the display path.
+- Demo/dev data is written **into** Langfuse (the seed script) so even development reads from Langfuse.
+- When Langfuse is unreachable, the UI must show a "MAILROOM CLOSED — no Langfuse connection" state, not stale or canned data.
 
 ## Langfuse SDK version tolerance
 
@@ -170,7 +167,7 @@ python scripts/publish_space.py --check  # Hugging Face Docker Space payload
 
 - `.env` is loaded by `server/main.py:run()` via `load_dotenv()`; if you launch uvicorn directly (`uvicorn server.main:app`) you must export the vars yourself. `LangfuseSource` reads `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` (default `https://us.cloud.langfuse.com`).
 - This repo uses **`LANGFUSE_HOST`** (SDK convention) while Langfuse docs/CLI use `LANGFUSE_BASE_URL`. `langfuse_host()` accepts `BASE_URL` as an alias when `HOST` is unset (Hugging Face Space secrets included).
-- All `MAILROOM_*` knobs (`MAILROOM_POLL_INTERVAL`, `MAILROOM_RECENT_WINDOW`, `MAILROOM_TRACE_LIMIT`, `MAILROOM_TRACE_TAGS`, `MAILROOM_TRACE_ENVIRONMENTS`, `MAILROOM_PORT`, `MAILROOM_TAXONOMY`, `MAILROOM_PIPELINE_URL`, `MAILROOM_PIPELINE_API_PREFIX`, `MAILROOM_API_URL`, `MAILROOM_OPERATOR_*`, `MAILROOM_BASE_DIR`, `MAILROOM_OBSERVER`) are documented in `.env.example`; poller/server read them at startup — restart to change. Platform `PORT` (Fly / Render / any container host) wins over `MAILROOM_PORT` via `listen_port()` — see `docs/deployment.md`.
+- All `MAILROOM_*` knobs (`MAILROOM_POLL_INTERVAL`, `MAILROOM_RECENT_WINDOW`, `MAILROOM_TRACE_LIMIT`, `MAILROOM_TRACE_TAGS`, `MAILROOM_TRACE_ENVIRONMENTS`, `MAILROOM_PORT`, `MAILROOM_TAXONOMY`, `MAILROOM_PIPELINE_URL`, `MAILROOM_PIPELINE_API_PREFIX`, `MAILROOM_API_URL`, `MAILROOM_OPERATOR_*`, `MAILROOM_BASE_DIR`, `MAILROOM_OBSERVER`) are documented in `.env.example`; poller/server read them at startup — restart to change. Platform `PORT` (Railway / Fly / Render) wins over `MAILROOM_PORT` via `listen_port()` — see `docs/deployment.md`.
 - `pipeline_schema.py` is cached at process level — editing `taxonomy.yaml` or the mirror requires a restart.
 
 ## Testing quirks

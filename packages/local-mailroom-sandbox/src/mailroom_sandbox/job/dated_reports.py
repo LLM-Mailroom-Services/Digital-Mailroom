@@ -14,7 +14,6 @@ readable by the scorecard command.
 from __future__ import annotations
 
 import logging
-import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
@@ -87,15 +86,6 @@ def _dated_reports_root(store: RunStore, root: Path) -> Path:
     return root / "reports" / report_folder(prefix) if prefix else root / "reports"
 
 
-_RERUN = re.compile(r"(?:-(?:retry|r\d+|c\d+k))+$")
-
-
-def _rerun_suffix(run_id: str) -> str:
-    """``-RETRY`` / ``-R2`` / ``-C16K`` for a rerun or arm of the same cell (every trailing tag, so ``-c28k-r2`` is ``-C28K-R2``), so it never overwrites the first run's report."""
-    match = _RERUN.search(run_id)
-    return match.group(0).upper() if match else ""
-
-
 def cell_stem(store: RunStore, *, lock: Mapping[str, Any] | None = None) -> tuple[str, str] | None:
     """Return ``(specialist_dir, filename_stem)`` or None if not a specialist cell."""
     lock = lock if lock is not None else (store.read_lock() or {})
@@ -113,31 +103,9 @@ def cell_stem(store: RunStore, *, lock: Mapping[str, Any] | None = None) -> tupl
     model = str((engine or {}).get("model") or "")
     short = _STEM_SHORT[folder]
     run_id = str(lock.get("run_id") or getattr(store, "run_id", "") or "")
-    if _is_api_run(lock, engine):
-        # A hosted-API run has no GPU shape, and its A/B arms share n, class and concurrency:
-        # the run id (unique per run) names the file, so arms never overwrite each other.
-        return folder, f"RUN-{n}-{short}-API-C{conc}-{run_id}"
-    suffix = _rerun_suffix(run_id)
+    suffix = "-RETRY" if run_id.endswith("-retry") else ""
     stem = f"RUN-{n}-{short}-{_quant_tag(model)}-{replicas}L4-C{conc}{suffix}"
     return folder, stem
-
-
-def _is_api_run(lock: Mapping[str, Any], engine: Mapping[str, Any]) -> bool:
-    """A hosted-API engine (``kind: openrouter``); a lock without a kind falls back to its profile.
-
-    ``vllm-local`` and ``vllm-remote`` runs also have no ``engine.modal``, so its absence is not the test.
-    """
-    kind = str((engine or {}).get("kind") or "")
-    return kind == "openrouter" if kind else str(lock.get("profile") or "") == "openrouter"
-
-
-def _owned_stem(day_dir: Path, stem: str, run_id: str) -> str:
-    """``stem``, or ``stem-<run_id>`` when another run's report already holds that name."""
-    report = day_dir / f"{stem}-REPORT.md"
-    if not run_id or not report.is_file():
-        return stem
-    head = report.read_text(encoding="utf-8").split("\n", 1)[0]
-    return stem if f"`{run_id}`" in head else f"{stem}-{run_id}"
 
 
 def dated_cell_dir(
@@ -166,7 +134,6 @@ def dated_cell_paths(
     folder, stem = mapped
     root = repo or repo_root()
     day_dir = _dated_reports_root(store, root) / local_report_date(now=now) / folder
-    stem = _owned_stem(day_dir, stem, str(store.run_id or ""))
     return {
         "dir": day_dir,
         "report": day_dir / f"{stem}-REPORT.md",
@@ -228,7 +195,6 @@ def render_quality_report(
     rec: Mapping[str, Any],
     *,
     scores: Mapping[str, Any] | None = None,
-    stem: str | None = None,
 ) -> str:
     lock = store.read_lock() or {}
     engine = lock.get("engine") if isinstance(lock.get("engine"), dict) else {}
@@ -243,13 +209,9 @@ def render_quality_report(
     overall = scores.get("overall_extraction_score")
     if overall is None:
         overall = mean_score
-    if stem is None:
-        mapped = cell_stem(store, lock=lock)
-        stem = mapped[1] if mapped else store.run_id
+    mapped = cell_stem(store, lock=lock)
+    stem = mapped[1] if mapped else store.run_id
     replicas = max(1, int((modal or {}).get("max_containers") or rec.get("replicas") or 1))
-    # An API-routed run has no GPU; never invent a shape for it. A "1xL4" claim on an
-    # OpenRouter run attributes hosted latency to hardware that never ran.
-    gpu = (modal or {}).get("gpu") or rec.get("gpu")
     conc = int((job or {}).get("concurrency") or rec.get("concurrency") or 1)
     model = str((engine or {}).get("model") or rec.get("model") or "")
     lines = [
@@ -263,7 +225,7 @@ def render_quality_report(
         f"| task / agent | `{lock.get('task')}` |",
         f"| prompt | `{rec.get('prompt_version') or (prompt.get('default') or {})}` |",
         f"| engine | `{model}` |",
-        f"| GPU shape | {f'**{replicas}×{gpu}**' if gpu else '—'} |",
+        f"| GPU shape | **{replicas}×{(modal or {}).get('gpu') or rec.get('gpu') or 'L4'}** |",
         f"| concurrency | **{conc}** |",
         f"| n | **{_cell_n(store, lock, items)}** |",
         f"| profile | `{lock.get('profile')}` |",
@@ -312,19 +274,15 @@ def render_quality_report(
     return "\n".join(lines)
 
 
-def render_serving_report(store: RunStore, rec: Mapping[str, Any], *, stem: str | None = None) -> str:
+def render_serving_report(store: RunStore, rec: Mapping[str, Any]) -> str:
     lock = store.read_lock() or {}
     engine = lock.get("engine") if isinstance(lock.get("engine"), dict) else {}
     modal = (engine or {}).get("modal") if isinstance(engine, dict) else {}
     job = lock.get("job") if isinstance(lock.get("job"), dict) else {}
     replicas = max(1, int((modal or {}).get("max_containers") or rec.get("replicas") or 1))
-    # An API-routed run has no GPU; never invent a shape for it. A "1xL4" claim on an
-    # OpenRouter run attributes hosted latency to hardware that never ran.
-    gpu = (modal or {}).get("gpu") or rec.get("gpu")
     conc = int((job or {}).get("concurrency") or rec.get("concurrency") or 1)
-    if stem is None:
-        mapped = cell_stem(store, lock=lock)
-        stem = mapped[1] if mapped else store.run_id
+    mapped = cell_stem(store, lock=lock)
+    stem = mapped[1] if mapped else store.run_id
     return "\n".join(
         [
             f"# Serving — `{store.run_id}`",
@@ -336,7 +294,7 @@ def render_serving_report(store: RunStore, rec: Mapping[str, Any], *, stem: str 
             f"| run_id | `{store.run_id}` |",
             f"| task | `{rec.get('task') or lock.get('task')}` |",
             f"| model | `{rec.get('model')}` |",
-            f"| GPU | {f'`{gpu}` ×{replicas}' if gpu else '—'} |",
+            f"| GPU | `{rec.get('gpu') or (modal or {}).get('gpu')}` ×{replicas} |",
             f"| n | {_cell_n(store, lock, store.load_items())} |",
             f"| concurrency | {conc} |",
             f"| wall_seconds | {_fmt(rec.get('wall_seconds'), 3)} |",
@@ -389,9 +347,8 @@ def write_run_reports(
     dest_dir.mkdir(parents=True, exist_ok=True)
     json_path = paths["serving_json"]
     metrics._atomic_write_serving_json(json_path, rec)
-    stem = str(paths["stem"])
-    paths["report"].write_text(render_quality_report(store, rec, scores=scores, stem=stem), encoding="utf-8")
-    paths["serving_md"].write_text(render_serving_report(store, rec, stem=stem), encoding="utf-8")
+    paths["report"].write_text(render_quality_report(store, rec, scores=scores), encoding="utf-8")
+    paths["serving_md"].write_text(render_serving_report(store, rec), encoding="utf-8")
     tui = serving_export_path(store, repo=repo)
     if tui is None:
         tui = metrics.default_serving_json_path(store.run_id)

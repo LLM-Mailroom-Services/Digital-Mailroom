@@ -33,13 +33,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import importlib.util
+import sys
 _b = Path(__file__).resolve()
 while not (_b / "_bootstrap.py").is_file():
     _b = _b.parent
 sys.path.insert(0, str(_b))
-from _bootstrap import ROOT
+from _bootstrap import ROOT  # noqa: E402
 
-from mailroom_eda.eval_contract import expected_gt_fields
+from mailroom_eda.eval_contract import expected_gt_fields  # noqa: E402
 
 
 def _audits_dir() -> Path:
@@ -79,7 +81,7 @@ EXPANSION_FAMILIES: tuple[dict[str, Any], ...] = (
     {
         "family": "grouping_scenarios",
         "title": "Grouping scenarios (§89: grouping scenarios; §14)",
-        "classes": (),
+        "classes": tuple(),
         "rationale": (
             "multi_document is zero for every class. §14A verified the honest "
             "source-field baseline (23/1,000 subject-thread rows on v9; header "
@@ -91,7 +93,7 @@ EXPANSION_FAMILIES: tuple[dict[str, Any], ...] = (
     {
         "family": "adversarial_ambiguous",
         "title": "Adversarial/ambiguous cases (§89; §30, §68)",
-        "classes": (),
+        "classes": tuple(),
         "rationale": (
             "challenge is zero for every class and the §68/§70/§72A fixture "
             "builders (fixtures.py) are scaffold-only until populated with "
@@ -171,8 +173,8 @@ EXPANSION_FAMILIES: tuple[dict[str, Any], ...] = (
             "Second-smallest class (152 rows vs a 600-row median class) and "
             "single-source (MAUD): the objective scarcity rule drives the "
             "priority — the merger class routes to its own "
-            "merger_agreement_specialist (live taxonomy; published rows carry "
-            "it as of the v9.3 amendment) and "
+            "merger_agreement_specialist (live taxonomy; published rows still "
+            "carry contracts_specialist until the v9.3 label revision) and "
             "needs statistical depth; format diversity within the class is "
             "the natural way to add it."
         ),
@@ -180,7 +182,7 @@ EXPANSION_FAMILIES: tuple[dict[str, Any], ...] = (
     {
         "family": "format_diversity",
         "title": "Format diversity (§89: format diversity; §58 ingestion)",
-        "classes": (),
+        "classes": tuple(),
         "priority_override": "low",
         "rationale": (
             "The P3 ingestion failure stage needs genuinely unreadable/"

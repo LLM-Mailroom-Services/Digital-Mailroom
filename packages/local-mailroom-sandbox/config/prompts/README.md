@@ -11,17 +11,6 @@ for a single experiment cell. Resolution: `src/mailroom_sandbox/prompt_registry.
 
 ## Sorter-condensed lineage (`sorter_condensed_v*`) — the sorter mutation surface
 
-Every unlocked eval defaults to the lineage frontrunner, never a superseded stem:
-`sandbox eval <agent>` without `--prompt` runs the agent's frontrunner (`prompt_lineage.
-default_stem_for`), `sandbox eval pipeline` / `sorter` / `extract` pin every unnamed lineage
-agent to its frontrunner (`prompt_lineage.apply_eval_defaults` — a no-op under a locked run
-policy or an explicit `--prompt-version` selection, which own the surface). Locked `sandbox run`
-specs resolve the same defaults at preflight. The guard tests
-(`tests/test_prompt_lineage.py`) fail the suite if a frontrunner is ever a superseded,
-rejected, not-adopted, withdrawn or not-yet-run version, or if the vendored sorter patch key
-drifts behind the lineage. Explicit stems (an eval-environment parity replay, a mutation arm)
-always win over the default.
-
 `sorter_condensed_v<N>.txt` is the token-budgeted sorter (rendered system prompt <= 4,000 chars,
 against ~25k for the frozen long-form V15). All further sorter improvements are new
 `sorter_condensed_v<N>` files; frontrunner, parents and validation runs are in
@@ -43,50 +32,21 @@ when, on the same documents as its reference run, its mean dojo score is not low
 | Agent | Frontrunner | Chars (frozen) | Validation vs frozen prompt |
 | --- | --- | --- | --- |
 | `insurance_claims_specialist` | `insurance_claims_specialist_condensed_v3` | 3,928 (6,277) | mean 0.770 → 0.899, 60/60 docs better; briefs all six corpus templates |
-| `correspondence_specialist` | `correspondence_specialist_condensed_v3` | 2,830 (6,113) | v2 vs frozen: mean 0.327 → 0.328, −28% input tokens; v3 vs v2: mean 0.332 → 0.346 on 40 docs, 8 wins / 3 losses |
+| `correspondence_specialist` | `correspondence_specialist_condensed_v2` | 2,467 (6,113) | mean 0.327 → 0.328; −28% input tokens |
 | `corporate_records_specialist` | `corporate_records_specialist_condensed_v1` | 2,289 (5,865) | mean 0.352 → 0.427; intent 19 → 27 of 40 |
 
-Candidates written from the 2026-11-18 label audit, not yet run: `correspondence_specialist_condensed_v4`
-and `corporate_records_specialist_condensed_v2` align the contact, demand, urgency, record-type map
-and core-field rules with `docs/gold-labels/LABELING_GUIDE.md`, the convention the repaired interim and
-near-gold labels follow. Earlier A/Bs scored only intent, subject matter, keywords and type, so A/B a
-candidate with `dataset.interim_labels: true`, `dataset.near_gold_labels: true` and
-`job.schema_guide: true` in both arms, on `config/splits/runbook-v1` dev (`sandbox splits show`).
-`sandbox schemas show --class <class> --verdict iterate` lists the fields worth scoring.
-
-Also from the repaired schema registry (SAND-108 decision 3, each parented on the deployed frontrunner):
-`contracts_specialist_condensed_v1` (from `contracts_specialist_v33_simplified`; names the 8 repaired
-contract fields that prompt never lists, the `party_roles` vocabulary, and `contract_value` as the plain
-dollar figure Dojo parses). `insurance_claims_specialist_condensed_v6` (from v3, asking for `cms_source_table`)
-was withdrawn before any run: the output schema cannot carry that field, which the pipeline derives
-from the subclass (`job.specialist_subclass` gives an isolated run one).
-The contracts frontrunner is `contracts_specialist_condensed_v3` (adopted 2026-11-29 after the rc.13 A/B against `v33_simplified`).
-`contracts_specialist_condensed_v4` is v3 with one change: its `effective_date` rule follows the labeling guide
-(a defined or stated effective or commencement date; null when the agreement is only dated, made or entered into
-as of a date, which is the `agreement_date`). v3 filled `effective_date` with the dated-as-of date, which rc.17
-scores as a false positive on a `signing_date_only` absence. The production slices name v4 from rc.17 on; it
-is a lineage candidate, not A/B tested, so a spec that does not name the agent still defaults to v3.
-Merger stays on `merger_agreement_specialist_maud_v2`: its only scored fields are the generated MAUD answers.
-
-Merger agreements are outside this lineage and keep their frozen production prompt. The vendored contracts key
-stays `contracts_specialist_v33` (below); a run selects v3 by naming it in `prompt.agents`.
+Contracts and merger agreements are outside this lineage and keep their frozen production prompts.
 
 ## Specialist production pins (DMR-074) — vendor mirrors
 
 Byte-identical exports of vendored `llm-mailroom` code-defaults. **Not** a
 floating Langfuse `production` label. Kept so historical reports and a vendor
 refresh stay reproducible. `python scripts/sync_specialist_prompts.py` writes
-**only** these stems, except `contracts_specialist_v33`.
-
-**`contracts_specialist_v33` is frozen** (`FROZEN` in `scripts/sync_specialist_prompts.py`): the
-file keeps its published bytes (sha256 `6a5047ed…`), sync never writes it, and `--check` fails if
-it is missing or its sha256 changes. Dojo 0.28 (schema v2) re-renders v33's "Registered schema
-fields" line under the same version id, so the vendored text is no longer the v33 that was scored.
-New contracts work goes to the condensed lineage in `specialist_condensed_lineage.yaml`, whose `contracts_specialist_condensed_v3` replaced `contracts_specialist_v33_simplified` as the contracts frontrunner on 2026-11-29. The production slices name its candidate `contracts_specialist_condensed_v4` from rc.17 on. A contracts override still patches the vendored `contracts_specialist_v33` key.
+**only** these stems.
 
 | Stem | Agent | Source of truth | Notes |
 | --- | --- | --- | --- |
-| `contracts_specialist_v33` | `contracts_specialist` | this file, frozen (sha256 `6a5047ed…`, `FROZEN` in `scripts/sync_specialist_prompts.py`); no longer the vendored `PROMPT_VERSIONS["contracts_specialist_v33"]` render | Mailroom production pin (entity-extraction has experimental v34–v41; **not** promoted). ~32k chars; doctrine lists retired `key_obligations` / `termination_clauses` then a PARED footer that forbids them. **Frozen** at sha256 `6a5047ed…`, the Dojo 0.27.2 render; no longer a vendor mirror. |
+| `contracts_specialist_v33` | `contracts_specialist` | `langchain_agents.prompts.PROMPT_VERSIONS["contracts_specialist_v33"]` | Mailroom production pin (entity-extraction has experimental v34–v41; **not** promoted). ~32k chars; doctrine lists retired `key_obligations` / `termination_clauses` then a PARED footer that forbids them. |
 | `merger_agreement_specialist_production` | `merger_agreement_specialist` | `agents.merger_agreement_specialist.SYSTEM_PROMPT` | MAUD production (V0 + doctrine); **not** CUAD v33 |
 | `corporate_records_specialist_production` | `corporate_records_specialist` | `agents.corporate_records_specialist.SYSTEM_PROMPT` | Base + `llm.prompt_doctrine` (doctrine still lists retired `key_provisions`) |
 | `correspondence_specialist_production` | `correspondence_specialist` | `agents.correspondence_specialist.SYSTEM_PROMPT` | Base + doctrine (doctrine lists retired `key_points` / `referenced_communications`; V0 lists live `intent` / `subject_matter` / `keywords`) |
@@ -96,7 +56,7 @@ Refresh vendor mirrors after a vendor sync:
 
 ```bash
 python scripts/sync_specialist_prompts.py          # writes vendor stems only
-python scripts/sync_specialist_prompts.py --check  # vendor identity, frozen sha256 pins, simplified stems present
+python scripts/sync_specialist_prompts.py --check  # vendor identity + simplified stems present
 ```
 
 ## Specialist simplified pins (SAND-026 / issue #32) — experiment surface
@@ -108,15 +68,6 @@ specialist evals inject this text (not vendor `SYSTEM_PROMPT` / Langfuse
 `production`). Promotion issues #4–#8 are **closed**; do not edit the stems
 without a sanctioned eval-environment re-freeze (eval-environment issue #19
 tracks cross-repo alignment).
-
-The live production pins are separate from these frozen stems. `slice-0100`
-pins `corporate_records_specialist_condensed_v1`,
-`correspondence_specialist_condensed_v3`, and
-`insurance_claims_specialist_condensed_v3`, and each asks for confidence as the
-share of fields found. The frozen corporate simplified stem still says
-confidence is not a registered field. That sentence stays in the frozen file.
-Contracts and merger stay on the code-default schema, which registers
-`confidence`.
 
 **Re-freeze (dojo #30):** `correspondence_specialist_simplified` and
 `corporate_records_specialist_simplified` carry the corrected text the dojo shipped
@@ -229,7 +180,7 @@ then-default `_simplified` stem are intentional non-catalog pins.
 ## SAND-042 repaired stems (frozen as eval-environment v4)
 
 Repaired stems from the SAND-042 schema-adherence root-cause analysis
-(`docs/design/sand42/schema-adherence-rca.md`), frozen in eval-environment as
+(`docs/SAND42-SCHEMA-ADHERENCE-RCA.md`), frozen in eval-environment as
 full-text mutations `insurance_claims_specialist_v4` and
 `merger_agreement_specialist_v4` (parents: the v3 GEPA keys). Their sha256
 and char counts are pinned under `frozen_successors` in
@@ -278,7 +229,7 @@ stems, except the `rca/` re-check runs, which pin the SAND-042 repaired stems ab
 | `scale-c1-4xl4-c16.yaml` | `scale-c1-4xl4-c16` | `sorter` | none (`code-default`) |
 | `scale-d1-awq-4xl4-c16.yaml` | `scale-d1-awq-4xl4-c16` | `sorter` | none (`code-default`) |
 
-Historical scorecards (`reports/SAND-32/correspondence/RUN-20-CORRESPONDENCE-AWQ-C8-REPORT.md` and
+Historical scorecards (`reports/RUN-20-CORRESPONDENCE-AWQ-C8-REPORT.md` and
 peers, fingerprint `285f423d3708`) recorded the **vendor production** stems
 in use at run time. Re-running the YAMLs above now uses simplified stems
 (new `spec_hash`). Do not rewrite those reports.

@@ -3,7 +3,7 @@ name = "mailroom-hub"
 version = "0.10.0"
 description = "Core Digital Mailroom monorepo: pipeline (llm-mailroom), scoring engine (llm-dojo-scoring), local sandbox (local-mailroom-sandbox), corpus EDA (mailroom-corpus-eda), and visualizer (The-Mailroom)"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 
 [tool.uv.workspace]
 members = [
@@ -35,14 +35,6 @@ dev = [
     "seaborn>=0.13",
     "squarify>=0.4",
     "huggingface_hub>=1.29",
-    "datasets>=5.1",
-    # The sandbox suite tests its own scheduler and coverage options.
-    "pytest-xdist>=3.6",
-    "pytest-cov>=5.0",
-    # llm-mailroom and sandbox tests build a wheel with this interpreter.
-    "pip>=24",
-    "setuptools>=68",
-    "wheel>=0.43",
     # Four built workspace members, editable in the shared venv. The sole
     # virtual member, mailroom-corpus-eda, has `package = false`; its script
     # deps (pandas/numpy/matplotlib/...) ride in transitively via the members
@@ -52,13 +44,6 @@ dev = [
     "mailroom-sandbox",
     "the-mailroom",
 ]
-
-[tool.uv]
-# The members pin different exact Modal SDKs in their optional deploy extras
-# (mailroom[deploy] 1.6.2, mailroom-sandbox[all] 1.6.4). One lockfile can hold
-# only one, so the hub resolves to the SDK the sandbox deploy contract verifies.
-# The members' own published pins are unchanged.
-override-dependencies = ["modal==1.6.4"]
 
 [tool.uv.sources]
 llm-dojo-scoring = { workspace = true }

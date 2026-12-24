@@ -2,22 +2,9 @@
 
 Grounded in the published Hugging Face dataset
 ``Lucius-Morningstar/mailroom-dataset`` (default + ``ground_truth`` configs;
-3,302 rows: 2,979 train / 323 test; current pin Hub tag ``v9.3`` (``ccd040f6``,
-what llm-mailroom pins and ``schemas/data/extraction_status.json`` is frozen from;
-the same rows as the v9 GT-closure revision ``46a4d3c2``, v9.1 ``ed7576b6``) — the v9 successor of the frozen v8 ``mailroom-corpus``
+3,302 rows: 2,979 train / 323 test; current pin Hub tag ``v9.2`` (same rows
+as the v9 GT-closure revision ``46a4d3c2``, v9.1 ``ed7576b6``) — the v9 successor of the frozen v8 ``mailroom-corpus``
 baseline).
-
-**v10 (0.28.0 aligns to it; not yet published).** The v10 revision built in
-``Exios66/Mailroom-Corpus-EDA`` keeps 3,292 rows (train 2,971 / test 321, 151
-mergers) and adds typed per-class configs (``gt_contract``, ``gt_merger_agreement``,
-``gt_correspondence``, ``gt_insurance_claim``, ``gt_corporate_record``), a blind
-``default`` (``document_id``, ``doc_text``, ``prompt``), ``routing``, and the long
-``cuad_clauses`` / ``maud_answers`` tables; the legacy ``ground_truth`` config stays,
-deprecated. The new configs carry ``subclass`` as the canonical key from
-:data:`DOC_TYPE_SUBCLASSES` (``source_subclass`` keeps the raw value), so the
-canonical keys are corpus surfaces too. :mod:`llm_dojo_scoring.schemas.v10_rows`
-maps a typed row onto the legacy ``gt_fields`` shape. The v10 tag and its commit
-are pinned here when the revision is published; until then ``v9.3`` is the pin.
 
 This module is the single source mapping each mailroom document class to:
 
@@ -37,7 +24,6 @@ from __future__ import annotations
 from typing import Any
 
 from ..config import CONTRACT_SUBTYPE_KEYS, MAUD_CONSIDERATION_TYPES, SUBTYPE_UNKNOWN
-from .doc_classes import DOC_CLASSES, ROSTER_DOC_TYPES, field_names, in_order
 from .equivalences import (
     equivalent_doc_subclasses,
     equivalent_subtypes,
@@ -52,7 +38,6 @@ __all__ = [
     "NATIVE_DOC_TYPES",
     "DOC_TYPE_SUBCLASSES",
     "CORPUS_SUBCLASS_SURFACES",
-    "RAW_CORPUS_SUBCLASS_SURFACES",
     "CORPUS_DIFFERENTIATORS",
     "CORPUS_EXTRACTION_FIELDS",
     "CUAD_CLAUSE_CATEGORIES",
@@ -61,8 +46,6 @@ __all__ = [
     "CORRESPONDENCE_TOPICS",
     "CORRESPONDENCE_SENTIMENT_LABELS",
     "INSURANCE_CLAIM_TYPES",
-    "COVERAGE_DETERMINATIONS",
-    "URGENCY_LEVELS",
     "INSURANCE_PRODUCT_LINES",
     "CMS_DOCUMENTED_ABSENT_FIELDS",
     "CMS_SOURCE_TABLES",
@@ -75,26 +58,20 @@ __all__ = [
 #: Hugging Face dataset id this module is pinned to.
 CORPUS_ID = "Lucius-Morningstar/mailroom-dataset"
 
-#: Legacy order of the corpus class tuples (corpus-present, then corpus-absent).
-#: A class added to the registry is appended after these.
-_CORPUS_ORDER = (
+#: Doc types that have at least one ground-truth row in the published merge.
+CORPUS_DOC_TYPES: tuple[str, ...] = (
     "contract",
     "insurance_claim",
     "merger_agreement",
     "correspondence",
     "corporate_record",
+)
+
+#: Native mailroom classes with no rows in the published merge.
+CORPUS_ABSENT_DOC_TYPES: tuple[str, ...] = (
     "due_diligence",
     "compliance_filing",
     "court_opinion",
-)
-
-#: Doc types that have at least one ground-truth row in the published merge
-#: (``DocClass.in_corpus`` in ``schemas/doc_classes.py``).
-CORPUS_DOC_TYPES: tuple[str, ...] = in_order((k for k, c in DOC_CLASSES.items() if c.in_corpus), _CORPUS_ORDER)
-
-#: Native mailroom classes with no rows in the published merge.
-CORPUS_ABSENT_DOC_TYPES: tuple[str, ...] = in_order(
-    (k for k, c in DOC_CLASSES.items() if not c.in_corpus), _CORPUS_ORDER
 )
 
 #: Full native taxonomy (corpus-present ∪ corpus-absent).
@@ -178,7 +155,7 @@ DOC_TYPE_SUBCLASSES: dict[str, tuple[str, ...]] = {
 #: Used by tests to pin corpus coverage; normalizers must resolve every value
 #: to a key in :data:`DOC_TYPE_SUBCLASSES` (or ``other`` only when the
 #: surface is the canonical other-bucket).
-_RAW_SUBCLASS_SURFACES: dict[str, tuple[str, ...]] = {
+CORPUS_SUBCLASS_SURFACES: dict[str, tuple[str, ...]] = {
     "contract": (
         "Affiliate_Agreements",
         "Agency Agreements",
@@ -246,16 +223,6 @@ _RAW_SUBCLASS_SURFACES: dict[str, tuple[str, ...]] = {
     ),
 }
 
-#: v10 configs carry the canonical key as ``subclass`` (``source_subclass`` keeps the
-#: raw surface above), so every canonical key is a surface as well.
-CORPUS_SUBCLASS_SURFACES: dict[str, tuple[str, ...]] = {
-    doc_type: raw + tuple(k for k in DOC_TYPE_SUBCLASSES[doc_type] if k not in raw)
-    for doc_type, raw in _RAW_SUBCLASS_SURFACES.items()
-}
-
-#: The raw (v9 ``expected_subclass``) surfaces only, without the v10 canonical keys.
-RAW_CORPUS_SUBCLASS_SURFACES: dict[str, tuple[str, ...]] = dict(_RAW_SUBCLASS_SURFACES)
-
 #: Ground-truth columns that actually vary by document type in the merge.
 #: Classification subclasses are listed even when they are not extraction fields.
 CORPUS_DIFFERENTIATORS: dict[str, tuple[str, ...]] = {
@@ -291,11 +258,111 @@ CORPUS_DIFFERENTIATORS: dict[str, tuple[str, ...]] = {
 }
 
 #: Extraction-schema fields each specialist suite must score, aligned to
-#: live mailroom ``EXTRACTION_SCHEMAS`` + taxonomy ``field_types``, derived from the
-#: document-class registry (``schemas/doc_classes.py``: edit the field there, not
-#: here), in specialist-roster order. Merger is ``MergerAgreementExtraction`` (no
-#: CUAD family/clauses); ``document_name`` is on the contracts / merger schema.
-CORPUS_EXTRACTION_FIELDS: dict[str, tuple[str, ...]] = {key: field_names(key) for key in ROSTER_DOC_TYPES}
+#: live mailroom ``EXTRACTION_SCHEMAS`` + taxonomy ``field_types``.
+#: Merger is ``MergerAgreementExtraction`` (no CUAD family/clauses).
+#: ``document_name`` is on the contracts / merger schema.
+CORPUS_EXTRACTION_FIELDS: dict[str, tuple[str, ...]] = {
+    "contract": (
+        "document_name",
+        "parties",
+        "effective_date",
+        "term_length",
+        "governing_law",
+        "contract_value",
+        "renewal_terms",
+        "cuad_family",
+        "merger_consideration",
+        "cuad_clauses",
+        "maud_clauses",
+    ),
+    "merger_agreement": (
+        "document_name",
+        "parties",
+        "effective_date",
+        "effective_time",
+        "governing_law",
+        "merger_consideration",
+        "maud_clauses",
+        "intent",
+        "subject_matter",
+        "keywords",
+    ),
+    "corporate_record": (
+        "entity_name",
+        "record_type",
+        "effective_date",
+        "signatories",
+        "jurisdiction",
+        "filing_number",
+        "intent",
+        "subject_matter",
+        "keywords",
+    ),
+    "due_diligence": (
+        "target_entity",
+        "diligence_type",
+        "material_findings",
+        "risk_flags",
+        "outstanding_items",
+        "document_date",
+        "prepared_by",
+    ),
+    "correspondence": (
+        "sender",
+        "recipient",
+        "additional_recipients",
+        "communication_type",
+        "communication_date",
+        "demand_amount",
+        "action_items",
+        "urgency",
+        "intent",
+        "subject_matter",
+        "keywords",
+    ),
+    "compliance_filing": (
+        "filing_type",
+        "regulatory_body",
+        "filing_date",
+        "due_date",
+        "entity_name",
+        "key_requirements",
+        "status",
+        "reference_number",
+    ),
+    "court_opinion": (
+        "case_name",
+        "court",
+        "date_decided",
+        "docket_number",
+        "opinion_type",
+        "parties",
+        "holding",
+        "legal_issues",
+        "outcome",
+        "citations",
+        "authored_by",
+    ),
+    "insurance_claim": (
+        "claim_number",
+        "policy_number",
+        "insurer",
+        "insured_party",
+        "claim_type",
+        "date_of_loss",
+        "date_filed",
+        "claimed_amount",
+        "adjuster",
+        "damages_description",
+        "coverage_determination",
+        "denial_reasons",
+        "supporting_documents",
+        "intent",
+        "subject_matter",
+        "keywords",
+        "claim_checklist",
+    ),
+}
 
 #: CUAD v1 clause-category names as they appear in ``cuad_clause_labels``.
 CUAD_CLAUSE_CATEGORIES: tuple[str, ...] = (
@@ -419,14 +486,6 @@ INSURANCE_PRODUCT_LINES: tuple[str, ...] = (
     "workers_comp",
     "other",
 )
-
-#: Closed ``coverage_determination`` vocabulary (0.28.0 ``label``), the outcomes the
-#: insurance specialist is told to quote (llm-mailroom ``insurance_claims_specialist``).
-COVERAGE_DETERMINATIONS: tuple[str, ...] = ("approved", "denied", "partial", "pending")
-
-#: Closed correspondence ``urgency`` vocabulary (0.28.0 ``label``); never absent:
-#: a neutral message is ``routine``.
-URGENCY_LEVELS: tuple[str, ...] = ("routine", "time-sensitive", "urgent", "critical")
 
 #: Subclass keys the sorter may emit for an insurance row, in catalog order:
 #: the CMS source tables (the 600 CMS rows' ``expected_subclass``) then the

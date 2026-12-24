@@ -697,32 +697,8 @@ def _quarantine(
             errors.append(f"quarantine_label_failed:{uid}")
 
 
-def _nested_message_bytes(part: email.message.Message) -> bytes | None:
-    """Serialise the forwarded message inside a ``message/rfc822`` part, else None."""
-    if part.get_content_type() != "message/rfc822":
-        return None
-    nested = part.get_payload()
-    if not isinstance(nested, list) or not nested:
-        return None
-    try:
-        return nested[0].as_bytes()
-    except Exception:
-        logger.warning("gmail_attachment_rfc822_serialise_failed", exc_info=True)
-        return None
-
-
-def extract_attachments(
-    msg: email.message.Message, rejected: list[tuple[str, str]] | None = None
-) -> list[tuple[str, bytes]]:
-    """Filename + decoded-payload pairs for every named attachment.
-
-    ``get_payload(decode=True)`` is ``None`` for multipart and ``message/rfc822``
-    parts. A forwarded ``message/rfc822`` part is kept as the nested message's
-    bytes (the usual screening then judges its extension and size). Any other
-    named part without a body is logged and, when ``rejected`` is given,
-    recorded there as ``(filename, "payload")`` so the sender hears about it
-    (#189).
-    """
+def extract_attachments(msg: email.message.Message) -> list[tuple[str, bytes]]:
+    """Filename + decoded-payload pairs for every named attachment."""
     attachments: list[tuple[str, bytes]] = []
     for part in msg.walk():
         filename = part.get_filename()
@@ -730,15 +706,6 @@ def extract_attachments(
             continue
         payload = part.get_payload(decode=True)
         if payload is None:
-            payload = _nested_message_bytes(part)
-        if not payload:
-            logger.warning(
-                "gmail_attachment_no_payload",
-                filename=filename,
-                content_type=part.get_content_type(),
-            )
-            if rejected is not None:
-                rejected.append((filename, "payload"))
             continue
         attachments.append((filename, payload))
     return attachments
@@ -886,7 +853,6 @@ _REJECT_SENTENCES = {
     "extension": "this file type is not accepted",
     "size": "the file is larger than the {max_mb} MB limit",
     "filename": "the attachment has no usable file name",
-    "payload": "the attachment had no readable content",
     "none": "the email had no attachment",
 }
 
@@ -1532,12 +1498,9 @@ def poll_once(
                     accepted, rejected = [], structure_rejects
                     report["prefiltered"] += 1
                 else:
-                    payload_rejects: list[tuple[str, str]] = []
                     accepted, rejected = _screen_attachments(
-                        extract_attachments(msg, payload_rejects),
-                        cfg["max_attachment_bytes"],
+                        extract_attachments(msg), cfg["max_attachment_bytes"]
                     )
-                    rejected = payload_rejects + rejected
                 for _name, reason in rejected:
                     if reason in ("extension", "filename"):
                         report["skipped_extension"] += 1
@@ -1923,20 +1886,6 @@ def triage_enabled() -> bool:
     )
 
 
-def _sender_reason(manifest: dict) -> str:
-    """The escalation reason as the external sender may see it.
-
-    Hard-fail branches append ``[cause: <exception text>]`` to
-    ``escalation_reason`` for the audit trail (#260). Exception text can carry
-    local paths, input values or provider detail, so the echo cuts the reason
-    at the first ``[cause:`` (everything after it is internal too). The
-    manifest and audit log keep the full text.
-    """
-    text = str(manifest.get("escalation_reason") or manifest.get("error_message") or "")
-    head, sep, _ = text.partition("[cause:")
-    return head.rstrip(" ;:-—") if sep else text
-
-
 def build_echo_body(manifest: dict, audit_rows: list[dict] | None = None, chain_valid: bool | None = None) -> str:
     """Render the completion report for one terminal manifest (plain text)."""
     stage = str(manifest.get("stage") or "unknown").upper()
@@ -2020,7 +1969,9 @@ def build_echo_body(manifest: dict, audit_rows: list[dict] | None = None, chain_
     if narrative:
         lines.append("-- WHAT HAPPENED " + "-" * 42)
         lines.append(narrative)
-        reason = _sender_reason(manifest)
+        reason = str(
+            manifest.get("escalation_reason") or manifest.get("error_message") or ""
+        )
         if stage_upper in ("REVIEW", "FAILED"):
             friendly = friendly_reason(reason)
             if friendly:
@@ -2064,7 +2015,7 @@ def build_echo_body(manifest: dict, audit_rows: list[dict] | None = None, chain_
         else:
             lines.append("archive detail unavailable in audit chain")
     else:
-        why = _sender_reason(manifest)
+        why = manifest.get("escalation_reason") or manifest.get("error_message") or ""
         lines.append(f"not archived — stage {stage}" + (f": {why}" if why else ""))
     lines.append("")
 
@@ -2138,11 +2089,11 @@ def friendly_reason(reason: str) -> tuple[str, str] | None:
             "second-opinion check on classification) failed and the "
             "pipeline failed safe: the document is parked for human review "
             "with the sorter's original answer intact. Nothing was "
-            "archived yet; the error type is shown below.",
+            "archived yet; the underlying error is shown below.",
             "Next steps: resolve from the review queue (The-Mailroom "
             "REVIEW, or POST /v1/review/<doc_id>/resolve) — approval "
-            "resumes the pipeline from extraction; the full error detail is "
-            "in the review record and audit log.",
+            "resumes the pipeline from extraction; the underlying error "
+            "text below names the exact cause.",
         )
     if "exceeds_free_budget" in text:
         return (
@@ -2199,10 +2150,7 @@ def _what_happened(manifest: dict, audit_rows: list[dict] | None) -> str:
     elif stage == "REVIEW":
         parts.append("parked in the human-review queue")
     elif stage == "FAILED":
-        if str(manifest.get("review_decision") or "").lower() == "rejected":
-            parts.append("rejected by a human reviewer and moved to the failed bin")
-        else:
-            parts.append("parked in the failed bin")
+        parts.append("parked in the failed bin")
     if "classified" in events and stage == "REVIEW":
         parts.append("classification completed before the escalation")
     return " → ".join(parts) if parts else ""
@@ -2324,7 +2272,7 @@ def build_echo_html(
                     )
                 break
     else:
-        why = _sender_reason(manifest)
+        why = manifest.get("escalation_reason") or manifest.get("error_message") or ""
         archive_html = (
             f'<div style="margin:10px 0;color:#cf222e;">Not archived &mdash; stage {_esc(stage)}'
             + (f": {_esc(why)}" if why else "")
@@ -2368,7 +2316,7 @@ def build_echo_html(
     narrative = _what_happened(manifest, audit_rows)
     what_html = ""
     if narrative:
-        reason = _sender_reason(manifest)
+        reason = str(manifest.get("escalation_reason") or manifest.get("error_message") or "")
         friendly = friendly_reason(reason) if stage in ("REVIEW", "FAILED") else None
         inner = f'<div>{_esc(narrative)}</div>'
         if friendly:
@@ -2520,7 +2468,7 @@ def _digest_summary(manifest: dict) -> dict:
         "doc_type": manifest.get("doc_type"),
         "doc_subclass": manifest.get("doc_subclass"),
         "confidence": manifest.get("classification_confidence"),
-        "reason": _sender_reason(manifest) or None,
+        "reason": manifest.get("escalation_reason") or manifest.get("error_message"),
         "model": debug.get("model") if isinstance(debug.get("model"), str) else None,
     }
 

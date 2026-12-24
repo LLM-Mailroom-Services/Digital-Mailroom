@@ -56,46 +56,41 @@ API_PROFILES = ("openrouter",)
 # slugs; without this the flagship default model always costed None (DMR-049).
 SANDBOX_MODEL_PRICES: dict[str, tuple[float, float]] = {
     "Qwen/Qwen3-8B": (0.03, 0.13),  # qwen/qwen3.7-flash champion
-    # SAND-077: Qwen3.5 rows price at their own OpenRouter canonical slug
-    # (same weights). List price checked 2026-11-25.
-    "Qwen/Qwen3.5-9B": (0.10, 0.25),  # qwen/qwen3.5-9b-20260310
+    # SAND-077: Qwen3.5 rows price at their own OpenRouter twin (same weights),
+    # list price checked 2026-10-30.
+    "Qwen/Qwen3.5-9B": (0.17, 0.25),  # qwen/qwen3.5-9b
     "Qwen/Qwen3.5-35B-A3B": (0.14, 1.00),  # qwen/qwen3.5-35b-a3b
-    "Qwen/Qwen3.5-27B": (0.26, 2.60),  # qwen/qwen3.5-27b-20260224
+    "Qwen/Qwen3.5-27B": (0.26, 2.60),  # qwen/qwen3.5-27b
     "Qwen/Qwen3-8B-AWQ": (0.03, 0.13),
     "Qwen/Qwen3-14B": (0.03, 0.13),
     "Qwen/Qwen3-14B-AWQ": (0.03, 0.13),
     # SAND-027 Granite twin: OpenRouter ibm-granite/granite-4.2-8b list price
-    # ($0.06/$0.15 per 1M) applies to both the bf16 id and the -fp8 Modal leg
+    # ($0.06/$0.25 per 1M) applies to both the bf16 id and the -fp8 Modal leg
     # (same weights; FP8 is the 1×L4 serve form).
-    "ibm-granite/granite-4.2-8b": (0.06, 0.15),
-    "ibm-granite/granite-4.2-8b-fp8": (0.06, 0.15),
-    # Local distill weights priced at the OpenRouter slug they stand in for
-    # (checked 2026-11-25). The 8B has no slug of its own.
-    "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B": (0.09, 0.18),  # deepseek/deepseek-v4-flash
+    "ibm-granite/granite-4.2-8b": (0.06, 0.25),
+    "ibm-granite/granite-4.2-8b-fp8": (0.06, 0.25),
+    "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B": (0.05, 0.25),  # deepseek-v4-flash
     "deepseek-ai/DeepSeek-R1-Distill-Llama-8B": (0.05, 0.25),
-    "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B": (0.68459, 1.551),  # deepseek/deepseek-v4-pro
+    "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B": (0.435, 0.87),  # deepseek-v4-pro
     # SAND-089: the OpenRouter ids themselves, so a paid API run can price (and cap)
-    # its token spend. Canonical-slug list price from /api/v1/models, checked 2026-11-25.
-    "qwen/qwen3.5-9b": (0.10, 0.25),
+    # its token spend. OpenRouter /api/v1/models list price, checked 2026-10-31.
+    "qwen/qwen3.5-9b": (0.17, 0.25),
     "qwen/qwen3.5-35b-a3b": (0.14, 1.00),
     "qwen/qwen3.5-27b": (0.26, 2.60),
     "openai/gpt-4o": (2.50, 10.00),
     "openai/gpt-6-luna-decisions": (0.10, 0.0),   # Decisions API: input only, no output charge
     "openai/gpt-6-luna": (0.10, 0.50),
     "qwen/qwen3.7-flash": (0.03, 0.13),
-    "deepseek/deepseek-v4-flash": (0.09, 0.18),  # slug price checked 2026-11-25
-    # Peak slug price (time-of-day windows fold into the dearest rate). Checked 2026-11-25.
-    "deepseek/deepseek-v4.1-flash-1017": (0.30, 1.20),
+    "deepseek/deepseek-v4-flash": (0.091, 0.182),
 }
 
 # Full OpenRouter price sheets (USD per 1M tokens) for the API models the sandbox runs, from
-# GET https://openrouter.ai/api/v1/models, canonical-slug prices checked 2026-11-25.
-# A tier applies to a whole call whose prompt reaches ``min_prompt_tokens``: Qwen 3.7 Flash
-# is $0.03/$0.13 below 32k prompt tokens, $0.10/$0.40 from 32k and $0.20/$0.80 from 256k,
-# so a flat price under-counts every
+# GET https://openrouter.ai/api/v1/models, checked 2026-11-01. A tier applies to a whole call
+# whose prompt reaches ``min_prompt_tokens``: Qwen 3.7 Flash is $0.03/$0.13 below 32k prompt
+# tokens, $0.10/$0.40 from 32k and $0.20/$0.80 from 256k, so a flat price under-counts every
 # long document. The live copy is config/api_prices.yaml (refresh it with
 # scripts/refresh_api_prices.py); this table is the fallback when that file is missing.
-API_PRICES_CHECKED = "2026-11-25"
+API_PRICES_CHECKED = "2026-11-01"
 API_PRICE_SHEETS: dict[str, list[dict[str, float]]] = {
     "qwen/qwen3.7-flash": [
         {"min_prompt_tokens": 0, "prompt": 0.03, "completion": 0.13, "cache_read": 0.006, "cache_write": 0.038},
@@ -104,27 +99,14 @@ API_PRICE_SHEETS: dict[str, list[dict[str, float]]] = {
     ],
     "openai/gpt-6-luna-decisions": [
         # Decisions API (/api/alpha/decisions): billed on input only.
-        # Cache rates are the slug's published zeros (cached input is not re-billed).
-        {"min_prompt_tokens": 0, "prompt": 0.10, "completion": 0.0, "cache_read": 0.0, "cache_write": 0.0},
+        {"min_prompt_tokens": 0, "prompt": 0.10, "completion": 0.0},
     ],
     "openai/gpt-6-luna": [
         {"min_prompt_tokens": 0, "prompt": 0.10, "completion": 0.50, "cache_read": 0.01, "cache_write": 0.125},
         {"min_prompt_tokens": 272_000, "prompt": 0.20, "completion": 0.75, "cache_read": 0.02, "cache_write": 0.25},
     ],
     "deepseek/deepseek-v4-flash": [
-        {"min_prompt_tokens": 0, "prompt": 0.09, "completion": 0.18, "cache_read": 0.018},
-    ],
-    "deepseek/deepseek-v4.1-flash-1017": [
-        {"min_prompt_tokens": 0, "prompt": 0.30, "completion": 1.20, "cache_read": 0.006},
-    ],
-    "qwen/qwen3.5-35b-a3b": [
-        {"min_prompt_tokens": 0, "prompt": 0.14, "completion": 1.00, "cache_read": 0.05},
-    ],
-    "qwen/qwen3.5-27b": [
-        {"min_prompt_tokens": 0, "prompt": 0.26, "completion": 2.6},
-    ],
-    "ibm-granite/granite-4.2-8b": [
-        {"min_prompt_tokens": 0, "prompt": 0.06, "completion": 0.15, "cache_read": 0.015},
+        {"min_prompt_tokens": 0, "prompt": 0.091, "completion": 0.182, "cache_read": 0.0182},
     ],
 }
 
@@ -157,142 +139,39 @@ def api_price_sheets() -> dict[str, list[dict[str, float]]]:
     return {**API_PRICE_SHEETS, **_FILE_SHEETS}
 
 
-def _decision_sheet(model: str) -> list[dict[str, float]] | None:
-    """A one-tier sheet for a pinned Decisions-API model (``config/decision_models.yaml``).
-
-    Exact id or canonical slug only, so a new model never inherits a longer-named sibling's price
-    through the prefix match below. The Decisions API bills input tokens only.
-    """
-    try:
-        from mailroom_sandbox.decision_backends import decision_model
-
-        row = decision_model(model)
-    except Exception:  # noqa: BLE001 - pricing falls back to the other tables
-        return None
-    if not row or row.get("prompt") is None:
-        return None
-    return [{"min_prompt_tokens": 0, "prompt": float(row["prompt"]), "completion": 0.0}]
-
-
-def _is_decision_variant(model: str, base: str) -> bool:
-    """A ``:variant`` id of a pinned Decisions-API model (``typesafe/jev-1.14:nitro``)."""
-    if ":" not in model:
-        return False
-    try:
-        from mailroom_sandbox.decision_backends import decision_model
-
-        return decision_model(base) is not None
-    except Exception:  # noqa: BLE001 - pricing falls back to the other tables
-        return False
-
-
 def price_sheet(model: str | None) -> list[dict[str, float]] | None:
-    """The tiered sheet for ``model`` (exact id, then a dated/suffixed id by prefix).
-
-    A ``:variant`` of a pinned Decisions-API model is priced only from an explicit sheet of its base id (an
-    ``api_prices.yaml`` row), never by the prefix match below: a chat model that shares the prefix would bill it at
-    chat rates. With no such row it has no price, so the paid-run budget check refuses it.
-    """
+    """The tiered sheet for ``model`` (exact id, then a dated/suffixed id by prefix)."""
     if not model:
         return None
     base = str(model).split(":", 1)[0]
     sheets = api_price_sheets()
     sheet = sheets.get(base)
     if sheet is None:
-        sheet = _decision_sheet(str(model))
-    if sheet is None and not _is_decision_variant(str(model), base):
         # Longest matching prefix, so "openai/gpt-6-luna-decisions-2026…" is not priced as gpt-6-luna.
         sheet = next((sheets[k] for k in sorted(sheets, key=len, reverse=True) if base.startswith(k)), None)
     return sheet
 
 
-def price_tier(model: str | None, prompt_tokens: float = 0) -> dict[str, float] | None:
-    """The price tier for one call of ``prompt_tokens``, including cache rates when the sheet has them."""
-    override = _token_price_override()
-    if override is not None:
-        return {"prompt": float(override[0]), "completion": float(override[1])}
-    sheet = price_sheet(model)
-    if sheet is None:
-        price = token_price(model) if model else None
-        if price is None:
-            return None
-        return {"prompt": float(price[0]), "completion": float(price[1])}
-    return max((t for t in sheet if float(prompt_tokens or 0) >= t.get("min_prompt_tokens", 0)),
-               key=lambda t: t.get("min_prompt_tokens", 0), default=sheet[0])
-
-
 def call_price(model: str | None, prompt_tokens: float = 0) -> tuple[float, float] | None:
     """USD per 1M (input, output) tokens for ONE call of ``prompt_tokens`` (its tier)."""
-    tier = price_tier(model, prompt_tokens)
-    if tier is None:
-        return None
+    override = _token_price_override()
+    if override is not None:
+        return override
+    sheet = price_sheet(model)
+    if sheet is None:
+        return token_price(model) if model else None
+    tier = max((t for t in sheet if float(prompt_tokens or 0) >= t.get("min_prompt_tokens", 0)),
+               key=lambda t: t.get("min_prompt_tokens", 0), default=sheet[0])
     return float(tier["prompt"]), float(tier["completion"])
 
 
-def call_cost(model: str | None, prompt_tokens: float, completion_tokens: float, *, calls: int = 1,
-              cached_tokens: float = 0, cache_write_tokens: float = 0) -> float | None:
-    """USD for ``calls`` calls totalling these tokens, each priced at its own (average) tier.
-
-    ``cached_tokens`` and ``cache_write_tokens`` are subsets of ``prompt_tokens`` (OpenRouter
-    counts them inside the prompt total and bills them at ``cache_read`` / ``cache_write``).
-    The remainder is billed at the prompt rate. With no cache split this is prompt × prompt
-    rate + completion × completion rate, as before.
-    """
+def call_cost(model: str | None, prompt_tokens: float, completion_tokens: float, *, calls: int = 1) -> float | None:
+    """USD for ``calls`` calls totalling these tokens, each priced at its own (average) tier."""
     calls = max(1, int(calls or 1))
-    prompt = float(prompt_tokens or 0)
-    completion = float(completion_tokens or 0)
-    tier = price_tier(model, prompt / calls)
-    if tier is None:
+    price = call_price(model, float(prompt_tokens or 0) / calls)
+    if price is None:
         return None
-    prompt_rate = float(tier["prompt"])
-    completion_rate = float(tier["completion"])
-    read_rate = float(tier["cache_read"]) if "cache_read" in tier else prompt_rate
-    write_rate = float(tier["cache_write"]) if "cache_write" in tier else prompt_rate
-    cached = min(max(0.0, float(cached_tokens or 0)), max(0.0, prompt))
-    written = min(max(0.0, float(cache_write_tokens or 0)), max(0.0, prompt - cached))
-    fresh = prompt - cached - written
-    return (fresh * prompt_rate + cached * read_rate + written * write_rate
-            + completion * completion_rate) / 1_000_000
-
-def _pair_numbers(pair: Sequence[Any]) -> tuple[float, float, float, float]:
-    """``(prompt, completion, cached, cache_write)`` from a call-usage row of 2 or 4 numbers."""
-    prompt = float(pair[0] or 0)
-    completion = float(pair[1] or 0) if len(pair) > 1 else 0.0
-    cached = float(pair[2] or 0) if len(pair) > 2 else 0.0
-    written = float(pair[3] or 0) if len(pair) > 3 else 0.0
-    return prompt, completion, cached, written
-
-
-def item_calls_cost(model: str | None, item: Mapping[str, Any]) -> tuple[float | None, bool]:
-    """USD for one item's calls and whether the figure is approximate.
-
-    With ``call_usage`` (``[[prompt, completion], ...]`` or
-    ``[[prompt, completion, cached, cache_write], ...]``, one row per call) each call is priced
-    at its own tier, and cached prompt tokens at the cache rate when the row carries them.
-    Otherwise the item's totals are priced at its average call's tier; on a tiered sheet that
-    is approximate when the item has several calls and its prompt total reaches a tier
-    threshold, since the calls may straddle it.
-    """
-    calls_usage = item.get("call_usage")
-    if isinstance(calls_usage, list) and calls_usage:
-        total = 0.0
-        for pair in calls_usage:
-            prompt, completion, cached, written = _pair_numbers(pair)
-            cost = call_cost(model, prompt, completion, cached_tokens=cached, cache_write_tokens=written)
-            if cost is None:
-                return None, False
-            total += cost
-        return total, False
-    prompt, completion = float(item.get("prompt_tokens") or 0), float(item.get("completion_tokens") or 0)
-    calls = max(1, int(item.get("llm_calls") or 1))
-    cost = call_cost(model, prompt, completion, calls=calls,
-                     cached_tokens=float(item.get("cached_tokens") or 0),
-                     cache_write_tokens=float(item.get("cache_write_tokens") or 0))
-    sheet = price_sheet(model) if _token_price_override() is None else None
-    thresholds = [float(t.get("min_prompt_tokens", 0)) for t in sheet or [] if float(t.get("min_prompt_tokens", 0)) > 0]
-    approximate = calls > 1 and bool(thresholds) and prompt >= min(thresholds)
-    return cost, approximate
-
+    return (float(prompt_tokens or 0) * price[0] + float(completion_tokens or 0) * price[1]) / 1_000_000
 
 # Modal GPU $/hr (modal.com/pricing, verified 2026-09-09 — see deploy/README.md).
 # Override a single rate with MODAL_GPU_USD_PER_HOUR (applies to whatever GPU
@@ -419,13 +298,8 @@ def lock_gpu_fleet(lock: Mapping[str, Any]) -> list[tuple[str, int]]:
     """
     modal, on_modal = _lock_base(lock)
     routes = _routed_apps(lock)
-    kind = (lock["engine"].get("kind") or "modal-vllm") if isinstance(lock.get("engine"), Mapping) else "modal-vllm"
     base = [_billed_gpu(modal) if modal else ("L4", 1)]
     if routes and not on_modal:
-        base = []
-    elif kind == "openrouter" and not routes:
-        # #266: an unrouted openrouter base sits on no GPU — the default
-        # ``modal`` block is a phantom on both the record and the cost cap.
         base = []
     return base + routes
 
@@ -460,40 +334,6 @@ def _token_price_override() -> tuple[float, float] | None:
     if pin is None and pout is None:
         return None
     return (pin if pin is not None else 0.0, pout if pout is not None else 0.0)
-
-
-def _tiered_items_cost(items: Sequence[Mapping[str, Any]], model: str | None) -> tuple[float, int] | None:
-    """Sum of each item's calls priced at that call's own tier, for a model with a tiered sheet.
-
-    A tiered sheet (e.g. qwen3.7-flash: $0.03/M below 32k prompt tokens, $0.10/M from 32k) cannot be
-    priced from run totals: the totals hide which calls crossed the threshold, so a run mixing short
-    letters with 80k-token merger agreements came out about 2.8x too cheap at the run level. ``None``
-    for an untiered or unpriced model, a price override, or an item with no recorded usage (callers
-    then fall back to the flat estimate).
-
-    Returns ``(cost, approximate_items)``. Items with ``call_usage`` are priced call by call; an
-    older item with only totals and several calls is priced at its average call's tier, and when its
-    prompt total reaches a tier threshold (its calls may straddle it) it counts in
-    ``approximate_items`` (see ``item_calls_cost``).
-    """
-    if _token_price_override() is not None:
-        return None
-    sheet = price_sheet(model)
-    if not sheet or len(sheet) < 2:
-        return None
-    total, approximate = 0.0, 0
-    for item in items:
-        prompt, completion = item.get("prompt_tokens"), item.get("completion_tokens")
-        if prompt is None and completion is None:
-            if item.get("ok", True) is not False:
-                return None
-            continue
-        cost, approx = item_calls_cost(model, item)
-        if cost is None:
-            return None
-        total += cost
-        approximate += approx
-    return round(total, 6), approximate
 
 
 def _estimate_cost(
@@ -547,17 +387,13 @@ def token_price_ceiling(model: str) -> tuple[float, float] | None:
     """Highest USD per 1M (input, output) tokens ``model`` can bill at any prompt size.
 
     Same lookup order as ``token_price``, but a tiered price sheet gives its dearest tier
-    (Qwen 3.7 Flash: $0.20/$0.80 at 256k+ prompt tokens, not the $0.03/$0.13 base). A tier's
-    ``cache_write`` rate counts as an input rate (a cache write can be dearer than fresh input:
-    Flash's 256k+ tier writes at $0.25), since a call whose cache split is unknown may have written
-    every prompt token. Spend ceilings and the signed budget bound use this; per-call cost uses
-    ``call_cost``.
+    (Qwen 3.7 Flash: $0.20/$0.80 at 256k+ prompt tokens, not the $0.03/$0.13 base). Spend
+    ceilings and the signed budget bound use this; per-call cost uses ``call_cost``.
     """
     if _token_price_override() is None and model:
         sheet = price_sheet(model)
         if sheet is not None:
-            return (max(max(float(t["prompt"]), float(t.get("cache_write", 0))) for t in sheet),
-                    max(float(t["completion"]) for t in sheet))
+            return (max(float(t["prompt"]) for t in sheet), max(float(t["completion"]) for t in sheet))
     return token_price(model)
 
 
@@ -565,8 +401,7 @@ def token_price(model: str) -> tuple[float, float] | None:
     """USD per 1M (input, output) tokens for ``model``, in ``_estimate_cost``'s order.
 
     The global override wins, then the checked price sheet (its base tier, ``min_prompt_tokens``
-    0), then the dojo table, then the sandbox table (exact id, then prefix). A ``:variant`` of a pinned
-    Decisions-API model skips the dojo table and the prefix match (``price_sheet`` refused it). None when no price
+    0), then the dojo table, then the sandbox table (exact id, then prefix). None when no price
     is known. For an upper bound over every prompt size use ``token_price_ceiling``.
     """
     override = _token_price_override()
@@ -578,10 +413,6 @@ def token_price(model: str) -> tuple[float, float] | None:
     if sheet is not None:
         # The checked sheet wins over the dojo table (whose deepseek-v4-flash price is stale).
         return float(sheet[0]["prompt"]), float(sheet[0]["completion"])
-    if _is_decision_variant(str(model), str(model).split(":", 1)[0]):
-        # price_sheet refused it: no other table's prefix match may price it at a chat model's rate either.
-        # Only an exact row for the variant itself stands.
-        return SANDBOX_MODEL_PRICES.get(model)
     try:
         dojo = price_for(model)
     except Exception:  # noqa: BLE001 — same soft fallback as _estimate_cost
@@ -776,13 +607,7 @@ def record_from_run(
         elif ok_items and not unobserved and total_tokens == 0 and _has_token_price(model):
             cost = 0.0
         else:
-            tiered = _tiered_items_cost(items, model)
-            cost = tiered[0] if tiered else None
-            if tiered and tiered[1]:
-                # multi-call items whose calls may straddle a price tier: priced at the average tier
-                rec["cost_tier_approximate_items"] = tiered[1]
-            if cost is None:
-                cost = _estimate_cost(prompt_tokens, completion_tokens, model)
+            cost = _estimate_cost(prompt_tokens, completion_tokens, model)
         if cost is not None:
             rec["estimated_cost_usd"] = float(cost)
             # tokens x a price table: label it so the dojo can stamp USD rows
@@ -1902,7 +1727,7 @@ def estimate_suite(
         "Specialists ≈1 LLM call/doc (vs sorter ~5); per-doc GPU $ should beat "
         "run-50 sorter ≈$0.16/doc if doc length is similar",
         "Anchors: run-50 sorter ~77 min / ~$8 on 2–3×L4; L4 gen ≈8.7–13.9 tok/s "
-        "(docs/design/dmr068/scale-matrix.md); Modal L4 ≈$0.80/GPU-hr",
+        "(docs/scale-matrix.md); Modal L4 ≈$0.80/GPU-hr",
         "Alternate ceiling: sorter ≈$0.032–0.05 per LLM-call × 150 docs ≈ "
         "$4.80–$7.50 if specialist docs match run-50 filing length and decode "
         "tails (use HIGH band + this ceiling when budgeting credits)",
@@ -2152,7 +1977,7 @@ def _estimate_optimizations(
             "expected_usd_saved": awq_save,
             "safe_now": False,
             "note": (
-                "Gate: ≥1.5× docs/min AND ≥98% accuracy (docs/design/dmr068/scale-matrix.md). "
+                "Gate: ≥1.5× docs/min AND ≥98% accuracy (docs/scale-matrix.md). "
                 "Do not swap the default bf16 suite until gated; optional path: "
                 'eval "$(sandbox modal-matrix env Qwen/Qwen3-8B-AWQ)"'
             ),

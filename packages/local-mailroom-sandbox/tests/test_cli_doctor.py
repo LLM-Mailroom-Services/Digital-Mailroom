@@ -14,27 +14,7 @@ import pytest
 from mailroom_sandbox import cli
 from mailroom_sandbox.tui.services_snapshot import read_services
 
-PIN = "modal client version: 1.6.4\n"
-
-
-@pytest.mark.parametrize("version", ["unrecognized", "modal client version: 0.1.0"])
-def test_binary_warning_preserves_installation_evidence(monkeypatch, version):
-    from mailroom_sandbox.services import doctor
-    monkeypatch.setattr("shutil.which", lambda name: "/fake/bin/" + name)
-    monkeypatch.setattr(doctor, "_version", lambda argv: None if version == "unrecognized" else "0.1.0")
-    row = doctor._binary("modal", needed=True, hint="install", version=["modal", "--version"], pin="1.6.4")
-    assert row.state == "warn" and row.readiness == "installed"
-
-
-@pytest.mark.parametrize("live,evidence", [(False, "configured"), (True, "reachable")])
-def test_missing_langfuse_sdk_preserves_endpoint_evidence(monkeypatch, live, evidence):
-    from mailroom_sandbox.services import doctor
-    monkeypatch.setenv("LANGFUSE_HOST", "http://trace.test")
-    monkeypatch.setenv("OBSERVABILITY_PROVIDER", "langfuse")
-    monkeypatch.setattr(doctor, "find_spec", lambda name: None)
-    monkeypatch.setattr(doctor, "_sink", lambda *a, **k: doctor.ServiceStatus("langfuse", "ok", "fixture", readiness=evidence))
-    row = doctor._langfuse(live=live)
-    assert row.state == "warn" and row.readiness == evidence
+PIN = "modal client version: 1.6.2\n"
 
 
 @pytest.fixture(autouse=True)
@@ -82,14 +62,14 @@ def test_json_rows_have_the_documented_fields(fake_bin, capsys, monkeypatch):
     _tools(fake_bin)
     monkeypatch.setenv("VLLM_BASE_URL", "http://vllm.test/v1")
     _rc, rows = _doctor(capsys)
-    assert set(rows["modal"]) == {"name", "state", "detail", "hint", "readiness"}
+    assert set(rows["modal"]) == {"name", "state", "detail", "hint"}
 
 
 def test_modal_ok_at_the_pinned_sdk(fake_bin, capsys, monkeypatch):
     _tools(fake_bin)
     monkeypatch.setenv("VLLM_BASE_URL", "http://vllm.test/v1")
     _rc, rows = _doctor(capsys)
-    assert rows["modal"]["state"] == "ok" and "1.6.4" in rows["modal"]["detail"]
+    assert rows["modal"]["state"] == "ok" and "1.6.2" in rows["modal"]["detail"]
 
 
 def test_modal_missing_is_a_warning_with_the_install_hint(fake_bin, capsys, monkeypatch):
@@ -103,7 +83,7 @@ def test_modal_off_the_pin_is_a_warning(fake_bin, capsys, monkeypatch):
     fake_bin.add("modal", rules=[{"prefix": ["--version"], "stdout": "modal client version: 1.4.0\n"}])
     monkeypatch.setenv("VLLM_BASE_URL", "http://vllm.test/v1")
     _rc, rows = _doctor(capsys)
-    assert rows["modal"]["state"] == "warn" and "1.4.0" in rows["modal"]["detail"] and "1.6.4" in rows["modal"]["detail"]
+    assert rows["modal"]["state"] == "warn" and "1.4.0" in rows["modal"]["detail"] and "1.6.2" in rows["modal"]["detail"]
 
 
 def test_ollama_is_skipped_when_the_profile_does_not_use_it(fake_bin, capsys, monkeypatch):
@@ -273,7 +253,7 @@ def test_live_ok_endpoint(fake_bin, capsys, monkeypatch):
 def _modal_endpoint_times_out(fake_bin, monkeypatch, rows):
     monkeypatch.setenv("VLLM_BASE_URL", "https://ws--sandbox-vllm-serve.modal.run/v1")
     fake_bin.add("modal", rules=[
-        {"prefix": ["--version"], "stdout": "modal client version: 1.6.4\n"},
+        {"prefix": ["--version"], "stdout": "modal client version: 1.6.2\n"},
         {"prefix": ["app", "list"], "stdout": json.dumps(rows)},
     ])
 
@@ -330,20 +310,11 @@ def test_live_modal_row_reads_the_account_without_touching_the_endpoint(fake_bin
 def test_live_modal_row_fails_when_the_account_cannot_be_read(fake_bin, capsys, monkeypatch):
     monkeypatch.setenv("VLLM_BASE_URL", "https://ws--sandbox-vllm-serve.modal.run/v1")
     fake_bin.add("modal", rules=[
-        {"prefix": ["--version"], "stdout": "modal client version: 1.6.4\n"},
+        {"prefix": ["--version"], "stdout": "modal client version: 1.6.2\n"},
         {"prefix": ["app", "list"], "code": 1, "stderr": "token invalid"},
     ])
     rc, rows = _doctor(capsys, "--live", "--service", "modal")
     assert rc == 1 and rows["modal"]["state"] == "fail" and "account check failed" in rows["modal"]["detail"]
-    assert rows["modal"]["readiness"] == "installed"
-
-
-def test_missing_modal_app_preserves_successful_account_evidence(monkeypatch):
-    from mailroom_sandbox.services import doctor
-    monkeypatch.setattr(doctor, "_binary", lambda *a, **k: doctor.ServiceStatus("modal", "ok", "installed", readiness="installed"))
-    monkeypatch.setattr("mailroom_sandbox.services.modal_cli.app_status", lambda app: {"deployed": False, "state": "stopped"})
-    row = doctor._modal("modal-vllm", live=True)
-    assert row.state == "fail" and row.readiness == "authenticated"
 
 
 def test_langfuse_warns_when_the_sdk_is_missing(fake_bin, capsys, monkeypatch):
@@ -469,17 +440,3 @@ def test_the_suite_never_loads_a_developers_env_file(monkeypatch, tmp_path):
     monkeypatch.delenv("SANDBOX_ENV_LEAK", raising=False)
     runtime.load_env_file()
     assert "SANDBOX_ENV_LEAK" not in os.environ
-
-
-def test_readiness_distinguishes_credentials_endpoint_and_auth(fake_bin, capsys, monkeypatch):
-    _tools(fake_bin)
-    monkeypatch.setenv("VLLM_BASE_URL", "http://vllm.test/v1")
-    monkeypatch.setenv("HF_TOKEN", "secret-not-output")
-    _, rows = _doctor(capsys)
-    assert rows["modal"]["readiness"] == "installed"
-    assert rows["hf-auth"]["readiness"] == "configured"
-    assert rows["provider"]["readiness"] == "configured"
-    monkeypatch.setattr("mailroom_sandbox.health.httpx.get", lambda *a, **k: httpx.Response(200, json={"data": []}))
-    _, rows = _doctor(capsys, "--live", "--service", "provider")
-    assert rows["provider"]["readiness"] == "reachable"
-    assert "secret-not-output" not in json.dumps(rows)

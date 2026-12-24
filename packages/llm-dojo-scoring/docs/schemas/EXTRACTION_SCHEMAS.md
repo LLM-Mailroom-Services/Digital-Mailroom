@@ -1,23 +1,16 @@
-# Entity extraction schemas — mailroom-dataset (Dojo v0.30.0)
+# Entity extraction schemas — mailroom-dataset (Dojo v0.20.0; registry v0.26.0)
 
 Pared live field maps for the **five primary document types** in
 [`Lucius-Morningstar/mailroom-dataset`](https://huggingface.co/datasets/Lucius-Morningstar/mailroom-dataset)
-(`ground_truth` config, Hub tag **v9.3** = commit `ccd040f6`, the revision `schemas/data/extraction_status.json`
-is frozen from and llm-mailroom pins; the same **3,302** rows as v9.2, v9.1 and the v9 GT-closure pin `46a4d3c2`:
+(`ground_truth` config, Hub tag **v9.2** — same 3,302 rows as the v9 GT-closure pin `46a4d3c2` and v9.1; most experiments ran on v9.1, **3,302** rows:
 2,979 train / 323 test). Authority is the dojo live roster, not the
 retired specialists.
 
-**Where the field lists live.** One hand-edited table, `llm_dojo_scoring/schemas/doc_classes.py`
-(`DOC_CLASSES`), holds each class's fields and scorer types; `DEFAULT_FIELD_TYPES`,
-`CORPUS_EXTRACTION_FIELDS`, the rosters and the other field sets derive from it. Which of those
-fields the dataset actually labels (and so scores today) is generated from the pinned dataset:
-[`GT_COVERAGE.md`](GT_COVERAGE.md), `extraction_schemas.scoreable_fields(<class>)`.
-
 | Pin | Value |
 |---|---|
-| Package | `llm-dojo-scoring` **v0.30.0** |
-| Field maps | `schemas/doc_classes.py` (`DOC_CLASSES`) is the one hand-edited table. `scoring.suites.DEFAULT_FIELD_TYPES` (class → field → type) is derived from it, and for the five live classes it must equal the taxonomy fixture `tests/fixtures/taxonomy_field_types.json`. `schemas.corpus.CORPUS_EXTRACTION_FIELDS` is a projection of the same registry to field names only (class → tuple of names), not a type map |
-| Taxonomy blob | llm-mailroom `src/config/taxonomy.yaml` blob SHA-1 `44e0ab59b6b705aed4c1939b5e85ed8499e38d0a` (the fixture's `authority_blob_sha1`) |
+| Package | `llm-dojo-scoring` **v0.20.0** |
+| Field maps | `DEFAULT_FIELD_TYPES` ≡ `CORPUS_EXTRACTION_FIELDS` ≡ taxonomy fixture `tests/fixtures/taxonomy_field_types.json` |
+| Taxonomy blob | llm-mailroom `src/config/taxonomy.yaml` SHA-1 `911ca16469045dc6dd16aed81671f6e8d8769223` |
 | Frozen prompts | `get_prompt(<agent>, family="production_prompts")` — eval-environment v1, frozen 2026-09-26T05:09:29+00:00 |
 | Live classes | `contract` · `merger_agreement` · `corporate_record` · `correspondence` · `insurance_claim` |
 | Not live | `unknown` (routing only) · `court_opinion` / `due_diligence` / `compliance_filing` (retired; zero corpus rows) |
@@ -45,7 +38,7 @@ get_prompt("contracts_specialist", family="production_prompts").text
 | `corporate_record` | 450 | 13.6% | SEC EDGAR S-1/8-K exhibits | `CorporateRecordExtraction` / `corporate_records_specialist` |
 | `correspondence` | 1,000 | 30.3% | Enron (dedup pool) | `CorrespondenceExtraction` / `correspondence_specialist` |
 | `insurance_claim` | 1,100 | 33.3% | CMS DE-SynPUF + GNOTHEIA + BDR + INSURBIAS | `InsuranceClaimExtraction` / `insurance_claims_specialist` |
-| **total** | **3,302** | 100% | | **75 field slots** across the five maps (17 + 21 + 9 + 11 + 17) |
+| **total** | **3,302** | 100% | | **58 field slots** across the five maps |
 
 91 EX-10 contracts are triage-only (`cuad_clause_labels` =
 `pending_annotation`) and stay **unscorable** until clause backfill.
@@ -58,7 +51,7 @@ get_prompt("contracts_specialist", family="production_prompts").text
 | `date` | Canonical ISO date; containment + partial-credit fallbacks |
 | `money` | Parse to float, ±$0.01; unparseable prose → fuzzy string |
 | `name` | Jaro–Winkler + token-set; containment first |
-| `label` | Closed vocabulary (`SCORED_ENUM_FIELDS`): aliases folded by `canonical_label` (`normalize_intent` for `intent`), then exact match — no partial credit, no embedding rescue. 0.28.0 retyped `cuad_family`, `merger_consideration`, merger `intent`, `communication_type`, `urgency`, `claim_type` and `coverage_determination` from `name` |
+| `label` | Controlled vocabulary: canonicalized via `normalize_intent`, then exact match — no partial credit, no embedding rescue |
 | `free_text` | SQuAD-style token F1 |
 | `entity_list` | Hungarian bipartite match, then set P/R/F1 |
 | `entity_list:name` | List items scored as `name` |
@@ -82,7 +75,7 @@ emit `confidence`.
 
 ---
 
-## 1. `contract` — `ContractExtraction` v2 (17 fields)
+## 1. `contract` — `ContractExtraction` (11 fields)
 
 CUAD commercial contracts only. Category, family, question and JSON-Schema
 catalog: [`CUAD_SCHEMA.md`](CUAD_SCHEMA.md) (`llm_dojo_scoring.schemas.cuad_schema`).
@@ -91,30 +84,19 @@ is situational context for `cuad_family`; verify against operative text.
 Do **not** emit `intent` / `subject_matter` / `keywords` /
 `effective_time`.
 
-v2 (0.28.0, mailroom-dataset v10 plan A1) adds the entity fields from
-`party_roles` to `territory` and drops the v1 parse-compat `merger_consideration` /
-`maud_clauses` from the live map: a prediction may still carry them (they are not
-extra keys) but they are never scored, so the contract headline can reach `full`.
-
 | Field | Type | Empty | Notes |
 |---|---|---|---|
 | `document_name` | `name` | `null` | Title as stated; never from filename |
 | `parties` | `entity_list:name` | `[]` | Full legal name + parenthetical alias when given |
-| `party_roles` | `entity_list:free_text` | `[]` | `'<party>: <role>'`; role in `CONTRACT_PARTY_ROLES` (licensor, licensee, supplier, customer, …, other) |
-| `signatories` | `entity_list:name` | `[]` | Persons who sign, as printed |
-| `agreement_date` | `date` | `null` | "Dated as of" or signature date, ISO (CUAD Agreement Date) |
 | `effective_date` | `date` | `null` | ISO `YYYY-MM-DD`; defined Effective Date beats signature date |
-| `expiration_date` | `date` | `null` | End of the initial term when stated as a date (CUAD Expiration Date) |
 | `term_length` | `free_text` | `null` | Duration of **the agreement**, not a sub-period |
-| `renewal_terms` | `free_text` | `null` | Renewal / evergreen / rollover language |
-| `termination_notice_period` | `free_text` | `null` | Notice to terminate or stop a renewal (CUAD Notice Period To Terminate Renewal) |
 | `governing_law` | `name` | `null` | Governing-law sentence only; no forum/venue |
-| `dispute_forum` | `name` | `null` | Courts or arbitral seat, separate from governing law |
 | `contract_value` | `money` | `null` | Currency phrase as written (`"$2,000,000"`); do not compute |
-| `payment_terms` | `free_text` | `null` | How and when consideration is paid |
-| `territory` | `free_text` | `null` | Stated territory (promoted from the family hints) |
-| `cuad_family` | `label` | `null` | Exactly one of 25 CUAD keys, or `other` |
+| `renewal_terms` | `free_text` | `null` | Renewal / evergreen / rollover language |
+| `cuad_family` | `name` | `null` | Exactly one of 25 CUAD keys, or `other` |
+| `merger_consideration` | `name` | `null` | **Always `null` on CUAD rows** (parse-compat) |
 | `cuad_clauses` | `entity_list:free_text` | `[]` | `'<Atticus category>: <verbatim span>'` — present only |
+| `maud_clauses` | `entity_list:free_text` | `[]` | **Always `[]` on CUAD rows** (parse-compat) |
 
 **Subclass (sorter):** 25 CUAD families —
 `affiliate`, `agency`, `collaboration`, `co_branding`, `consulting`,
@@ -143,9 +125,7 @@ Insurance; Covenant Not To Sue; Third Party Beneficiary.
 
 **GT extras (not schema keys):** `expected_subclass`,
 `cuad_clause_labels` → category-presence scorer. 91 EX-10 rows remain
-`unscorable`. The CUAD-derived fields the coverage page lists as scored count
-through clause presence (`cuad.clause_presence.micro_f1`), not as separate
-field scores; field-micro P/R/F1/F2 on a presence-only row are null.
+`unscorable`.
 
 **Allowed `metric_id`:** `pipeline.extraction.overall`,
 `cuad.clause_presence.micro_f1`, `pipeline.extraction.field_micro_f1` /
@@ -156,34 +136,21 @@ to sandbox `contracts_specialist_v33_simplified`).
 
 ---
 
-## 2. `merger_agreement` — `MergerAgreementExtraction` v2 (21 fields)
+## 2. `merger_agreement` — `MergerAgreementExtraction` (10 fields)
 
 Agreement and Plan of Merger (including amended/restated). **Not** the
-CUAD extractor: never emit `cuad_family` or `cuad_clauses`. v2 (0.28.0,
-mailroom-dataset v10 plan A2) adds the deal entities from `acquirer` to
-`legal_counsel` and closes `merger_consideration` and `intent`.
+CUAD extractor: never emit `cuad_family` or `cuad_clauses`.
 
 | Field | Type | Empty | Notes |
 |---|---|---|---|
 | `document_name` | `name` | `null` | Title as stated |
 | `parties` | `entity_list:name` | `[]` | Parent, Merger Sub, Target, other named entities |
-| `acquirer` | `name` | `null` | The Parent, as printed |
-| `target` | `name` | `null` | The Company, as printed |
-| `merger_sub` | `entity_list:name` | `[]` | Merger subsidiary or subsidiaries |
-| `signatories` | `entity_list:name` | `[]` | Persons signing for each party |
 | `effective_date` | `date` | `null` | Calendar date only; **null when only an Effective Time exists** |
 | `effective_time` | `free_text` | `null` | Clock / TZ / defined-term Effective Time |
 | `governing_law` | `name` | `null` | Governing-law sentence; no forum/venue |
-| `per_share_cash_amount` | `money` | `null` | Cash per Target share (promoted from the hint) |
-| `exchange_ratio` | `free_text` | `null` | Parent shares per Target share (promoted from the hint) |
-| `target_termination_fee` | `money` | `null` | Fee payable by the Target |
-| `parent_termination_fee` | `money` | `null` | Reverse termination fee |
-| `outside_date` | `date` | `null` | End / Outside Date; ISO, or as printed when relative |
-| `financial_advisors` | `entity_list:name` | `[]` | From the brokers and fairness sections |
-| `legal_counsel` | `entity_list:name` | `[]` | From the notice "with a copy to" lines |
-| `merger_consideration` | `label` | `null` | One token: `all_cash` · `all_stock` · `mixed_cash_stock` · `mixed_cash_stock_election` · `other` |
+| `merger_consideration` | `name` | `null` | One token: `all_cash` · `all_stock` · `mixed_cash_stock` · `mixed_cash_stock_election` · `other` |
 | `maud_clauses` | `entity_list:free_text` | `[]` | `'<Question>: <Hub valid_class>'`; omit unanswered; never `"not specified"` |
-| `intent` | `label` | `null` | `effect_merger` · `amend_merger` · `other` (`MERGER_INTENTS`; `plan_of_merger` folds to `effect_merger`) |
+| `intent` | `name` | `null` | Short label (`effect_merger`, `amend_merger`, `plan_of_merger`, …) |
 | `subject_matter` | `free_text` | `null` | One grounded sentence |
 | `keywords` | `entity_list:name` | `[]` | ≤8 phrases copied from the text |
 
@@ -209,19 +176,8 @@ Per-question allowed answers, deal-point groups, the guided-decoding JSON Schema
 subclass table: [`MAUD_SCHEMA.md`](MAUD_SCHEMA.md) (`llm_dojo_scoring.schemas.maud_schema`).
 Ambiguous collapsed GT is `unscorable` on those keys, not a guessed match.
 
-**GT extras:** `expected_subclass`, `maud_clause_labels`. The MAUD labels are
-categorical (no text spans), so they convert to extraction gold the way CUAD
-labels feed a contract (`maud_schema.hub_merger_expected_fields`): `maud_clauses`
-is one `'<Question>: <Hub class>'` line per **answered** question (catalog order,
-verbatim Hub class; an answer or question the catalog does not know is kept as
-written; blank and `nan` answers are not labels, and neither is a question the MAUD
-scorer calls ambiguous: a `gt_ambiguous` flag or several distinct answers) and
-`merger_consideration` is the `Type of Consideration` answer's token, else the subtype's (`other` is never gold).
-`maud_clauses` is scored question by question (a wrong answer is a miss, bullets /
-case / quotes are tolerated), so it equals `maud_question_accuracy` on the same
-row. A pending, not-applicable or empty label map gives no gold and the row is
-unscorable. A payload with labels but nothing derivable keeps
-`maud.question.micro_accuracy` as its headline with null field-micro.
+**GT extras:** `expected_subclass`, `maud_clause_labels`. MAUD-only rows
+still score the content metric.
 
 **Allowed `metric_id`:** `pipeline.extraction.overall`,
 `maud.question.micro_accuracy`, `maud.clause_presence.rate`,
@@ -290,22 +246,20 @@ go in `demand_amount`, never insurance `claimed_amount`.
 | `sender` | `name` | `null` | Name / title / entity as written; press = issuer or media contact |
 | `recipient` | `name` | `null` | Named addressee; press/wire with none → `null` |
 | `additional_recipients` | `entity_list` | `[]` | CC / copied parties |
-| `communication_type` | `label` | `null` | 8 form tokens or `other` (see below); exact match since 0.28.0, so `demand` never matches `attorney_demand` |
+| `communication_type` | `name` | `null` | **8 tokens only** (see below). Unregistered form → `null`, **not** `other` (v0.19.1 re-freeze) |
 | `communication_date` | `date` | `null` | Date **sent** (ISO); not a deadline, meeting, or invoice date |
 | `demand_amount` | `money` | `null` | Exact dollars demanded; most non-demand mail is `null` |
 | `action_items` | `entity_list` | `[]` | ≤3 concrete actions with deadlines if stated |
-| `urgency` | `label` | never `null` | `routine` · `time-sensitive` · `urgent` · `critical`. Unspecified → `routine` |
+| `urgency` | `name` | never `null` | `routine` · `time-sensitive` · `urgent` · `critical`. Unspecified → `routine` |
 | `intent` | `label` | `null` | `payment_demand` · `notice` · `analysis` · `request` · `update` · `meeting_invite` · `press_communication` · `other`. Canonicalized via `normalize_intent`; exact match. |
 | `subject_matter` | `free_text` | `null` | One grounded sentence |
 | `keywords` | `entity_list:name` | `[]` | ≤8 phrases from the text |
 
-**`communication_type` vocabulary (8 + `other`):** `email`, `letter`, `memo`,
+**`communication_type` vocabulary (8):** `email`, `letter`, `memo`,
 `notice`, `demand`, `attorney_demand`, `press_release`,
-`meeting_request`, and `other` for a form outside the eight. Since 0.28.0
-(mailroom-dataset v10) the gold is the row's subclass, `other` included, so
-`other` is a scored token: emit it for an unregistered form, and `null` only
-when the text gives no form at all. v8 `voicemail` is **not** in v9 GT and
-normalizes to `other`.
+`meeting_request`. Sorter subclass catalog adds an `other` bucket; the
+extractor must emit `null` there. v8 `voicemail` is **not** in v9 GT and
+normalizes to `other` for classification only.
 
 **Content extras (scored, not schema keys).** Enron GT on all 1,000
 rows: `content_topic` (11) —
@@ -319,9 +273,8 @@ still score those metrics.
 `pipeline.enron.topic_accuracy` / `topic_f1_macro` /
 `sentiment_accuracy` / `sentiment_f1_macro`.
 
-**Frozen prompt:** `correspondence_specialist` `sha256 2b0b81ff…` (`production`; locally
-corrected `communication_type` fallback). The `production_prompts` candidate `_v8`
-(`sha256 e3bc920d…`) also types the content, not the carrier.
+**Frozen prompt:** `correspondence_specialist` `sha256 2b0b81ff…`
+(locally corrected `communication_type` fallback).
 
 ---
 
@@ -339,13 +292,13 @@ fields the text states.
 | `policy_number` | `id` | `null` | Exact printed policy number |
 | `insurer` | `name` | `null` | Carrier as written |
 | `insured_party` | `name` | `null` | Named insured / claimant |
-| `claim_type` | `label` | `null` | Extract enum **orthogonal** to subclass (see below) |
+| `claim_type` | `name` | `null` | Extract enum **orthogonal** to subclass (see below) |
 | `date_of_loss` | `date` | `null` | Loss/event date (ISO) |
 | `date_filed` | `date` | `null` | Filing date; not date of loss |
 | `claimed_amount` | `money` | `null` | Amount as stated (CMS rows: the paid amount; `0.0` is a stated zero); do not compute |
 | `adjuster` | `name` | `null` | Named adjuster only; CMS/GNOTHEIA/INSURBIAS often `null` (valid) |
 | `damages_description` | `free_text` | `null` | Loss/damages as described |
-| `coverage_determination` | `label` | `null` | `approved` · `denied` · `partial` · `pending` (`COVERAGE_DETERMINATIONS`); stated outcome words fold (`partially approved` → `partial`). Never infer from tone |
+| `coverage_determination` | `name` | `null` | As written: `approved` · `denied` · `partial` · `pending`. Never infer from tone |
 | `denial_reasons` | `entity_list:free_text` | `[]` | Stated grounds; `[]` when approved / pending / unstated |
 | `supporting_documents` | `entity_list` | `[]` | Referenced docs; CMS provider/NPI lines belong here |
 | `intent` | `label` | `null` | `claim_filing` · `coverage_determination` · `loss_report` · `claim_data_record` · `other`. Canonicalized via `normalize_intent`; exact match. |
@@ -405,7 +358,7 @@ consistency is degenerate on GT-shaped predictions.
 
 ---
 
-## Cross-class rules
+## Cross-class rules (v0.20.0)
 
 1. **One schema per document.** Fill only that class's keys. Foreign keys
    (`claim_number` on a letter, `sender` on a claim) are out of schema.
@@ -418,15 +371,8 @@ consistency is degenerate on GT-shaped predictions.
    `communication_type` / `claim_type` after reading the text.
 4. **Hub union GT.** `parse_gt_fields` + `scoring_gt_fields(..., drop_unmapped=True)`
    before scoring. `not_applicable` / `schema_documented_absence` /
-   `pending_annotation` are never required events: the first two are blanked
-   (labelled empty), a pending field is dropped (unlabelled). Passing the class-label
-   string as GT fails closed (`gt_wrong_schema`). A schema field the GT does
-   not label, or marks `pending_annotation`, is excluded from field-micro
-   P/R/F1 on both sides (a value there is not a false positive); a value on a
-   field labelled empty (`not_applicable`, `schema_documented_absence`), or an
-   off-schema key, is. A CMS row's `adjuster` / `denial_reasons` stay labelled
-   empty whatever their status (CMS documents them absent). A blank or literal `"nan"` `content_topic` /
-   `sentiment_label` is not a label and emits no topic / sentiment score.
+   `pending_annotation` are never required events. Passing the class-label
+   string as GT fails closed (`gt_wrong_schema`).
 5. **Perfect-prediction replay** (both splits, 3,302 rows, 19,924
    extraction events): 0 FN / 0 FP / 0 spurious fills; 91 triage-only
    contracts stay `unscorable`.
@@ -453,17 +399,9 @@ the scored vocabulary instead (`llm_dojo_scoring.schemas.scored_enums`):
 
 | Class | Field | Source of the vocabulary |
 |---|---|---|
-| `corporate_record`, `correspondence`, `insurance_claim`, `merger_agreement` | `intent` | `INTENT_LABELS` (`MERGER_INTENTS` since 0.28.0) |
-| `contract` | `cuad_family` | `DOC_TYPE_SUBCLASSES["contract"]` (0.28.0) |
-| `merger_agreement` | `merger_consideration` | `MAUD_CONSIDERATION_TYPES` (0.28.0) |
-| `correspondence` | `communication_type` | `DOC_TYPE_SUBCLASSES["correspondence"]` (0.28.0) |
-| `correspondence` | `urgency` | `URGENCY_LEVELS` (0.28.0) |
+| `corporate_record`, `correspondence`, `insurance_claim` | `intent` | `INTENT_LABELS` |
 | `insurance_claim` | `claim_type` | `INSURANCE_PRODUCT_LINES` (product lines only; CMS tables are `cms_source_table`) |
 | `insurance_claim` | `cms_source_table` | `CMS_SOURCE_TABLES` |
-| `insurance_claim` | `coverage_determination` | `COVERAGE_DETERMINATIONS` (0.28.0) |
-
-Every `label` field of the five live classes has an entry, and the scorer folds a
-value with `canonical_label(doc_type, field, value)` before the exact match.
 
 ```python
 from llm_dojo_scoring import (
@@ -492,7 +430,7 @@ a **document-type schema** plus a **schema per subtype**: 25 contract families,
 from llm_dojo_scoring import extraction_schema, iter_extraction_schemas, schema_coverage
 
 pde = extraction_schema("insurance_claim", "pde")      # any corpus surface works too
-pde.schema_id                    # "insurance_claim/pde@v9.3"
+pde.schema_id                    # "insurance_claim/pde@v9.2.1"
 pde.scored_fields                # fields that count when the row labels them
 pde.documented_absent_fields     # ("adjuster", "denial_reasons")
 pde.pending_fields               # ("claim_checklist",)
@@ -500,13 +438,11 @@ pde.json_schema()                # strict, typed object for guided decoding
 extraction_schema("contract", "License_Agreements").salient   # CUAD categories
 ```
 
-Each field has a status read from the v9.3 `ground_truth` rows (Hub tag `v9.3` @
-`ccd040f6`, the revision llm-mailroom pins; its per-field statuses equal those of
-v9.2.1, which added the corporate relabel), frozen in
+Each field has a status read from the v9.2.1 `ground_truth` rows (Hub branch
+`corporate-labels-v9.2.1` @ `0a2f8292`: v9.2 plus the corporate relabel), frozen in
 `llm_dojo_scoring/schemas/data/extraction_status.json` by
-`scripts/build_extraction_status.py --from-hub`. The source revision is in the file and in
-`extraction_status_source()`. The populated count behind every status is in the generated
-[`GT_COVERAGE.md`](GT_COVERAGE.md).
+`scripts/build_extraction_status.py`. The source revision is in the file and in
+`extraction_status_source()`.
 
 | Status | Meaning | Example |
 |---|---|---|
@@ -518,17 +454,15 @@ v9.2.1, which added the corporate relabel), frozen in
 | `pending_annotation` | in the live map, not labelled yet | correspondence `sender`, corporate entities, `claim_checklist` |
 | `not_applicable` | GT marks it n/a for the class | merger `intent` |
 
-What v9.3 labels, per class:
+What v9.2.1 labels, per class:
 
 - **contract**: CUAD clause labels give the six metadata fields and
   `cuad_clauses` for 22 families. Most `consulting`, `ip` and `supply` rows are
   still `pending_annotation`. `contract_value` has no source.
 - **merger_agreement**: `maud_clauses` (MAUD labels) and
-  `merger_consideration` (the `Type of Consideration` label, else the subtype). Of the
-  other 19 fields, 16 are pending and three (`intent`, `subject_matter`,
-  `keywords`) are `not_applicable`.
+  `merger_consideration` (the subtype). The other five fields are pending.
 - **corporate_record**: `intent`, `subject_matter`, `keywords`, `record_type`
-  (the subtype) and, since the v9.2.1 relabel, `entity_name` (the EDGAR
+  (the subtype) and, from the v9.2.1 relabel, `entity_name` (the EDGAR
   registrant: 92% of rows; `scored` on seven subtypes, `partial` on articles,
   bylaws and rights instruments). `filing_number` is `not_applicable` except on
   articles and charter amendments; on `subsidiary_list`, `signatories` and

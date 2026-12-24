@@ -63,6 +63,7 @@ from .corporate_presence import (
     CORPORATE_BASE_KEYS,
     CORPORATE_ENTITY_CORE_KEYS,
     CORPORATE_ENTITY_KEYS,
+    CORPORATE_PRESENCE_KEYS,
     CORPORATE_SUBCLASS_ENTITY_KEYS,
     core_applicable_for_subclass,
 )
@@ -244,7 +245,9 @@ def is_populated(v: object) -> bool:
         return False
     if isinstance(v, str):
         v = v.strip()
-        return bool(v) and v not in ("[]", "{}")
+        if not v or v in ("[]", "{}"):
+            return False
+        return True
     return v not in ("", [], {})
 
 

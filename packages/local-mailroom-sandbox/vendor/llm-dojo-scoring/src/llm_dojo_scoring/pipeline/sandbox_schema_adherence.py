@@ -14,10 +14,7 @@ from __future__ import annotations
 import ast
 import json
 import re
-from enum import Enum
 from typing import Any, Callable, Collection, Mapping, Sequence
-
-from ..schemas import doc_classes
 
 #: ``doc_type -> pydantic model class or None`` (mailroom's ``get_extraction_schema``).
 SchemaLookup = Callable[[str], Any]
@@ -54,42 +51,49 @@ _NON_EXTRACTION_GT_KEYS = frozenset(
 )
 
 
-#: v1 contract keys v2 accepts but never scores (``cuad_schema.CONTRACT_PARSE_COMPAT_FIELDS``).
-_PARSE_COMPAT_KEYS: dict[str, frozenset[str]] = {
-    "contract": frozenset({"merger_consideration", "maud_clauses"}),
-}
-
-def _parse_compat_keys_for(doc_type: str) -> frozenset[str]:
-    """The v1 parse-compat keys for a class name or an agent name (``contracts_specialist``)."""
-    resolved = str(doc_type or "").strip().lower()
-    if resolved in _PARSE_COMPAT_KEYS:
-        return _PARSE_COMPAT_KEYS[resolved]
-    # Only the class's own agent name (``contract_specialist`` / ``contracts_specialist``);
-    # a substring match would hand the contract keys to e.g. ``subcontract``.
-    stem = resolved.removesuffix("_specialist")
-    if stem != resolved:
-        for candidate in (stem, stem.removesuffix("s")):
-            if candidate in _PARSE_COMPAT_KEYS:
-                return _PARSE_COMPAT_KEYS[candidate]
-    return frozenset()
-
-
-#: Legacy order of the adherence tables (it decides which suffix match wins in
-#: :func:`schema_keys_for`); a class added to the registry is appended after these.
-_ADHERENCE_ORDER = ("correspondence", "contract", "insurance_claim", "corporate_record", "merger_agreement")
-
-#: Built-in extraction keys per live class: the fields of ``schemas/doc_classes.py``
-#: plus, for a contract, the v1 parse-compat keys, which are accepted (never extra)
-#: but not scored.
 _FALLBACK_SCHEMA_KEYS: dict[str, frozenset[str]] = {
-    key: frozenset(doc_classes.field_names(key)) | _PARSE_COMPAT_KEYS.get(key, frozenset())
-    for key in doc_classes.in_order(doc_classes.LIVE_DOC_TYPES, _ADHERENCE_ORDER)
+    "correspondence": frozenset(
+        {
+            "sender", "recipient", "additional_recipients", "communication_type",
+            "communication_date", "demand_amount", "action_items", "urgency",
+            "intent", "subject_matter", "keywords",
+        }
+    ),
+    "contract": frozenset(
+        {
+            "document_name", "parties", "effective_date", "term_length", "governing_law",
+            "contract_value", "renewal_terms", "cuad_family", "merger_consideration",
+            "cuad_clauses", "maud_clauses",
+        }
+    ),
+    "insurance_claim": frozenset(
+        {
+            "claim_number", "policy_number", "insurer", "insured_party", "claim_type",
+            "date_of_loss", "date_filed", "claimed_amount", "adjuster",
+            "damages_description", "coverage_determination", "denial_reasons",
+            "supporting_documents", "intent", "subject_matter", "keywords",
+            "claim_checklist",
+        }
+    ),
+    "corporate_record": frozenset(
+        {
+            "entity_name", "record_type", "effective_date", "signatories", "jurisdiction",
+            "filing_number", "intent", "subject_matter", "keywords",
+        }
+    ),
+    "merger_agreement": frozenset(
+        {
+            "document_name", "parties", "effective_date", "effective_time",
+            "governing_law", "merger_consideration", "maud_clauses", "intent",
+            "subject_matter", "keywords",
+        }
+    ),
 }
 
 
 _JSON_OBJECT_START = re.compile(r'\{\s*["}]')
 
-_MODEL_CLASSES = doc_classes.in_order(doc_classes.LIVE_DOC_TYPES, _ADHERENCE_ORDER)
+_MODEL_CLASSES = ("correspondence", "contract", "insurance_claim", "corporate_record", "merger_agreement")
 
 
 def schema_keys_for(
@@ -110,9 +114,7 @@ def schema_keys_for(
         try:
             model = schema_lookup(resolved)
             if model is not None:
-                keys = frozenset(model.model_fields) - {"confidence", "reasoning"}
-                # Parse-compat keys stay accepted whatever the producer's model lists.
-                return keys | _parse_compat_keys_for(resolved)
+                return frozenset(model.model_fields) - {"confidence", "reasoning"}
         except Exception:
             pass
     if resolved in _FALLBACK_SCHEMA_KEYS:
@@ -211,53 +213,37 @@ def _parse_object_text(text: str) -> tuple[dict[str, Any] | None, str | None]:
             pass
     # The greedy span runs from the first "{" to the last "}", so braces in the surrounding
     # prose break it. Fall back to decoding a JSON object at each candidate "{" in turn.
-    # Only `{"` / `{}` can open a JSON object. Each candidate is decoded from its own
-    # slice, ending at its matching "}", so a failed decode builds its JSONDecodeError
-    # (which counts lines up to the failure) over that object only, not the whole text.
-    # A candidate whose "{" never closes cannot decode and is skipped without trying.
+    # Only `{"` / `{}` can open a JSON object; skipping other braces keeps this linear
+    # (each failed raw_decode builds a JSONDecodeError that scans up to its position).
     decoder = json.JSONDecoder()
-    ends: dict[int, int] = {}
-    region_end = -1
     candidate = _JSON_OBJECT_START.search(text)
     while candidate is not None:
-        start = candidate.start()
-        if start >= region_end:
-            ends, region_end = _object_ends(text, start)
-        end = ends.get(start)
-        resume = start + 1
-        obj = None
-        if end is None:
-            # Not a "{" of the scanned region (it sits inside one of its strings):
-            # decode from here as a fresh object.
-            try:
-                obj, _end = decoder.raw_decode(text, start)
-            except (json.JSONDecodeError, RecursionError):
-                obj = None
-        elif end > 0:
-            try:
-                obj, _end = decoder.raw_decode(text[start:end])
-            except json.JSONDecodeError:
-                obj = None
-            except RecursionError:
-                # Too deep to decode; every "{" inside it is deeper still.
-                resume = end
+        resume = candidate.start() + 1
+        try:
+            obj, _end = decoder.raw_decode(text, candidate.start())
+        except json.JSONDecodeError:
+            obj = None
+        except RecursionError:
+            # Nesting too deep to decode. Every "{" inside this object is deeper still,
+            # so skip past its closing brace (found by one linear scan) and keep looking
+            # for a sibling object; retrying the inner braces would be quadratic.
+            resume = _balanced_object_end(text, candidate.start())
+            if resume < 0:
+                return None, None  # never closes: every later "{" is inside it
+            obj = None
         if isinstance(obj, dict):
             return obj, "wrapped_json"
         candidate = _JSON_OBJECT_START.search(text, resume)
     return None, None
 
 
-def _object_ends(text: str, start: int) -> tuple[dict[int, int], int]:
-    """Match the braces of the object opening at ``start`` in one pass.
+def _balanced_object_end(text: str, start: int) -> int:
+    """Index just past the "}" that closes the "{" at ``start``, or -1 if it never closes.
 
-    Returns ``(ends, region_end)``. ``ends`` maps each "{" in the region (outside JSON
-    strings, with backslash escapes) to the index just past its closing "}", or -1 when
-    it never closes. ``region_end`` is the index just past the object's own "}", or
-    ``len(text)`` when it never closes. Every "{" is scanned once per region, which
-    keeps the candidate search linear.
+    Counts braces outside JSON strings (with backslash escapes); used only to skip an
+    object too deeply nested to decode, so one pass over it keeps the scan linear.
     """
-    ends: dict[int, int] = {}
-    stack: list[int] = []
+    depth = 0
     in_string = escaped = False
     for index in range(start, len(text)):
         char = text[index]
@@ -271,14 +257,12 @@ def _object_ends(text: str, start: int) -> tuple[dict[int, int], int]:
         elif char == '"':
             in_string = True
         elif char == "{":
-            stack.append(index)
-        elif char == "}" and stack:
-            ends[stack.pop()] = index + 1
-            if not stack:
-                return ends, index + 1
-    for open_index in stack:
-        ends[open_index] = -1
-    return ends, len(text)
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return -1
 
 
 def _typed_valid(
@@ -319,42 +303,10 @@ def _typed_valid(
     if model is None:
         return None
     try:
-        # A producer model that forbids extras must not reject the v1 parse-compat keys
-        # the adherence rubric accepts; leave them out unless the model declares them.
-        declared = getattr(model, "model_fields", None) or {}
-        compat = _parse_compat_keys_for(doc_type) - set(declared)
-        model.model_validate({k: v for k, v in payload.items() if k not in compat})
+        model.model_validate(dict(payload))
         return True
     except Exception:
         return False
-
-
-def coerce_expected_payload(expected: Any) -> Mapping[str, Any] | None:
-    """Ground truth as a mapping, or ``None`` when it is not one.
-
-    A mapping passes through. Text (or bytes) holding a JSON object, or a Python-repr
-    object as the Hub's stringified metadata does, is the object it holds. Prose around an
-    object is not ground truth, unlike a prediction (:func:`coerce_predicted_payload`).
-    Everything else (``None``, a list, a number, unparseable text) is ``None``.
-    """
-    if isinstance(expected, Mapping):
-        return expected
-    if isinstance(expected, (bytes, bytearray)):
-        try:
-            expected = expected.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-    if not isinstance(expected, str) or not expected.strip():
-        return None
-    parsed, how = _parse_object_text(expected.strip())
-    return parsed if how in ("json", "python_repr") else None
-
-
-def _doc_type_key(doc_type: Any) -> str:
-    """``doc_type`` as the lower-case, stripped key the schema tables use (an Enum by its value)."""
-    if isinstance(doc_type, Enum):
-        doc_type = doc_type.value
-    return str(doc_type or "").strip().lower()
 
 
 def assess_extraction_payload(
@@ -371,9 +323,7 @@ def assess_extraction_payload(
     would ignore them. ``doc_subclass`` selects corporate extension keys and value
     types. Without a core validator, a nonempty parsed payload passes when the schema
     is unknown, no public keys are extra, or at least one public key is known.
-    ``doc_type`` is read case-insensitively (``"Contract"`` is ``contract``; an Enum by its value).
     """
-    doc_type = _doc_type_key(doc_type)
     payload, meta = coerce_predicted_payload(predicted)
     parse_error = bool(meta.get("parse_error"))
     extra: list[str] = []

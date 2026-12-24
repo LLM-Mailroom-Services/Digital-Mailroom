@@ -133,7 +133,6 @@ def uses_openrouter(lock: dict) -> bool:
     return (engine.get("kind") == "openrouter" or lock.get("profile") == "openrouter"
             or reviewer.get("backend") == "decisions"
             or bool(lock.get("extraction_gate"))  # the pipeline gate is a Decisions-API model
-            or bool((lock.get("decision_slots") or {}).get("resolver"))  # so is the closed-field resolver
             or any((r or {}).get("provider") == "openrouter" for r in (lock.get("agent_routes") or {}).values()))
 
 
@@ -165,7 +164,7 @@ def key_headroom() -> dict[str, Any]:
     resp.raise_for_status()
     data = resp.json().get("data") or {}
     return {"limit": data.get("limit"), "limit_remaining": data.get("limit_remaining"),
-            "usage": data.get("usage"), "limit_reset": data.get("limit_reset"), "label": data.get("label")}
+            "usage": data.get("usage"), "limit_reset": data.get("limit_reset")}
 
 
 def require_key_headroom(lock: dict) -> None:

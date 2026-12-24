@@ -23,7 +23,7 @@ from mailroom_sandbox.services._redact import redact_urls
 
 SERVICES = (
     "modal", "modal-auth", "hf", "hf-auth", "docker", "ollama", "ssh", "git", "vllm",
-    "provider", "openrouter", "langfuse", "phoenix", "tunnel", "compose", "circleci", "span-mirror",
+    "provider", "openrouter", "langfuse", "phoenix", "tunnel", "compose",
 )
 _MARK = {"ok": "ok  ", "warn": "WARN", "fail": "FAIL", "skipped": "skip"}
 
@@ -34,7 +34,6 @@ class ServiceStatus:
     state: str  # ok | warn | fail | skipped
     detail: str
     hint: str = ""
-    readiness: str = "unverified"  # installed | configured | authenticated | reachable; never workflow proof
 
     def as_dict(self) -> dict[str, str]:
         return asdict(self)
@@ -47,12 +46,6 @@ def _version(argv: list[str]) -> str | None:
 
 
 def _binary(name: str, *, needed: bool, hint: str, version: list[str] | None = None, pin: str | None = None) -> ServiceStatus:
-    """Report binary presence and optional version evidence for the profile.
-
-    An unknown or mismatched version warns while retaining installed readiness.
-    Version command launch errors and timeouts propagate; a nonzero exit alone
-    does not raise.
-    """
     import shutil
 
     path = shutil.which(name)
@@ -61,10 +54,10 @@ def _binary(name: str, *, needed: bool, hint: str, version: list[str] | None = N
         return ServiceStatus(name, state, "not installed" + ("" if needed else " (not needed by this profile)"), hint)
     found = _version(version) if version else None
     if version and not found:
-        return ServiceStatus(name, "warn", f"could not determine {name} version", hint, readiness="installed")
+        return ServiceStatus(name, "warn", f"could not determine {name} version", hint)
     if pin and found and found != pin:
-        return ServiceStatus(name, "warn", f"{name} {found}, sandbox verified against {pin}", hint, readiness="installed")
-    return ServiceStatus(name, "ok", f"{name} {found}" if found else path, readiness="installed")
+        return ServiceStatus(name, "warn", f"{name} {found}, sandbox verified against {pin}", hint)
+    return ServiceStatus(name, "ok", f"{name} {found}" if found else path)
 
 
 def _modal(profile_name: str, *, live: bool) -> ServiceStatus:
@@ -79,33 +72,32 @@ def _modal(profile_name: str, *, live: bool) -> ServiceStatus:
         status = app_status(app)
     except ServiceError as exc:
         detail = f"{row.detail}; account check failed: {' '.join(str(exc).split())}"
-        return ServiceStatus("modal", "fail" if needed else "warn", detail, "modal token new  (or check MODAL_PROFILE)",
-                             readiness=row.readiness)
+        return ServiceStatus("modal", "fail" if needed else "warn", detail, "modal token new  (or check MODAL_PROFILE)")
     tasks = "" if not status["deployed"] else f", containers={'?' if status['tasks'] is None else status['tasks']}"
     account = os.environ.get("MODAL_PROFILE") or "active profile"
     detail = f"{row.detail}; {account}: {app} {status['state']}{tasks}"
     if needed and not status["deployed"] and row.state != "fail":
         # The modal-vllm profile has nothing to call until its app is deployed.
-        return ServiceStatus("modal", "fail", detail, "sandbox modal deploy", readiness="authenticated")
-    return ServiceStatus("modal", row.state, detail, row.hint, readiness="authenticated")
+        return ServiceStatus("modal", "fail", detail, "sandbox modal deploy")
+    return ServiceStatus("modal", row.state, detail, row.hint)
 
 
 def _modal_auth(profile_name: str) -> ServiceStatus:
     if os.environ.get("MODAL_TOKEN_ID") and os.environ.get("MODAL_TOKEN_SECRET"):
-        return ServiceStatus("modal-auth", "ok", "token from MODAL_TOKEN_ID/MODAL_TOKEN_SECRET (not authenticated)", readiness="configured")
+        return ServiceStatus("modal-auth", "ok", "token from MODAL_TOKEN_ID/MODAL_TOKEN_SECRET")
     config = Path(os.environ.get("MODAL_CONFIG_PATH") or Path.home() / ".modal.toml").expanduser()
     if config.is_file():
-        return ServiceStatus("modal-auth", "ok", f"config file {config} (not authenticated)", readiness="configured")
+        return ServiceStatus("modal-auth", "ok", f"config file {config}")
     state = "warn" if profile_name == "modal-vllm" else "skipped"
     return ServiceStatus("modal-auth", state, "no Modal token found", "modal token new")
 
 
 def _hf_auth() -> ServiceStatus:
     if os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN"):
-        return ServiceStatus("hf-auth", "ok", "token from the environment (not authenticated)", readiness="configured")
+        return ServiceStatus("hf-auth", "ok", "token from the environment")
     home = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
     if (home / "token").is_file():
-        return ServiceStatus("hf-auth", "ok", f"token file {home / 'token'} (not authenticated)", readiness="configured")
+        return ServiceStatus("hf-auth", "ok", f"token file {home / 'token'}")
     return ServiceStatus(
         "hf-auth", "warn", "no token (the public sandbox dataset works anonymously)", "hf auth login  (or export HF_TOKEN) for gated repos"
     )
@@ -122,14 +114,14 @@ def _provider(profile: dict, *, live: bool) -> ServiceStatus:
         )
     base = endpoints_for(profile, base_url_override=_effective_base_url(profile)).base_url
     if not live:
-        return ServiceStatus("provider", "ok", f"{base} (not probed; use --live)", readiness="configured")
+        return ServiceStatus("provider", "ok", f"{base} (not probed; use --live)")
     result = probe_models(profile)
     if not result.ok:
         state = "warn" if explain_modal_timeout(profile, result) else "fail"
         return ServiceStatus("provider", state, f"{base}: {result.detail}", "sandbox modal status / sandbox health")
     listed = result.models or []
     models = ", ".join(listed[:3]) + (f" … ({len(listed)} models)" if len(listed) > 3 else "") if listed else "no models listed"
-    return ServiceStatus("provider", "ok", f"{base}: {models}", readiness="reachable")
+    return ServiceStatus("provider", "ok", f"{base}: {models}")
 
 
 def _openrouter(profile: dict, *, live: bool) -> ServiceStatus:
@@ -144,11 +136,11 @@ def _openrouter(profile: dict, *, live: bool) -> ServiceStatus:
             return ServiceStatus("openrouter", "fail", f"{key_env} unset; the openrouter profile cannot call the API", hint)
         return ServiceStatus("openrouter", "skipped", f"{key_env} unset (only needed for the openrouter profile or API agent routes)")
     if not live:
-        return ServiceStatus("openrouter", "ok", f"{key_env} set (value hidden; not probed, use --live)", readiness="configured")
+        return ServiceStatus("openrouter", "ok", f"{key_env} set (value hidden; not probed, use --live)")
     base = (profile.get("base_url") if needed else None) or None
     result = probe_openrouter_key(os.environ.get("OPENROUTER_BASE_URL") or base, key_env=key_env)
     if result.ok:
-        return ServiceStatus("openrouter", "ok", result.detail, readiness="authenticated")
+        return ServiceStatus("openrouter", "ok", result.detail)
     return ServiceStatus("openrouter", "fail" if needed else "warn", result.detail, hint)
 
 
@@ -158,19 +150,14 @@ def _sink(name: str, url: str | None, *, configured: bool, live: bool, default_h
     if not configured:
         return ServiceStatus(name, "skipped", f"not configured ({default_hint})")
     if not live:
-        return ServiceStatus(name, "ok", f"{url} (not probed; use --live)", readiness="configured")
+        return ServiceStatus(name, "ok", f"{url} (not probed; use --live)")
     result = probe_models({"name": name, "base_url": url, "health": {"models_url": url}}, expect_json=False)
     if result.ok:
-        return ServiceStatus(name, "ok", f"{url} reachable", readiness="reachable")
+        return ServiceStatus(name, "ok", f"{url} reachable")
     return ServiceStatus(name, "warn", f"{url}: {result.detail}", "optional; never gates `sandbox health`")
 
 
 def _langfuse(*, live: bool) -> ServiceStatus:
-    """Report Langfuse endpoint readiness and warn if its tracing SDK is missing.
-
-    ``live`` probes the endpoint; otherwise a configured host is not probed.
-    The SDK warning retains the endpoint readiness evidence.
-    """
     host = os.environ.get("LANGFUSE_HOST") or os.environ.get("LANGFUSE_BASE_URL")
     if not host and not live:
         return ServiceStatus("langfuse", "skipped", "LANGFUSE_HOST unset (default http://localhost:3000 after `sandbox up`)")
@@ -179,7 +166,7 @@ def _langfuse(*, live: bool) -> ServiceStatus:
     if os.environ.get("OBSERVABILITY_PROVIDER", "langfuse") == "langfuse" and not find_spec("langfuse"):
         return ServiceStatus(
             "langfuse", "warn", f"{row.detail}; langfuse SDK not installed, so runs record no traces",
-            'pip install -e ".[observability]"', readiness=row.readiness,
+            'pip install -e ".[observability]"',
         )
     return row
 
@@ -224,31 +211,6 @@ def _compose(*, live: bool, docker_present: bool) -> ServiceStatus:
     return ServiceStatus("compose", "warn", "no compose service running", "sandbox up")
 
 
-def _span_mirror() -> ServiceStatus:
-    """The OpenTelemetry SDK that writes a run's local span mirror (the gate audit reads it)."""
-    from mailroom_sandbox.job import preflight
-
-    missing = preflight.span_mirror_missing()
-    if missing:
-        return ServiceStatus("span-mirror", "warn", f"{', '.join(missing)} not installed: a real run writes no "
-                             "data/traces/<run_id>.spans.jsonl.gz, so preflight refuses it",
-                             "pip install -e '.[observability]'")
-    return ServiceStatus("span-mirror", "ok", "OpenTelemetry SDK installed", readiness="installed")
-
-
-def _circleci(*, live: bool) -> ServiceStatus:
-    if not os.environ.get("CIRCLE_TOKEN"):
-        return ServiceStatus("circleci", "warn", "CIRCLE_TOKEN not set", "set CIRCLE_TOKEN for CircleCI logs")
-    if not live:
-        return ServiceStatus("circleci", "ok", "CIRCLE_TOKEN present (not authenticated)", readiness="configured")
-    from mailroom_sandbox.services.circleci import API, _get
-    try:
-        _get(API + "/v2/me")
-    except ServiceError:
-        return ServiceStatus("circleci", "warn", "CircleCI API check failed", "check CircleCI access and availability", readiness="configured")
-    return ServiceStatus("circleci", "ok", "CircleCI API authenticated", readiness="authenticated")
-
-
 def run_doctor(profile_name: str, *, live: bool = False, services: list[str] | None = None) -> list[ServiceStatus]:
     """Evaluate the requested checks (default: all) for ``profile_name``."""
     import shutil
@@ -272,8 +234,6 @@ def run_doctor(profile_name: str, *, live: bool = False, services: list[str] | N
         "phoenix": lambda: _phoenix(live=live),
         "tunnel": lambda: _tunnel(profile, live=live),
         "compose": lambda: _compose(live=live, docker_present=docker_present),
-        "circleci": lambda: _circleci(live=live),
-        "span-mirror": _span_mirror,
     }
     wanted = [name for name in SERVICES if not services or name in services]
     rows = []
@@ -316,7 +276,7 @@ def _run_doctor_command(args: argparse.Namespace) -> int:
         return 1 if failed else 0
     print(f"sandbox doctor · profile {args.profile} · {'live probes' if args.live else 'offline (no network)'}")
     for row in rows:
-        print(f"  {_MARK[row.state]}  {row.name:<11} [{row.readiness}] {row.detail}")
+        print(f"  {_MARK[row.state]}  {row.name:<11} {row.detail}")
         if row.state in ("warn", "fail") and row.hint:
             print(f"        -> {row.hint}")
     print("next: " + ("fix the FAIL rows above, then re-run" if failed else "`sandbox doctor --live` to probe the endpoints, `--publish` to show this on `sandbox board`"))

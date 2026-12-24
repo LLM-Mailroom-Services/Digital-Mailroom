@@ -9,15 +9,11 @@ per-stratum sub-seeded draws, union, global re-sort, then ``limit``.
 
 from __future__ import annotations
 
-import copy
 import hashlib
-import io
 import json
 import logging
 import random
 import re
-from collections.abc import Iterable
-from pathlib import Path
 from typing import Any
 
 from mailroom_sandbox.job.spec import (
@@ -99,12 +95,6 @@ def _resolve_revision(repo: str, revision: str) -> str:
         )
     return resolved
 
-class CorpusRefusal(RuntimeError):
-    """The Hub revision cannot supply the requested rows (absent shard, unmatched config/split,
-    duplicate filenames): an expected refusal a CLI turns into a usage error. A failed revision
-    lookup stays a plain ``RuntimeError``."""
-
-
 GT_FIELD_LISTS = {
     "insurance_claim": [
         "claim_number", "policy_number", "insurer", "insured_party", "claim_type",
@@ -127,28 +117,6 @@ def _stable_key(row: dict[str, Any]) -> tuple[str, str]:
     return (str(row.get("filename") or ""), str(row.get("id") or ""))
 
 
-def read_id_list(path: Path) -> list[str]:
-    """Document ids from a text file: one per line, ``#`` comments and blank lines ignored."""
-    return parse_id_list(Path(path).read_text(encoding="utf-8"))
-
-
-def parse_id_list(text: str) -> list[str]:
-    """``read_id_list`` on text already read (one id per line, ``#`` comments ignored)."""
-    ids: list[str] = []
-    for line in text.splitlines():
-        token = line.split("#", 1)[0].strip()
-        if token:
-            ids.append(token)
-    return ids
-
-
-def _drop_excluded(rows: list[dict[str, Any]], exclude_ids: set[str] | None) -> list[dict[str, Any]]:
-    """Rows whose ``id`` is not excluded (all rows when there is nothing to exclude)."""
-    if not exclude_ids:
-        return rows
-    return [r for r in rows if str(r.get("id") or "") not in exclude_ids]
-
-
 def _read_jsonl(path) -> list[dict[str, Any]]:
     """Read JSONL without ``str.splitlines()``.
 
@@ -160,16 +128,6 @@ def _read_jsonl(path) -> list[dict[str, Any]]:
         for line in fh:
             if line.strip():
                 rows.append(json.loads(line))
-    return rows
-
-
-def _read_jsonl_text(blob: bytes) -> list[dict[str, Any]]:
-    """The same JSONL reader for bytes already in hand (U+2028/U+2029-safe)."""
-    rows = []
-    reader = io.TextIOWrapper(io.BytesIO(blob), encoding="utf-8")
-    for line in reader:
-        if line.strip():
-            rows.append(json.loads(line))
     return rows
 
 
@@ -204,17 +162,7 @@ def load_hf_rows(spec: DatasetSpec) -> list[dict[str, Any]]:
     repo = spec.repo
     revision = spec.revision or FAMILY_HF_REVISION
     resolved = _resolve_revision(repo, revision)
-    # A pinned full sha whose shards are already cached reads offline: listing the tree
-    # needs the network, so when it fails (HF_HUB_OFFLINE=1, no connection) each shard is
-    # read with local_files_only and a shard missing from the cache counts as absent.
-    files: set[str] | None
-    try:
-        files = set(huggingface_hub.list_repo_files(repo, revision=resolved, repo_type="dataset"))
-    except Exception as exc:
-        if not _SHA_RE.fullmatch(resolved):
-            raise
-        _log.warning("could not list %s@%s (%s); reading cached shards only", repo, resolved[:12], exc)
-        files = None
+    files = set(huggingface_hub.list_repo_files(repo, revision=resolved, repo_type="dataset"))
     splits = expand_hf_splits(spec.split)
 
     def shard(config: str, split: str) -> str:
@@ -222,17 +170,9 @@ def load_hf_rows(spec: DatasetSpec) -> list[dict[str, Any]]:
 
     def read_config(config: str, split: str) -> list[dict[str, Any]] | None:
         f = shard(config, split)
-        if files is not None:
-            if f not in files:
-                return None
-            path = huggingface_hub.hf_hub_download(repo, f, revision=resolved, repo_type="dataset")
-            return _read_parquet(path)
-        try:
-            path = huggingface_hub.hf_hub_download(
-                repo, f, revision=resolved, repo_type="dataset", local_files_only=True
-            )
-        except Exception:
+        if f not in files:
             return None
+        path = huggingface_hub.hf_hub_download(repo, f, revision=resolved, repo_type="dataset")
         return _read_parquet(path)
 
     out: list[dict[str, Any]] = []
@@ -242,19 +182,11 @@ def load_hf_rows(spec: DatasetSpec) -> list[dict[str, Any]]:
         ground_truth = read_config("ground_truth", split)
         if ground_truth is not None:
             merged = merge_default_and_gt(default or [], ground_truth)
-        elif default is not None and files is None:
-            # Offline, an uncached ground_truth shard is indistinguishable from an absent
-            # one; returning the blind rows would score them unlabeled or drift from an
-            # online read of the same pin. Refuse whatever config was asked for.
-            raise CorpusRefusal(
-                f"{repo}@{resolved[:12]} {shard('ground_truth', split)} is not in the local cache "
-                f"(offline, so its absence cannot be confirmed); run `sandbox datasets pull` once (network) first"
-            )
         elif default is not None:
             if spec.config in ("", "ground_truth"):
                 # The blind rows would be scored as unlabeled (expected_doc_class
                 # "") — a silent 0.0/unknown scorecard. Refuse instead (DMR-049).
-                raise CorpusRefusal(
+                raise RuntimeError(
                     f"ground_truth config is absent at {repo}@{resolved} for split "
                     f"{split!r} — refusing to prepare blind rows as labeled data"
                 )
@@ -262,7 +194,7 @@ def load_hf_rows(spec: DatasetSpec) -> list[dict[str, Any]]:
         else:
             cfg = read_config(spec.config, split)
             if cfg is None:
-                raise CorpusRefusal(
+                raise RuntimeError(
                     f"no parquet shards for {spec.config or 'default'} / {split} "
                     f"at {repo}@{resolved}"
                 )
@@ -270,7 +202,7 @@ def load_hf_rows(spec: DatasetSpec) -> list[dict[str, Any]]:
         for row in merged:
             fname = str(row.get("filename") or "")
             if fname in seen:
-                raise CorpusRefusal(
+                raise RuntimeError(
                     f"duplicate filename {fname!r} across splits at {repo}@{resolved}"
                 )
             seen.add(fname)
@@ -278,10 +210,6 @@ def load_hf_rows(spec: DatasetSpec) -> list[dict[str, Any]]:
             row.setdefault("split", split)
             out.append(row)
     return out
-
-
-#: Label fields of constructed control rows that normalize_rows keeps (see there).
-CONTROL_FIELDS = ("expected_document_form", "control", "derived_from", "class_label_scored")
 
 
 def normalize_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -327,22 +255,6 @@ def normalize_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "split": row.get("split", ""),
             "source_revision": row.get("source_revision", ""),
         }
-        # Constructed control rows (scripts/rb1_form_floor.py, rb1_build_form_controls.py) carry
-        # their known-by-construction labels into the lock, so a run and its report can read them.
-        for key in CONTROL_FIELDS:
-            if row.get(key) is not None:
-                normalized[key] = row[key]
-        # A bundle of two documents has no one true class: its class labels are placeholders
-        # (``class_label_scored: false``). The row gets no truth class, so scoring leaves it
-        # unscored (SHF-007) instead of calling the model's answer wrong; the placeholders stay.
-        # A row that was already normalized (a locked bundle reused as local input) carries its
-        # placeholders and no truth class; keep them rather than overwrite them with None.
-        if row.get("class_label_scored") is False:
-            for truth, placeholder in (("expected_doc_class", "placeholder_doc_class"),
-                                       ("expected_subclass", "placeholder_subclass")):
-                value = normalized.pop(truth)
-                normalized[placeholder] = value if value not in (None, "") else row.get(placeholder)
-                normalized[truth] = None
         # LegalBench-style rows keep their question/answer for the live path.
         if row.get("question") is not None:
             normalized["question"] = row.get("question")
@@ -575,21 +487,11 @@ def _bucket_candidates(
 
 
 def _seeded_prefix(
-    candidates: list[dict[str, Any]], count: int, *, seed: int, draw: str = "shuffle"
+    candidates: list[dict[str, Any]], count: int, *, seed: int
 ) -> list[dict[str, Any]]:
-    """Deterministic prefix of a seeded order (nested draws: k ⊂ m when k < m).
-
-    ``shuffle`` permutes the whole list, so the order depends on every candidate. ``ranked``
-    sorts by ``sha256(seed:filename:id)``, so dropping candidates keeps the others' order.
-    """
+    """Deterministic prefix of a seeded shuffle (nested draws: k ⊂ m when k < m)."""
     if count >= len(candidates):
         return list(candidates)
-    if draw == "ranked":
-        def rank(row: dict[str, Any]) -> str:
-            filename, doc_id = _stable_key(row)
-            return hashlib.sha256(f"{seed}:{filename}:{doc_id}".encode()).hexdigest()
-
-        return sorted(candidates, key=rank)[:count]
     rng = random.Random(seed)
     ordered = list(candidates)
     rng.shuffle(ordered)
@@ -602,7 +504,6 @@ def _draw_buckets(
     *,
     field: str,
     sample_seed: int | None,
-    draw: str = "shuffle",
 ) -> list[dict[str, Any]]:
     """Per-stratum sub-seeded draws; union; stable-key preserved.
 
@@ -657,7 +558,7 @@ def _draw_buckets(
                     if sample_seed is None:
                         raise ValueError("sample_seed required for stratified draws")
                     sub_seed = int(hashlib.sha256(f"{sample_seed}:{bucket_key}".encode()).hexdigest()[:16], 16)
-                    picked = _seeded_prefix(sub_candidates, c, seed=sub_seed, draw=draw)
+                    picked = _seeded_prefix(sub_candidates, c, seed=sub_seed)
                 else:
                     picked = sub_candidates
                 drawn.extend(picked)
@@ -681,7 +582,7 @@ def _draw_buckets(
                     raise ValueError("sample_seed required for stratified draws")
                 bucket_key = f"{field}::{value}"
                 sub_seed = int(hashlib.sha256(f"{sample_seed}:{bucket_key}".encode()).hexdigest()[:16], 16)
-                drawn = _seeded_prefix(candidates, count, seed=sub_seed, draw=draw)
+                drawn = _seeded_prefix(candidates, count, seed=sub_seed)
             else:
                 drawn = candidates
             keep.update(_stable_key(r) for r in drawn)
@@ -717,52 +618,6 @@ def _has_task_gt(row: dict[str, Any]) -> bool:
     return bool(value)
 
 
-def field_labelled_ids(rows: list[dict[str, Any]], source_meta: dict[str, Any], spec: Any,
-                       minimum: int) -> set[str]:
-    """Contracts without CUAD truth whose field labels, after the spec's label overlay, reach ``minimum``.
-
-    The overlay is applied to copies (the draw itself still sees the unmerged rows, and the drawn
-    rows take the overlay once, after the draw). The count is ``gate.labelled_count``: SHF-016
-    scores such a contract on its field labels, so a drawn one is scorable on what was counted.
-    The pinned overlay makes the set deterministic; a new cut can widen it, which is a new spec.
-    """
-    from mailroom_sandbox import scoring_hotfixes as sh
-    from mailroom_sandbox.job.gate import labelled_count
-
-    if not sh.enabled("SHF-016"):
-        # Without SHF-016 such a contract scores on CUAD only, so it would be drawn unscorable;
-        # refuse rather than silently fall back to the strict draw under the same spec hash.
-        raise ValueError("dataset.task_gt_min_field_labels needs SHF-016 current (scripts/check_hotfixes.py)")
-    candidates = [copy.deepcopy(r) for r in rows
-                  if str(r.get("expected_doc_class") or "") == "contract" and not _has_task_gt(r)]
-    if not candidates:
-        return set()
-    merged, _ = apply_label_overlays(candidates, dict(source_meta),
-                                     interim=bool(getattr(spec, "interim_labels", False)),
-                                     near_gold=bool(getattr(spec, "near_gold_labels", False)),
-                                     staged=getattr(spec, "staged_overlay", None))
-    return {str(r.get("id")) for r in merged if labelled_count(r, "contract") >= minimum}
-
-
-def under_labelled_ids(rows: list[dict[str, Any]], source_meta: dict[str, Any], spec: Any,
-                       minimum: int) -> set[str]:
-    """Documents whose labelled units, after the spec's label overlay, number fewer than ``minimum``.
-
-    Counted as :func:`field_labelled_ids` counts (overlay applied to copies, ``gate.labelled_count``
-    per document class), so the floor judges the labels each document is scored on.
-    """
-    from mailroom_sandbox.job.gate import labelled_count
-
-    if not rows:
-        return set()
-    merged, _ = apply_label_overlays([copy.deepcopy(r) for r in rows], dict(source_meta),
-                                     interim=bool(getattr(spec, "interim_labels", False)),
-                                     near_gold=bool(getattr(spec, "near_gold_labels", False)),
-                                     staged=getattr(spec, "staged_overlay", None))
-    return {str(r.get("id")) for r in merged
-            if labelled_count(r, str(r.get("expected_doc_class") or "")) < minimum}
-
-
 def select_rows(
     rows: list[dict[str, Any]],
     *,
@@ -770,29 +625,18 @@ def select_rows(
     sample_seed: int | None,
     limit: int | None,
     require_task_gt: bool = False,
-    exclude_ids: set[str] | None = None,
-    draw: str = "shuffle",
-    task_gt_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Deterministic selection: canonical sort, per-stratum sub-seed draws, union, limit.
-
-    Rows whose ``id`` is in ``exclude_ids`` are dropped before any draw, so the draw
-    behaves exactly as if they were not in the corpus (and nested draws stay nested).
-    With ``require_task_gt``, rows whose ``id`` is in ``task_gt_ids`` also qualify
-    (``dataset.task_gt_min_field_labels``: contracts with enough field labels).
-    """
-    rows = _drop_excluded(rows, exclude_ids)
+    """Deterministic selection: canonical sort, per-stratum sub-seed draws, union, limit."""
     # Opt-in (``dataset.require_task_gt``): a document whose class's task-native metric has
     # no ground truth can never be scored, so including it costs a GPU pass and deflates
     # the paired n without adding information. The strata guard below still hard-fails if a
     # requested stratum cannot be filled from what remains.
     if require_task_gt:
-        also = task_gt_ids or set()
-        rows = [r for r in rows if _has_task_gt(r) or str(r.get("id") or "") in also]
+        rows = [r for r in rows if _has_task_gt(r)]
     rows = sorted(rows, key=_stable_key)
     strata = strata or {}
     if "buckets" in strata:
-        chosen = _draw_buckets(rows, strata["buckets"], field="expected_doc_class", sample_seed=sample_seed, draw=draw)
+        chosen = _draw_buckets(rows, strata["buckets"], field="expected_doc_class", sample_seed=sample_seed)
     elif "values" in strata:
         field = strata_field(strata)
         counts = strata.get("counts") or [None] * len(strata["values"])
@@ -802,108 +646,12 @@ def select_rows(
             {"value": v, "count": c}
             for v, c in zip(strata["values"], counts)
         ]
-        chosen = _draw_buckets(rows, buckets, field=field, sample_seed=sample_seed, draw=draw)
+        chosen = _draw_buckets(rows, buckets, field=field, sample_seed=sample_seed)
     else:
         chosen = rows
     if limit is not None:
         chosen = chosen[:limit]
     return sorted(chosen, key=_stable_key)
-
-
-def _apply_near_gold_overlay(chosen: list[dict[str, Any]], interim: dict[str, Any] | None = None,
-                            ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Fill unlabelled fields from the near-gold overlay; return the rows and their provenance."""
-    from mailroom_sandbox import gold_labels as gl
-
-    # Records, fingerprint and checks come from one in-memory read of the overlay.
-    overlay, overlay_sha, problems = gl.near_gold_snapshot()
-    if problems:
-        raise ValueError(f"near-gold label overlay is inconsistent: {problems[0]}")
-    rows = [gl.apply_near_gold(r, overlay, overlay_sha=overlay_sha, interim=interim) for r in chosen]
-    labelled = [r for r in rows if r.get("near_gold_labels")]
-    return rows, {"overlay_sha256": overlay_sha, "status": "near_gold", "rows_with_labels": len(labelled),
-                  "fields_applied": sum(len(r["near_gold_labels"]["fields"]) for r in labelled)}
-
-
-def apply_label_overlays(chosen: list[dict[str, Any]], source_meta: dict[str, Any], *, interim: bool,
-                         near_gold: bool, staged: str | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Merge the label overlays into drawn rows; record each one's sha256.
-
-    ``staged`` (a pinned staged-overlay version) is the merged master of the other two, so it is
-    applied alone (``DatasetSpec`` refuses the combination).
-    """
-    if staged:
-        if interim or near_gold:
-            raise ValueError("the staged overlay already contains the interim and near-gold labels")
-        from mailroom_sandbox import staged_overlay as so
-
-        revision = source_meta.get("revision_resolved") if source_meta.get("source") != "local" else None
-        chosen, meta = so.apply_rows(chosen, staged, source_revision=revision)
-        return chosen, {**source_meta, "staged_overlay": meta}
-    interim_overlay = None
-    if interim:
-        from mailroom_sandbox import interim_labels as il
-
-        interim_overlay, overlay_sha, problems = il.overlay_snapshot()
-        if problems:
-            raise ValueError(f"interim label overlay is inconsistent: {problems[0]}")
-        chosen = [il.apply_overlay(r, interim_overlay, overlay_sha=overlay_sha) for r in chosen]
-        source_meta = {**source_meta, "interim_labels": {
-            "overlay_sha256": overlay_sha,
-            "rows_with_labels": sum(1 for r in chosen if r.get("interim_labels")),
-            "fields_applied": sum(len(r["interim_labels"]["fields"]) for r in chosen if r.get("interim_labels"))}}
-    if near_gold:
-        # SHF-010 precedence reads the interim overlay these rows were prepared with.
-        chosen, meta = _apply_near_gold_overlay(chosen, interim_overlay)
-        source_meta = {**source_meta, "near_gold_labels": meta}
-    return chosen, source_meta
-
-
-def truth_rows(spec: DatasetSpec, ids: Iterable[str], *, keep_raw: bool = False,
-               ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """The ground-truth rows of the documents ``ids`` at ``spec``'s source, in ``ids`` order.
-
-    For re-scoring a finished run (``sandbox rescore``): no draw, no exclusion list and no strata,
-    only the named documents, normalized and overlaid exactly as ``prepare_subset`` would. A
-    document the source lacks is reported in ``missing`` rather than raising, so a revision that
-    drops a document still re-scores the rest. ``keep_raw`` keeps each source row's other keys
-    under the normalized ones, for agent scorers that read truth outside the corpus row shape
-    (``expected_snippet``, ``required_keys``, ...). Duplicate normalized document IDs are
-    refused before lookup, so conflicting source rows cannot silently replace one another.
-    """
-    wanted = [str(i) for i in ids]
-    if spec.is_local():
-        local_file = spec.local_file()
-        if local_file is None or not local_file.is_file():
-            raise FileNotFoundError(f"dataset file not found: {local_file}")
-        blob = local_file.read_bytes()
-        rows = _read_jsonl_text(blob)
-        source_meta: dict[str, Any] = {"source": "local", "revision": "offline",
-                                       "sha256": hashlib.sha256(blob).hexdigest()}
-    else:
-        rows = load_hf_rows(spec)
-        resolved = str(rows[0].get("source_revision") or "") if rows else ""
-        source_meta = {"source": "huggingface", "repo": spec.repo, "config": spec.config, "split": spec.split,
-                       "revision": spec.revision or FAMILY_HF_REVISION, "revision_resolved": resolved or None}
-    by_id = {}
-    for raw, row in zip(rows, normalize_rows(rows), strict=True):
-        doc_id = str(row.get("id") or "")
-        if doc_id in by_id:
-            raise ValueError(f"truth source has a duplicate document id: {doc_id!r}")
-        by_id[doc_id] = {**raw, **row} if keep_raw else row
-    chosen = []
-    for doc_id in wanted:
-        row = by_id.get(doc_id)
-        if row is None:
-            continue
-        row.setdefault("source_revision", source_meta.get("revision", ""))
-        row["expected_fields"] = row.get("expected_fields") or _derive_expected_fields(row)
-        chosen.append(row)
-    chosen, source_meta = apply_label_overlays(chosen, source_meta, interim=bool(spec.interim_labels),
-                                               near_gold=bool(spec.near_gold_labels),
-                                               staged=getattr(spec, "staged_overlay", None))
-    found = {str(r["id"]) for r in chosen}
-    return chosen, {**source_meta, "rows": len(chosen), "missing": [i for i in wanted if i not in found]}
 
 
 def prepare_subset(spec: DatasetSpec, dest_file) -> dict[str, Any]:
@@ -921,18 +669,8 @@ def prepare_subset(spec: DatasetSpec, dest_file) -> dict[str, Any]:
     if local_file is not None:
         if not local_file.is_file():
             raise FileNotFoundError(f"dataset file not found: {local_file}")
-        # hash exactly the bytes that become the rows: one read, no window where the
-        # pin could attest to different bytes than the ones parsed
-        blob = local_file.read_bytes()
-        source_sha = hashlib.sha256(blob).hexdigest()
-        if spec.source_sha256 and source_sha != spec.source_sha256:
-            raise ValueError(
-                f"dataset {spec.name or local_file.name!r}: sha256 {source_sha[:12]} does not match the "
-                f"registered pin {spec.source_sha256[:12]} — the file is not the registered pull"
-            )
-        rows = _read_jsonl_text(blob)
-        # identity for replication: the name, the source bytes, and how it was pulled
-        source_meta = {"source": "local", "revision": "offline", "sha256": source_sha}
+        rows = _read_jsonl(local_file)
+        source_meta = {"source": "local", "revision": "offline"}
     else:
         rows = load_hf_rows(spec)
         resolved = str(rows[0].get("source_revision") or "") if rows else ""
@@ -944,56 +682,35 @@ def prepare_subset(spec: DatasetSpec, dest_file) -> dict[str, Any]:
             "revision": spec.revision or FAMILY_HF_REVISION,
             "revision_resolved": resolved or None,
         }
-    if spec.name:
-        source_meta["name"] = spec.name
-    if spec.pull:
-        source_meta["pull"] = spec.pull
 
     rows = normalize_rows(rows)
-    exclude_ids: set[str] | None = None
-    excluded_meta: dict[str, Any] | None = None
-    if spec.exclude_ids_file:
-        # One read: the ids the draw drops and the hash the lock records come from the same
-        # bytes, so an edit to the file while preflight runs cannot split them (a missing
-        # file raises the same ValueError as spec_core).
-        excluded_bytes = spec.exclude_ids_bytes() or b""
-        listed = set(parse_id_list(excluded_bytes.decode("utf-8")))
-        present = {str(r.get("id") or "") for r in rows}
-        exclude_ids = listed
-        excluded_meta = {"listed": len(listed), "matched": len(listed & present),
-                         "sha256": hashlib.sha256(excluded_bytes).hexdigest()}
-        # Before the strata guard, so it judges what the draw can really use.
-        rows = _drop_excluded(rows, exclude_ids)
     rows = filter_rows(rows, spec)
     # DMR-066: refuse silent strata collapse BEFORE the draw…
     strata_guard(rows, spec.strata)
     for r in rows:
         r.setdefault("source_revision", source_meta.get("revision", ""))
         r["expected_fields"] = r.get("expected_fields") or _derive_expected_fields(r)
-    field_min = getattr(spec, "task_gt_min_field_labels", None)
-    task_gt_ids = (field_labelled_ids(rows, source_meta, spec, field_min)
-                   if field_min is not None and getattr(spec, "require_task_gt", False) else None)
-    floor = getattr(spec, "min_labelled_units", None)
-    floor_meta = None
-    if floor is not None:
-        under = under_labelled_ids(rows, source_meta, spec, floor)
-        rows = [r for r in rows if str(r.get("id") or "") not in under]
-        floor_meta = {"min_labelled_units": floor, "dropped": len(under)}
     chosen = select_rows(
         rows,
         strata=spec.strata,
         sample_seed=spec.sample_seed,
         limit=spec.limit,
         require_task_gt=bool(getattr(spec, "require_task_gt", False)),
-        exclude_ids=exclude_ids,
-        draw=getattr(spec, "draw", "shuffle"),
-        task_gt_ids=task_gt_ids,
     )
     # …and refuse a draw/limit that dropped a requested stratum AFTER it.
     strata_draw_guard(chosen, spec.strata)
-    chosen, source_meta = apply_label_overlays(chosen, source_meta, interim=bool(getattr(spec, "interim_labels", False)),
-                                               near_gold=bool(getattr(spec, "near_gold_labels", False)),
-                                               staged=getattr(spec, "staged_overlay", None))
+    if getattr(spec, "interim_labels", False):
+        from mailroom_sandbox import interim_labels as il
+
+        problems = il.verify()
+        if problems:
+            raise ValueError(f"interim label overlay is inconsistent: {problems[0]}")
+        overlay, overlay_sha = il.load_overlay(), il.overlay_fingerprint()
+        chosen = [il.apply_overlay(r, overlay, overlay_sha=overlay_sha) for r in chosen]
+        source_meta = {**source_meta, "interim_labels": {
+            "overlay_sha256": overlay_sha,
+            "rows_with_labels": sum(1 for r in chosen if r.get("interim_labels")),
+            "fields_applied": sum(len(r["interim_labels"]["fields"]) for r in chosen if r.get("interim_labels"))}}
 
     payload = "".join(_cache_line(r) for r in chosen)
     dest.write_text(payload, encoding="utf-8")
@@ -1009,11 +726,6 @@ def prepare_subset(spec: DatasetSpec, dest_file) -> dict[str, Any]:
         "metadata": source_meta,
         "revision_requested": spec.revision or FAMILY_HF_REVISION,
         "revision_resolved": source_meta.get("revision_resolved"),
-        **({"excluded": excluded_meta} if excluded_meta is not None else {}),
-        **({"labelled_floor": floor_meta} if floor_meta is not None else {}),
-        **({"task_gt_field_label_rows": {"eligible": len(task_gt_ids),
-                                         "drawn": sum(1 for r in chosen if r.get("id") in task_gt_ids)}}
-           if task_gt_ids is not None else {}),
     }
 
 

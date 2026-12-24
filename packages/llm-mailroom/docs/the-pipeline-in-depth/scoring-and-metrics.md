@@ -5,7 +5,7 @@ This page explains two things:
 1. **How the pipeline scores its own work.** How each document specialist's extraction is compared with ground truth field by field, how those field scores become a document score and a per-specialist suite score, how classification is scored, how the LLM judges and the arbiter are asked to grade, and how confidence and scores decide whether a document is archived automatically or sent for review.
 2. **What has actually been measured.** The recorded accuracy, F1, latency and cost numbers that exist today, each with its source file, run id, date and model. It also lists the metrics the pipeline emits at runtime and where to look at them.
 
-Short version: the scoring logic is well defined and lives mostly in the [llm-dojo-scoring](https://github.com/Exios66/llm-dojo-scoring) package. Measured results are **thin**. Most numbers come from isolated per-agent runs in the sibling [eval-environment](https://github.com/LLM-Mailroom-Services/eval-environment) repo (20 to 100 documents per run, late September 2026). This repo has no recorded end-to-end scorecard for the current release (0.9.3).
+Short version: the scoring logic is well defined and lives mostly in the [llm-dojo-scoring](https://github.com/Exios66/llm-dojo-scoring) package. Measured results are **thin**. Most numbers come from isolated per-agent runs in the sibling [eval-environment](https://github.com/LLM-Mailroom-Services/eval-environment) repo (20 to 100 documents per run, late September 2026). This repo has no recorded end-to-end scorecard for the current release (0.9.1).
 
 For the pipeline stages referenced below, see [Pipeline flowchart](flowchart.md) and [Architecture](../pipeline-reference-llm-mailroom/architecture.md). For the fields each specialist extracts, see [Extraction schemas](extraction-schemas.md).
 
@@ -21,7 +21,7 @@ For the pipeline stages referenced below, see [Pipeline flowchart](flowchart.md)
 
 | Layer | What it does | Code |
 |---|---|---|
-| Scoring library | Per-field matchers, document score, specialist suites, metric registry | [llm-dojo-scoring](https://github.com/Exios66/llm-dojo-scoring), pinned at **025400f3d703531c5e1a76093e4b803ccc6fb576** in `pyproject.toml` (`llm-dojo-scoring @ git+https://github.com/Exios66/llm-dojo-scoring.git@025400f3d703531c5e1a76093e4b803ccc6fb576`) |
+| Scoring library | Per-field matchers, document score, specialist suites, metric registry | [llm-dojo-scoring](https://github.com/Exios66/llm-dojo-scoring), pinned at **a82843e808336e0078c7d5b27dcdb3ff8b698170** in `pyproject.toml` (`llm-dojo-scoring @ git+https://github.com/Exios66/llm-dojo-scoring.git@a82843e808336e0078c7d5b27dcdb3ff8b698170`) |
 | Wiring | Loads `taxonomy.yaml` into the library's settings at import time | [`observability/scoring_wiring.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/observability/scoring_wiring.py) |
 | Specialist suites | One suite per live extract class, mapped to its specialist | [`observability/specialist_suites.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/observability/specialist_suites.py), [`observability/suite_scoring.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/observability/suite_scoring.py) |
 | Trace wiring | Pushes field and document scores to Langfuse | [`observability/langfuse_field_scoring.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/observability/langfuse_field_scoring.py), [`observability/scores.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/observability/scores.py) |
@@ -32,7 +32,7 @@ For the pipeline stages referenced below, see [Pipeline flowchart](flowchart.md)
 | LLM judges | Completeness, classification and correctness rubrics | [`agents/judge.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/agents/judge.py), [`agents/arbiter.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/agents/arbiter.py), [`agents/sorter_reviewer.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/agents/sorter_reviewer.py) |
 | Routing | Confidence bands, judge gate, arbiter bounds | [`graph/routing.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/graph/routing.py) |
 
-> **Version note.** The pipeline pins llm-dojo-scoring **025400f3d703531c5e1a76093e4b803ccc6fb576**. The eval-environment repo, where most measured numbers come from, resolved the library at **v0.15.0** (its `pyproject.toml` comment). Scores from different library versions are not guaranteed to be comparable.
+> **Version note.** The pipeline pins llm-dojo-scoring **a82843e808336e0078c7d5b27dcdb3ff8b698170**. The eval-environment repo, where most measured numbers come from, resolved the library at **v0.15.0** (its `pyproject.toml` comment). Scores from different library versions are not guaranteed to be comparable.
 
 ### Field types
 
@@ -59,12 +59,12 @@ The fields `confidence` and `reasoning` are never scored.
 
 ### Per-field match rules
 
-Every rule returns a score from 0 to 1. Source: [`llm_dojo_scoring/scoring/field_scoring.py`](https://github.com/Exios66/llm-dojo-scoring/blob/025400f3d703531c5e1a76093e4b803ccc6fb576/llm_dojo_scoring/scoring/field_scoring.py).
+Every rule returns a score from 0 to 1. Source: [`llm_dojo_scoring/field_scoring.py`](https://github.com/Exios66/llm-dojo-scoring/blob/a82843e808336e0078c7d5b27dcdb3ff8b698170/llm_dojo_scoring/field_scoring.py).
 
 | Type | Rule | Score |
 |---|---|---|
 | `id` | Uppercase, strip punctuation and whitespace, then exact match | 1.0 or 0.0 |
-| `money` | Uppercase, strip `$ € £` and commas, drop one trailing ` USD`/` DOLLARS`/` DOLLAR`/` EUROS`/` EUR` and one leading `USD `/`US `/`EUR `, then expand a `K`/`M`/`B` suffix and parse to a float (so `1.2M USD` is 1,200,000). Match when the difference is at most **0.01** (one cent). If either side does not parse, fall back to the `name` rule | 1.0 or 0.0 (or the `name` score) |
+| `money` | Strip `$ € £` and commas, expand `K`/`M`/`B`, drop ` USD`/` DOLLARS`/` EUROS`, parse to a float. Match when the difference is at most **0.01** (one cent). If either side does not parse, fall back to the `name` rule | 1.0 or 0.0 (or the `name` score) |
 | `date` | See the date rules below | 1.0, 0.67, 0.33 or 0.0 (or the `name` score) |
 | `name` | Normalize (uppercase, strip punctuation and corporate suffixes such as `INC`, `LLC`, `LTD`). If all expected tokens appear in the prediction, score 1.0. Otherwise take the token-set ratio, and also Jaro-Winkler when the two share at least one token; keep the higher | 0.0 to 1.0 |
 | `free_text` | SQuAD-style token F1 over lowercase token multisets | 0.0 to 1.0 |
@@ -74,14 +74,9 @@ Every rule returns a score from 0 to 1. Source: [`llm_dojo_scoring/scoring/field
 **Date rules, in order:**
 
 1. If the expected text holds no real date (a blank template line such as `_____ day of ________` or a bare label), an empty prediction scores 1.0 and any prediction scores 0.0.
-2. An exact copy of the expected text scores 1.0. Containment counts only for whole dates: a prediction that is a prefix of a dated label (`18 August` vs `18 August 2014`) or that holds a different day as a substring (`11 August 2014` vs `1 August 2014`) is not a match.
-3. Compare only the components (year, month, day) each side states. No component is ever filled in from the clock or a placeholder.
-   - Both fully dated: same date is 1.0; same year and month, or within 45 days, is 0.67; same year or same month only is 0.33; otherwise 0.0. A year mismatch is never 1.0.
-   - The prediction omits a component the label states: at most 0.67 (0.67 when two or more components agree, 0.33 when only the year or month does).
-   - The label omits a component (yearless or dayless): 1.0 when the prediction agrees on everything the label states, except that a prediction stating a year against a yearless label scores at most **0.67** (the label cannot verify it).
-   - A prediction naming two different years the label does not state scores at most 0.67. A prediction stating no date component (`12`, `Tuesday`) scores 0.0.
-   - Two-digit years use a fixed pivot (`00`–`68` → 20xx, `69`–`99` → 19xx).
-4. If neither side parses to any date component, fall back to the `name` rule; a garbled prediction keeps fuzzy credit only when it names a four-digit year (at most 0.33 for the wrong year, 0.67 against a partial label).
+2. If the expected date phrase appears inside the prediction (or the other way round), score 1.0.
+3. If both parse: same date is 1.0; same year and month is 0.67; within 45 days is 0.67; same year or same month only is 0.33; otherwise 0.0.
+4. If either side does not parse, fall back to the `name` rule.
 
 **Containment fields.** These fields are scored with the `containment` rule when their type is `name` or `free_text`: `governing_law`, `term_length`, `renewal_terms`, `subject_matter`.
 
@@ -105,15 +100,15 @@ f1        = 2 * precision * recall / (precision + recall)   (0 when matched = 0)
 `score_extraction` produces one result per document:
 
 - Only expected fields with a non-null, non-empty value are scored. A null expectation is not a requirement.
-- A missing prediction for a required field scores 0.0 (except the blank-date case above, and one CMS case: on CMS insurance rows the subclass-derived `cms_source_table` is not scored when the prediction states no table; a stated table is still scored).
+- A missing prediction for a required field scores 0.0 (except the blank-date case above).
 - **`overall_score` is the plain mean of the per-field scores** (rounded to 4 places), or `None` if no field was scored.
-- `ambiguous_fields` lists every field whose score falls inside its type's ambiguity band from `type_bands` (see the note below); the global band `0.5 <= score < 0.85` applies only to a field type with no band. `needs_judge_review` is true when that list is not empty.
+- `ambiguous_fields` lists every field whose score falls inside the ambiguous band `0.5 <= score <= 0.85`. `needs_judge_review` is true when that list is not empty.
 
 ```text
 overall_score = sum(field_scores) / count(field_scores)
 ```
 
-> **Note on `type_bands`.** `taxonomy.yaml` defines per-type bands (`date: never`, `id: never`, `money: [0.675, 0.938]`, `free_text: [0.6, 0.95]`, `name: [0.5, 1.0]`, `entity_list: [0.5, 1.0]`) and comments say they were calibrated by [`scripts/calibrate_field_scoring.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/scripts/calibrate_field_scoring.py). In the pinned 025400f3d703531c5e1a76093e4b803ccc6fb576, `score_extraction` calls `field_is_ambiguous` for every scored field (the merger suite then drops `maud_clauses` from the ambiguous fields once it has scored that field question by question; gold that names no recognised MAUD question is left to the generic matcher, so that field stays eligible for the judge gate). That function applies the field type's band from `type_bands` (wired from `taxonomy.yaml` by `observability/scoring_wiring.py`) and falls back to the global `ambiguous_band` [0.5, 0.85] only for a type with no band. So the per-type bands decide `needs_judge_review`: a `date` or `id` field never escalates, and a `money` field escalates only inside [0.675, 0.938).
+> **Note on `type_bands`.** `taxonomy.yaml` defines per-type bands (`date: never`, `id: never`, `money: [0.675, 0.938]`, `free_text: [0.6, 0.95]`, `name: [0.5, 1.0]`, `entity_list: [0.5, 1.0]`) and comments say they were calibrated by [`scripts/calibrate_field_scoring.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/scripts/calibrate_field_scoring.py). In the pinned a82843e808336e0078c7d5b27dcdb3ff8b698170, `score_extraction` calls `field_is_ambiguous` for every scored field. That function applies the field type's band from `type_bands` (wired from `taxonomy.yaml` by `observability/scoring_wiring.py`) and falls back to the global `ambiguous_band` [0.5, 0.85] only for a type with no band. So the per-type bands decide `needs_judge_review`: a `date` or `id` field never escalates, and a `money` field escalates only inside [0.675, 0.938).
 
 **Factuality audit.** When the source text is available (`factuality_verification.enabled: true`), every field the model filled in is checked, including fields with no ground-truth label. A predicted item is "true" when it matches a ground-truth label at the 0.6 threshold or when at least **70%** of its tokens (`token_coverage: 0.7`) appear in the source document. This gives `verified_precision` and `hallucination_rate` per field. The document-level values are means over audited fields.
 
@@ -150,9 +145,7 @@ A suite score is per document. Run-level numbers (for example "overall 0.5104" i
 | `field_exact_rate` / `field_partial_rate` / `field_miss_rate` | Share of field scores that are `>= 1.0` / between 0 and 1 / `<= 0.0` |
 | `entity_list_precision` / `recall` / `raw_f1` | Per-field means of the list scores |
 | `list_micro_precision` / `recall` / `f1` | Pooled over all list fields: `matched / n_predicted`, `matched / n_expected`, harmonic mean |
-| `date_mae_days` | Mean absolute error in days over pairs where both sides parse to a full date; partial (yearless or dayless) dates are skipped (median: `date_median_ae_days`) |
-| `duration_mae_days` | Mean absolute error in days over pairs where both sides parse to a duration (median: `duration_median_ae_days`) |
-| `money_mae_usd` | Mean absolute error in US dollars over pairs where both sides parse to an amount (median: `money_median_ae_usd`) |
+| `date_mae_days`, `duration_mae_days`, `money_mae_usd` | Mean absolute error over pairs where both sides parse (plus medians) |
 | `date_r2`, `duration_r2` | `1 - SS_res / SS_tot` over the same pairs; `None` with fewer than 2 pairs or zero variance |
 | `span_count_mae`, `span_count_signed_mean` | Predicted minus expected list length per document (positive means over-extraction) |
 
@@ -267,7 +260,7 @@ For the full graph, see [Pipeline flowchart](flowchart.md) and [Operational proc
 | eval-environment `reports/api-comparisons/` | Per-specialist and sorter runs on four OpenRouter models | Main source, 2026-09-26 to 2026-09-28 |
 | mailroom-ml `reports/` | ModernBERT intake classifier on a 323-document held-out test | Classifier only, not the LLM pipeline |
 
-Nothing in this repo records a full-pipeline accuracy for release 0.9.3. Treat every number below as a per-agent or experimental result, not a production scorecard.
+Nothing in this repo records a full-pipeline accuracy for release 0.9.1. Treat every number below as a per-agent or experimental result, not a production scorecard.
 
 ### Specialist extraction: production model `qwen/qwen3.7-flash`
 
@@ -341,11 +334,11 @@ The vision report it mentions (`pilot-vision-tradeoff.md`) is not in this repo; 
 
 ### Gaps in the record
 
-- No end-to-end pipeline scorecard (class accuracy, field score, STP rate, judge verdicts) is stored for release 0.9.3.
+- No end-to-end pipeline scorecard (class accuracy, field score, STP rate, judge verdicts) is stored for release 0.9.1.
 - No recorded run of `calibrate_field_scoring.py`; only the resulting band values in `taxonomy.yaml`.
 - No recorded output of `run_quality_judges.py` (judge completeness, correctness, classification means).
 - The LegalBench log has only a placeholder entry.
-- Specialist runs are small (20 to 100 documents) and use library v0.15.0, while the pipeline pins 025400f3d703531c5e1a76093e4b803ccc6fb576.
+- Specialist runs are small (20 to 100 documents) and use library v0.15.0, while the pipeline pins a82843e808336e0078c7d5b27dcdb3ff8b698170.
 
 ---
 
@@ -396,7 +389,7 @@ At import, every name in `SCORE_CONFIGS` is checked against the llm-dojo-scoring
 - [`src/agents/judge.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/agents/judge.py), [`arbiter.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/agents/arbiter.py), [`sorter_reviewer.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/agents/sorter_reviewer.py)
 - [`src/graph/routing.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/graph/routing.py), [`src/graph/build_graph.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/graph/build_graph.py), [`src/pipeline/reconsideration.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/pipeline/reconsideration.py), [`src/config/taxonomy.yaml`](https://github.com/Exios66/llm-mailroom/blob/main/src/config/taxonomy.yaml)
 - [`src/legalbench/scoring.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/legalbench/scoring.py), [`src/scripts/run_quality_judges.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/scripts/run_quality_judges.py), [`src/scripts/sync_evaluators.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/scripts/sync_evaluators.py), [`src/scripts/run_pilot.py`](https://github.com/Exios66/llm-mailroom/blob/main/src/scripts/run_pilot.py)
-- [llm-dojo-scoring `field_scoring.py` (025400f)](https://github.com/Exios66/llm-dojo-scoring/blob/025400f3d703531c5e1a76093e4b803ccc6fb576/llm_dojo_scoring/scoring/field_scoring.py) and [`config.py`](https://github.com/Exios66/llm-dojo-scoring/blob/025400f3d703531c5e1a76093e4b803ccc6fb576/llm_dojo_scoring/config.py)
+- [llm-dojo-scoring `field_scoring.py` (a82843e)](https://github.com/Exios66/llm-dojo-scoring/blob/a82843e808336e0078c7d5b27dcdb3ff8b698170/llm_dojo_scoring/field_scoring.py) and [`config.py`](https://github.com/Exios66/llm-dojo-scoring/blob/a82843e808336e0078c7d5b27dcdb3ff8b698170/llm_dojo_scoring/config.py)
 - [eval-environment API-leg reports](https://github.com/LLM-Mailroom-Services/eval-environment/blob/main/reports/api-comparisons/README.md) and [`docs/scoring.md`](https://github.com/LLM-Mailroom-Services/eval-environment/blob/main/docs/scoring.md)
 - [mailroom-ml reports](https://github.com/LLM-Mailroom-Services/mailroom-ml/blob/main/reports/README.md)
 - [`CHANGELOG.md`](https://github.com/Exios66/llm-mailroom/blob/main/CHANGELOG.md), [`src/legalbench/reports/experiment_log.md`](https://github.com/Exios66/llm-mailroom/blob/main/src/legalbench/reports/experiment_log.md)

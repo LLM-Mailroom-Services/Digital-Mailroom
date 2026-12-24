@@ -8,7 +8,7 @@ have their own guides: [`conda/`](conda/) (environment spec),
 ## Compose
 
 ```bash
-sandbox up                       # langfuse only (default openrouter: inference is external)
+sandbox up                       # langfuse only (default modal-vllm: the GPU endpoint is on Modal)
 sandbox up --compose-profile langfuse --compose-profile ollama   # offline fallback: langfuse + ollama
 sandbox up --compose-profile phoenix --compose-profile vllm
 sandbox up --compose-profile jupyter   # builds deploy/Dockerfile → Lab :8888
@@ -41,7 +41,7 @@ docker build -f deploy/Dockerfile -t mailroom-sandbox:offline .
 
 # Or via compose (mounts the repo at /workspace)
 sandbox up -d --compose-profile langfuse --compose-profile ollama --compose-profile jupyter
-# → http://127.0.0.1:8888/lab  (notebooks/01…04)
+# → http://127.0.0.1:8888/lab  (notebooks/01…03)
 sandbox datasets prepare         # same cleaners the notebooks call
 ```
 
@@ -50,13 +50,10 @@ Dedicated notebooks:
 1. `notebooks/01_offline_environment_setup.ipynb` — `.env`, profile activate, checklist  
 2. `notebooks/02_load_clean_prepare_data.ipynb` — load/clean/write `data/runtime/prepared/`  
 3. `notebooks/03_offline_sandbox_smoke.ipynb` — mock sorter/pipeline smoke
-4. `notebooks/04_experiment_log_explorer.ipynb` — read-only view of experiment-log records
-
-See [`notebooks/README.md`](../notebooks/README.md) for run order, outputs and environment switches.
 
 ## Modal vLLM (remote GPU)
 
-Modal SDK **1.6.4** (pinned in the `[deploy]` extra) + vLLM **v0.29.0**
+Modal SDK **1.6.2** (pinned in the `[deploy]` extra) + vLLM **v0.29.0**
 (`vllm/vllm-openai:v0.29.0`, matching the local compose pin). Same knob
 contract as llm-mailroom KANBAN-064 / entity-extraction KANBAN-096, plus
 sandbox-local cost/scale knobs.
@@ -110,11 +107,10 @@ curl -sS -H "Authorization: Bearer $VLLM_API_KEY" "$VLLM_BASE_URL/models"
 modal run deploy/modal_vllm.py --check
 ```
 
-`openrouter` is the default experimental provider. Use
-`sandbox pilot --local --profile modal-vllm` for the deployed Modal endpoint,
-or set `SANDBOX_PROFILE=modal-vllm` for this shell. A `--profile` flag applies
-only to that invocation; the preceding health check does not change the next
-command's provider. Use `--profile ollama` for the offline fallback.
+`modal-vllm` is the default (`SANDBOX_PROFILE=modal-vllm` +
+`DEFAULT_PROVIDER=vllm` in `config/.env.example`), so
+`sandbox pilot --local` uses the deployed endpoint. The offline opt-out is
+`--profile ollama`.
 
 ### Knobs
 
@@ -254,17 +250,15 @@ onto this app:
 | HF + vLLM compile caches on Volumes; Xet transfers | `sandbox-hf-cache` / `sandbox-vllm-cache` + `HF_XET_HIGH_PERFORMANCE=1` (already on) |
 | batched/parallel inputs fill continuous batching | runner `concurrency` (`job:` block in the run spec; 4-16 vs a vLLM endpoint — `docs/jobs.md`) |
 
-Example throughput deploy:
+Example throughput deploy::
 
-```bash
-export MODAL_VLLM_MODEL=Qwen/Qwen3-8B-FP8
-export MODAL_VLLM_GPU=H100
-export MODAL_VLLM_MAX_MODEL_LEN=32768
-export MODAL_VLLM_ATTENTION_BACKEND=flashinfer
-export MODAL_VLLM_ASYNC_SCHEDULING=1
-export MODAL_VLLM_API_TOKEN="$(openssl rand -hex 24)"
-modal deploy deploy/modal_vllm.py
-```
+    export MODAL_VLLM_MODEL=Qwen/Qwen3-8B-FP8
+    export MODAL_VLLM_GPU=H100
+    export MODAL_VLLM_MAX_MODEL_LEN=32768
+    export MODAL_VLLM_ATTENTION_BACKEND=flashinfer
+    export MODAL_VLLM_ASYNC_SCHEDULING=1
+    export MODAL_VLLM_API_TOKEN="$(openssl rand -hex 24)"
+    modal deploy deploy/modal_vllm.py
 
 Caveat: the exemplar's offline `vllm.LLM` interface (no HTTP server, results
 only when the whole batch finishes) is not what the sandbox serves — evals
@@ -294,9 +288,9 @@ runner (concurrency) and the server (`--max-num-seqs`).
 
 Separate app from `sandbox-vllm`. It hosts `Qwen/Qwen3-14B-AWQ` on L4
 (data parallel, not `L4:2`) for unfinished ground-truth fields on
-`Lucius-Morningstar/mailroom-dataset` Hub tag `v9.3`
-(`ff4ca546d4346991628c2616ae014afc15e9fe04`; parquet parent
-`7fd99b406ab1b627f43602dd6a3af5fb5b7a3ac5`). The deployed function still
+`Lucius-Morningstar/mailroom-dataset` Hub tag `v9.1`
+(`bc9eab280044befb51e19dda3071d290a8677f42`; parquet parent
+`ed7576b676343e0b402ec5412cded301e629bdee`). The deployed function still
 allows `max_containers=2`. A live EX-10 pass uses one replica: the client
 default `--replicas 1` sends 8 requests, matching `max_num_seqs` and
 `max_inputs`, so that GPU stays full and the autoscaler is not asked for a
@@ -408,9 +402,6 @@ vLLM **serve** app while showing spend and checkpoints — operator guide:
 
 Deploy-time env (export before `modal deploy`): `LANGFUSE_*`,
 `OTEL_EXPORTER_OTLP_ENDPOINT`, `VLLM_BASE_URL`, `VLLM_API_KEY`, `HF_TOKEN`,
-`OPENROUTER_API_KEY` (OpenRouter-engine jobs, OpenRouter judge routes and the
-Decisions reviewer or extraction gate; the worker drops it for runs that never
-call OpenRouter, #308),
 `SANDBOX_DEBUG` (DMR-056: it now travels through the deploy Secret — export
 it BEFORE `modal deploy` or the worker never sees it). See `docs/jobs.md`.
 

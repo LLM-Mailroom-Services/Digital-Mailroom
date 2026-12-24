@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
-from typing import Any, Collection, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from llm_dojo_scoring import (
     Emitter,
@@ -33,7 +33,7 @@ from mailroom_sandbox.eval.schema_adherence import (
     merge_schema_adherence,
 )
 from mailroom_sandbox.eval.serving_parity import split_serving_records, to_dojo_serving_record
-from mailroom_sandbox.eval.cuad_scoring import gt_categories, score_cuad
+from mailroom_sandbox.eval.cuad_scoring import score_cuad
 from mailroom_sandbox.eval.maud_scoring import score_maud
 
 from mailroom_sandbox.paths import reports_dir
@@ -57,7 +57,6 @@ _EXTRACT_PRF_KEYS = (
     "extraction_f2",
     "entity_list_f1",
 )
-_FIELD_OUTCOME_KEYS = ("n_targeted", "n_value_correct", "n_value_wrong", "n_value_partial")
 
 
 def scores_path(run_id: str | None = None, *, metadata: Mapping[str, Any] | None = None) -> Path:
@@ -111,173 +110,8 @@ def score_extraction_row(
     doc_text: str | None = None,
     doc_subclass: str | None = None,
     expected_subclass: str | None = None,
-    *,
-    field_scores: bool = False,
-    truth_overrides: Mapping[str, Any] | None = None,
-    overlay_fields: Collection[str] | None = None,
-    doc_id: Any = None,
-    drop_unseen_headers: bool = True,
-    extensions_requested: Any = None,
 ) -> dict[str, Any]:
-    """Dual-reported row scoring: the hotfixed headline plus the raw Dojo-pin values.
-
-    The row is scored twice through :func:`_score_extraction_row_once`: once with every scoring
-    hotfix off (``raw_dojo``: the vendored Dojo pin and the unpatched sandbox seam) and once with
-    the current fixes on (the headline). ``scoring_hotfixes`` names the fixes that were on and
-    ``scoring_hotfixes_changed`` the keys whose value they moved (``docs/scoring-hotfixes.md``).
-    ``truth_overrides`` (a prepared row's ``truth_overrides``) restores the truth SHF-010 replaced
-    for the raw side.
-
-    ``overlay_fields`` (``scoring_hotfixes.overlay_fields(row)``: the fields a label overlay
-    supplied on the prepared row) turns on SHF-015: the headline drops the Hub labels the Dojo's
-    label policy calls stale (heuristic ``intent``, templated ``subject_matter`` / metadata
-    ``keywords``) from both sides, never a field an overlay supplied, and names them under
-    ``stale_hub_labels``. ``None`` means the caller does not know the row's provenance, so SHF-015
-    stays off rather than risk dropping a reviewed correction.
-
-    ``doc_id`` turns on SHF-013 for the extraction: when the document has a reviewed subclass
-    correction (``corrected_subclass_truth``), the headline scores against the corrected subclass
-    (the subclass-specific field alignment and schema), names it under ``subclass_corrected`` and
-    lists SHF-013; the raw side keeps the Hub ``expected_subclass``. A caller-supplied
-    ``doc_subclass`` takes precedence over both, as before. The truth fields derived from the
-    subclass (corporate ``record_type`` / ``intent``, contract ``cuad_family``, merger
-    ``merger_consideration``) follow the correction on the headline and are named under
-    ``subclass_derived_truth`` (``scoring_hotfixes.corrected_derived_truth``).
-
-    ``doc_id`` with ``doc_text`` also turns on SHF-019 for correspondence: a header field whose
-    truth is the reviewed ``original_header`` label and that the text does not show is left out of
-    both sides on the headline and named under ``header_unseen``; the raw side keeps it.
-    ``drop_unseen_headers=False`` leaves SHF-019 off (the R02 scorer hand-check's basis).
-
-    ``extensions_requested`` is the stored pipeline result's ``schema_extensions_requested``
-    record (the sandbox schema extension fields the specialist was asked for): SHF-025 scores a
-    labelled extension field from it. None (a row written before the record, or an isolated
-    extraction) infers the request from the key's presence in the prediction.
-    """
-    from mailroom_sandbox import scoring_hotfixes as sh
-
-    raw_expected = sh.revert_truth_overrides(expected or {}, truth_overrides)
-    corrected = None if doc_subclass else corrected_subclass_truth(doc_id, doc_type, expected_subclass)
-    with sh.raw():
-        raw_payload = _score_extraction_row_once(doc_type, predicted, raw_expected, doc_text, doc_subclass,
-                                                 expected_subclass, field_scores=field_scores)
-    with sh.hotfixed() as on:
-        on = on & sh.EXTRACTION_FIXES
-        if not (truth_overrides or {}).get("SHF-010"):
-            on = on - {"SHF-010"}
-        if overlay_fields is None:
-            on = on - {"SHF-015"}
-        if doc_id is None or not doc_text or not drop_unseen_headers:
-            on = on - {"SHF-019"}
-        # The overridden truth is SHF-010's correction: with SHF-010 off (stale or unavailable)
-        # the headline scores the restored truth too, so nothing moves without being named.
-        fixed_expected = expected if "SHF-010" in on else raw_expected
-        fixed_predicted = predicted
-        stale: dict[str, str] = {}
-        if "SHF-015" in on:
-            fixed_expected, stale = sh.drop_stale_hub_truth(doc_type, fixed_expected, overlay_fields or ())
-            fixed_predicted = {k: v for k, v in (predicted or {}).items() if k not in stale}
-        unseen: list[str] = []
-        if "SHF-019" in on:
-            fixed_expected, unseen = sh.drop_unseen_header_truth(doc_type, doc_id, fixed_expected, doc_text)
-            fixed_predicted = {k: v for k, v in (fixed_predicted or {}).items() if k not in unseen}
-        derived: dict[str, list[Any]] = {}
-        if corrected:
-            on = on | {"SHF-013"}
-            fixed_expected, derived = sh.corrected_derived_truth(doc_type, expected_subclass, corrected, fixed_expected)
-        fixed = _score_extraction_row_once(doc_type, fixed_predicted, fixed_expected, doc_text, doc_subclass,
-                                           corrected or expected_subclass, field_scores=field_scores,
-                                           extensions_requested=extensions_requested)
-        if stale:
-            fixed["stale_hub_labels"] = stale
-        if unseen:
-            fixed[sh.HEADER_UNSEEN] = unseen
-        if corrected:
-            fixed["subclass_corrected"] = corrected
-        if derived:
-            fixed["subclass_derived_truth"] = derived
-    out = sh.merge_dual(raw_payload, fixed, on, keys=(*sh.HEADLINE_KEYS, *_FIELD_OUTCOME_KEYS))
-    if field_scores:
-        out["raw_dojo"]["field_scores"] = raw_payload.get("field_scores")
-    return out
-
-
-#: The contract entity schema: the suite fields other than the two CUAD fields.
-CONTRACT_SCHEMA_FIELDS = (
-    "document_name", "parties", "party_roles", "signatories", "agreement_date", "effective_date",
-    "expiration_date", "term_length", "renewal_terms", "termination_notice_period", "governing_law",
-    "dispute_forum", "contract_value", "payment_terms", "territory",
-)
-
-
-def contract_schema_labelled(expected: Mapping[str, Any] | None) -> bool:
-    """Whether contract truth labels an entity-schema field, not only CUAD clauses.
-
-    ``cuad_family`` is left out: it follows the subclass, so nearly every row carries it. A row
-    whose only gold is CUAD keeps CUAD presence F1 as its headline. Asked of the row's truth
-    before any scoping, by the scorer, the gate's label count and its miss diagnosis alike.
-    """
-    from llm_dojo_scoring.schemas.gt_metadata import is_empty_value, parse_json_container
-
-    if not isinstance(expected, Mapping):
-        return False
-    return any(not is_empty_value(parse_json_container(expected.get(name)))
-               for name in CONTRACT_SCHEMA_FIELDS if name in expected)
-
-
-def merger_schema_labelled(expected: Mapping[str, Any] | None,
-                           extensions: Collection[str] | None = None) -> bool:
-    """Whether merger truth labels a subclass entity field, not only MAUD questions.
-
-    The sixteen entity fields of the pinned schema plus ``merger_consideration``, and, while
-    SHF-025 is current, the sandbox schema extensions (``agreement_date``) SHF-025 scores for the
-    row, so a row labelled only on the signing date is labelled on the schema when its extraction
-    was asked for the date. ``extensions`` is that set (``scoring_hotfixes.requested_extensions``
-    of the row's prediction); None, with no prediction to ask (corpus selection), counts every
-    extension. A row whose only gold is
-    ``maud_clause_labels`` is not labelled on the schema, so its headline stays MAUD accuracy.
-    The scorer, the gate's label count and its miss diagnosis all ask this of the row's truth
-    before any subclass scoping, so the three agree.
-    """
-    from llm_dojo_scoring.schemas.gt_metadata import is_empty_value, parse_json_container
-
-    from mailroom_sandbox import schema_extensions
-    from mailroom_sandbox import scoring_hotfixes as sh
-
-    if not isinstance(expected, Mapping):
-        return False
-    fields = (
-        "document_name", "parties", "acquirer", "target", "merger_sub", "signatories",
-        "effective_date", "effective_time", "governing_law", "per_share_cash_amount",
-        "exchange_ratio", "target_termination_fee", "parent_termination_fee", "outside_date",
-        "financial_advisors", "legal_counsel", "merger_consideration",
-        *(name for name in schema_extensions.field_types("merger_agreement")
-          if sh.enabled("SHF-025") and (extensions is None or name in extensions)),
-    )
-    for name in fields:
-        if name not in expected:
-            continue
-        if not is_empty_value(parse_json_container(expected.get(name))):
-            return True
-    return False
-
-
-def _score_extraction_row_once(
-    doc_type: str,
-    predicted: dict,
-    expected: dict,
-    doc_text: str | None = None,
-    doc_subclass: str | None = None,
-    expected_subclass: str | None = None,
-    *,
-    field_scores: bool = False,
-    extensions_requested: Any = None,
-) -> dict[str, Any]:
-    """Row-level extraction scoring through the vendored dojo suite (one pass, current hotfix mode).
-
-    ``field_scores=True`` also returns the suite's per-field scores (``{field: score}``,
-    the Dojo ``ExtractionScoreResult.field_scores``) under ``field_scores``; off by default so
-    run payloads are unchanged. The R02 hand-check reads them.
+    """Row-level extraction scoring through the vendored dojo suite.
 
     ``doc_subclass`` / ``expected_subclass``: the row's GT record subclass
     (``expected_subclass`` on a Hub row, e.g. ``bylaws``). For
@@ -299,12 +133,7 @@ def _score_extraction_row_once(
     errors fall back to generic scoring and set ``scoring_method``; failed
     PRF derivation omits those fields. Errors from generic scoring and schema
     diagnostics propagate. MAUD/CUAD labels replace the headline score when
-    present, retaining the suite headline separately. SHF-025: a sandbox schema
-    extension field (merger ``agreement_date``) the specialist was asked for
-    (``extensions_requested``, see :func:`score_extraction_row`) is scored with its
-    type on the headline and dropped from both sides on the raw side. SHF-020: a merger row
-    that labels a subclass entity field keeps that suite score as the headline
-    and still records ``maud_accuracy``.
+    present, retaining the suite headline separately.
     """
     sub = str(doc_subclass or expected_subclass or "").strip() or None
     scoring_method = "suite"
@@ -328,83 +157,18 @@ def _score_extraction_row_once(
     # Scoping drops meta keys; the adherence check still needs the parse facts.
     parse_facts = {k: predicted[k] for k in ("_parse_error", "_raw") if k in predicted}
     predicted, expected = scope_extraction_pair(doc_type, predicted, expected)
-    from mailroom_sandbox import scoring_hotfixes as sh
-
-    if sh.is_active("SHF-001") and str(doc_type or "").strip() != "corporate_record":
-        # The seam drops empty truth outside corporate_record, which also dropped the fields the
-        # truth documents as absent, so a value stated there was never a false positive.
-        expected = sh.restore_documented_absences(doc_type, raw_expected, expected)
-    subclass_notes: dict[str, str] = {}
-    unscoped_predicted = dict(predicted or {})
-    if sh.is_active("SHF-018"):
-        # After the absence restore, so a field the subclass schema does not request is not put
-        # back as a false positive. The raw pass has the fix off and keeps the class schema.
-        expected, predicted, subclass_notes = sh.apply_subclass_score_scope(
-            doc_type, sub, expected, predicted, doc_text)
-    extensions: frozenset[str] = frozenset()
-    if sh.is_active("SHF-025"):
-        # A sandbox schema extension (merger agreement_date) is scored with its type where the
-        # truth labels it and the specialist was asked for it (the row's record; legacy rows infer
-        # it from the key). After the absence restore, so a documented absence counts as a label.
-        extensions = sh.requested_extensions(doc_type, extensions_requested, predicted)
-        suite, expected, predicted, extension_notes = sh.score_schema_extensions(
-            doc_type, suite, expected, predicted, extensions_requested)
-        field_types = (getattr(suite, "field_types", None) or {}) if suite is not None else field_types
-        subclass_notes.update(extension_notes)
-    else:
-        # The Dojo pin has no such field: the raw side scores the pair without it.
-        expected, predicted = sh.drop_schema_extensions(doc_type, expected, predicted)
-    if sh.is_active("SHF-022"):
-        # The schema asks for distinct jurisdictions. Repeated copies of the same
-        # jurisdiction are not extra false positives.
-        expected, predicted, folded = sh.fold_distinct_jurisdictions(expected, predicted)
-        if folded:
-            subclass_notes["subsidiary_jurisdictions"] = "distinct_jurisdictions"
-    if sh.is_active("SHF-024"):
-        # A contract term or renewal whose truth is the CUAD clause span is credited when the span
-        # states the predicted duration; the raw pass keeps the token overlap.
-        expected, predicted, span_notes = sh.credit_cuad_span_durations(doc_type, expected, predicted)
-        subclass_notes.update(span_notes)
-    # The unit scores (MAUD, CUAD) read the prediction as it stood before a schema headline took
-    # their answers out of the suite pair.
-    unit_predicted = predicted
-    merger_schema = (sh.is_active("SHF-020") and str(doc_type or "").strip() == "merger_agreement"
-                     and merger_schema_labelled(raw_expected, extensions))
-    if merger_schema:
-        # The amount field a consideration subclass does not use is not in the schema that
-        # subclass was asked for (all_cash drops exchange_ratio; all_stock drops the cash amount).
-        from mailroom_sandbox import merger_tables
-
-        expected, predicted, amount_notes = sh.drop_disagreed_fields(
-            merger_tables.dropped_fields(sub), expected, predicted)
-        subclass_notes.update(amount_notes)
-        # MAUD is reported beside the headline as maud_accuracy, so the schema score does not
-        # score the MAUD answers a second time as the maud_clauses field.
-        expected, predicted, maud_notes = sh.drop_maud_field(expected, predicted)
-        subclass_notes.update(maud_notes)
-    contract_schema = (sh.is_active("SHF-021") and str(doc_type or "").strip() == "contract"
-                       and contract_schema_labelled(raw_expected))
-    if contract_schema:
-        # CUAD is reported beside the headline as cuad_presence_f1, so the entity schema score
-        # does not score the clauses again, nor the subclass-derived cuad_family label.
-        expected, predicted, cuad_notes = sh.drop_cuad_fields(expected, predicted)
-        subclass_notes.update(cuad_notes)
     sub_kwargs = {"doc_subclass": sub} if sub else {}
     detailed = bool(sub or doc_type == "corporate_record")
-    bundles: list[dict[str, Any]] = []
     if suite is not None:
         try:
-            # A suite payload dict drops the event counts its P/R/F1 came from; keep the
-            # suite's own count bundle (on the pair it scored) for the payload.
-            with sh.suite_event_counts() as bundles:
-                if detailed:
-                    # Corporate alignment is authoritative even without a subclass.
-                    # Consume the suite's metrics and unlabeled fields directly.
-                    result = suite.score(
-                        expected, predicted, doc_text=doc_text, detailed=True, **sub_kwargs
-                    )
-                else:
-                    result = suite.score(expected, predicted, doc_text=doc_text)
+            if detailed:
+                # Corporate alignment is authoritative even without a subclass.
+                # Consume the suite's metrics and unlabeled fields directly.
+                result = suite.score(
+                    expected, predicted, doc_text=doc_text, detailed=True, **sub_kwargs
+                )
+            else:
+                result = suite.score(expected, predicted, doc_text=doc_text)
         except Exception as exc:
             scoring_method = "suite-fallback-generic"
             _warn_once(
@@ -455,10 +219,6 @@ def _score_extraction_row_once(
             for k, v in vars(extraction_obj).items()
             if k != "field_scores" and not k.startswith("_")
         }
-    if field_scores:
-        per_field = getattr(extraction_obj, "field_scores", None)
-        payload["field_scores"] = dict(per_field) if isinstance(per_field, Mapping) else {}
-    payload.update(_field_value_outcomes(expected, predicted, getattr(extraction_obj, "field_scores", None)))
     if hasattr(result, "__dict__"):
         try:
             prf = extraction_binary_metrics(
@@ -477,337 +237,35 @@ def _score_extraction_row_once(
                 exc,
             )
             prf = {}
-        for key in _EXTRACT_PRF_KEYS + ("tp", "fp", "fn"):
+        for key in _EXTRACT_PRF_KEYS:
             if key in prf and prf[key] is not None:
                 payload[key] = prf[key]
     elif isinstance(result, dict):
-        for key in _EXTRACT_PRF_KEYS + ("tp", "fp", "fn"):
+        for key in _EXTRACT_PRF_KEYS:
             if key in result:
                 payload[key] = result[key]
-        payload.update(sh.captured_event_counts(bundles, result))
     if isinstance(result, dict) and result.get("unlabeled_fields") is not None:
         # The dojo's per-row presence contract, verbatim: the unlabeled
         # key-entity fields this row scored (or none).
         payload["unlabeled_fields"] = result["unlabeled_fields"]
-    # SHF-026 takes a field outside the subclass schema out of scoring, not out of schema adherence:
-    # a predicted key the subclass schema does not offer is still reported as an extra key.
-    outside = {name: unscoped_predicted[name] for name, reason in subclass_notes.items()
-               if reason == sh.OUTSIDE_SUBCLASS_SCHEMA and name in unscoped_predicted}
-    payload.update(assess_extraction_payload({**predicted, **outside, **parse_facts}, doc_type, doc_subclass=sub))
-    if sh.is_active("SHF-001"):
-        counts = sh.hallucination_counts(doc_type, raw_expected, predicted)
-        # A field SHF-018 removed is not scored, so it is not a hallucination and not in the
-        # denominator. Leaving it in the denominator diluted the rate after the prediction was popped.
-        # SHF-026: a field outside the subclass schema is not scored either.
-        excluded = {name for name, reason in subclass_notes.items()
-                    if reason in ("not_in_subclass_schema", sh.OUTSIDE_SUBCLASS_SCHEMA)}
-        if excluded:
-            absent = [name for name in sh.documented_absent_fields(doc_type, raw_expected) if name not in excluded]
-            hits = [name for name in counts["hallucinated_fields"] if name not in excluded]
-            counts = {
-                "n_documented_absent": len(absent),
-                "n_hallucinated": len(hits),
-                "hallucinated_fields": hits,
-                "hallucination_rate": round(len(hits) / len(absent), 4) if absent else None,
-            }
-        payload.update(counts)
-    if subclass_notes:
-        payload["subclass_unscored"] = subclass_notes
+    payload.update(assess_extraction_payload({**predicted, **parse_facts}, doc_type, doc_subclass=sub))
     if doc_type == "merger_agreement" and raw_expected.get("maud_clause_labels"):
-        # SAND-032: a row whose only gold is MAUD question→answer labels has a suite
-        # field map that never meets it, so the headline is MAUD accuracy. SHF-020: once
-        # the row labels a subclass entity field, that suite score is the headline and
-        # MAUD stays beside it.
-        maud = score_maud(unit_predicted, raw_expected["maud_clause_labels"])
+        # SAND-032: merger GT is MAUD question→answer labels only; the suite's
+        # field map never meets it (F1 0 by construction). Headline = MAUD accuracy.
+        maud = score_maud(predicted, raw_expected["maud_clause_labels"])
         payload.update(maud)
         payload["suite_overall_extraction_score"] = payload["overall_extraction_score"]
-        if merger_schema and payload["overall_extraction_score"] is not None:
-            payload["merger_schema_headline"] = True
-            payload["scoring_method"] = f"{scoring_method}+merger_schema"
-        else:
-            payload["overall_extraction_score"] = maud["maud_accuracy"]
-            payload["scoring_method"] = f"{scoring_method}+maud"
-    if contract_schema and payload["overall_extraction_score"] is not None:
-        # SHF-021: a contract labelled on its entity schema keeps that suite score as the
-        # headline; CUAD presence F1 / precision / recall stay beside it where CUAD has gold.
-        labels = raw_expected.get("cuad_clause_labels")
-        if labels and gt_categories(labels):
-            payload.update(score_cuad(unit_predicted, labels))
-        elif sh.is_active("SHF-016") and "cuad_clause_labels" in raw_expected and not gt_categories(labels):
-            # A present map that names no category, including an empty dict, is unlabeled.
-            # A missing key is not a CUAD row and stays unmarked.
-            payload["cuad_unlabeled"] = True
-        payload["suite_overall_extraction_score"] = payload["overall_extraction_score"]
-        payload["contract_schema_headline"] = True
-        payload["scoring_method"] = f"{scoring_method}+contract_schema"
-    elif doc_type == "contract" and raw_expected.get("cuad_clause_labels"):
+        payload["overall_extraction_score"] = maud["maud_accuracy"]
+        payload["scoring_method"] = f"{scoring_method}+maud"
+    if doc_type == "contract" and raw_expected.get("cuad_clause_labels"):
         # SAND-032: contract GT is CUAD clause spans only; headline = CUAD
-        # category-detection F1 within the row's labeled universe. SHF-016: a row whose CUAD
-        # label map names no category has an empty universe, so the F1 is None and would
-        # overwrite the suite headline, leaving the row unscoreable even when its reviewed
-        # field labels (merged at truth prep) score it. The suite headline stands in and the
-        # row is marked ``cuad_unlabeled``; the raw side keeps the Dojo pin's None.
-        if sh.is_active("SHF-016") and not gt_categories(raw_expected["cuad_clause_labels"]):
-            payload["cuad_unlabeled"] = True
-        else:
-            cuad = score_cuad(unit_predicted, raw_expected["cuad_clause_labels"])
-            payload.update(cuad)
-            payload["suite_overall_extraction_score"] = payload["overall_extraction_score"]
-            payload["overall_extraction_score"] = cuad["cuad_presence_f1"]
-            payload["scoring_method"] = f"{scoring_method}+cuad"
+        # category-detection F1 within the row's labeled universe.
+        cuad = score_cuad(predicted, raw_expected["cuad_clause_labels"])
+        payload.update(cuad)
+        payload["suite_overall_extraction_score"] = payload["overall_extraction_score"]
+        payload["overall_extraction_score"] = cuad["cuad_presence_f1"]
+        payload["scoring_method"] = f"{scoring_method}+cuad"
     return payload
-
-
-def _field_value_outcomes(expected: Mapping[str, Any], predicted: Mapping[str, Any],
-                          per_field: Any) -> dict[str, int]:
-    """Per-field outcomes on the targeted fields (``n_targeted``, ``n_value_correct``,
-    ``n_value_wrong``, ``n_value_partial``): the Dojo's ``field_value_outcomes``, served by the
-    pain-point adapter (``eval/pain_points.py``, the vendored Dojo's ``pipeline.pain_points``). The
-    detailed suite path (corporate records, any row with a subclass) returns no ``tp`` / ``fn``,
-    so these are the event counts there. Empty when the scorer returned no per-field scores.
-    """
-    from mailroom_sandbox.eval.pain_points import field_value_outcomes
-
-    return field_value_outcomes(expected, predicted, per_field)
-
-
-def _norm_label(value: Any) -> str:
-    return " ".join(str(value or "").strip().lower().split()).replace(" ", "_")
-
-
-def _subclass_token(doc_class: Any, subclass: Any) -> str:
-    """Canonical subclass token, as the sorter task and the split units compare them
-    (``experiment_splits._subclass_token``: the Dojo's ``normalize_corpus_subclass``)."""
-    from mailroom_sandbox.experiment_splits import _subclass_token as token
-
-    text = str(subclass or "").strip()
-    return token(_norm_label(doc_class), text) if text else ""
-
-
-def _dojo_subclass_match(expected: Any, predicted: Any) -> bool:
-    """The Dojo pin's predicate (``pipeline_subclass_match``): class-blind, raw strings."""
-    from llm_dojo_scoring.pipeline.pipeline_scoring import pipeline_subclass_match
-
-    return bool(pipeline_subclass_match(expected, predicted))
-
-
-def corrected_subclass_truth(doc_id: Any, expected_class: Any, expected_subclass: Any) -> str | None:
-    """SHF-013: the reviewed subclass that replaces this document's Hub subclass, or None.
-
-    Only while SHF-013 is current (``scoring_hotfixes.corrected_subclass``: the correction must
-    name the row's class and the Hub value it was reviewed against). Applied on the canonical
-    (SHF-012) side only; the raw Dojo-pin side always keeps the Hub truth.
-    """
-    from mailroom_sandbox import scoring_hotfixes as sh
-
-    if doc_id is None or not sh.enabled("SHF-013"):
-        return None
-    return sh.corrected_subclass(doc_id, expected_class, expected_subclass)
-
-
-def subclass_correct(expected_class: Any, expected_subclass: Any, predicted_class: Any,
-                     predicted_subclass: Any, *, doc_id: Any = None) -> tuple[float, float] | None:
-    """``(raw Dojo-pin, hotfixed)`` subclass correctness of one document; None without truth.
-
-    Hotfixed (SHF-012): right class and the same canonical subclass token. Raw: the Dojo's
-    class-blind exact string match. With ``doc_id``, SHF-013's reviewed subclass correction
-    replaces the Hub subclass on the hotfixed side, as in isolated sorter scoring.
-    """
-    from mailroom_sandbox import scoring_hotfixes as sh
-
-    if not str(expected_subclass or "").strip():
-        return None
-    raw = float(_dojo_subclass_match(expected_subclass, predicted_subclass))
-    if not sh.enabled("SHF-012"):
-        return raw, raw
-    truth = corrected_subclass_truth(doc_id, expected_class, expected_subclass) or expected_subclass
-    ok = (_norm_label(expected_class) == _norm_label(predicted_class)
-          and _subclass_token(expected_class, truth)
-          == _subclass_token(predicted_class, predicted_subclass))
-    return raw, float(ok)
-
-
-def score_subclass(
-    expected_class: Sequence[Any],
-    expected_subclass: Sequence[Any],
-    predicted_class: Sequence[Any],
-    predicted_subclass: Sequence[Any],
-    doc_ids: Sequence[Any] | None = None,
-) -> dict[str, Any]:
-    """Subclass accuracy and macro-F1, joint with the class, dual reported (SHF-012, SHF-013).
-
-    Each label is ``class/subclass`` on the canonical subclass token, so a document whose class
-    is wrong has a wrong subclass (it stays in the denominator), two classes' ``other``
-    subclasses never match, and ``Distributor`` meets ``distributor``. A row without a truth
-    subclass is left out and counted (``subclass_n_no_truth``). ``subclass_accuracy_given_class``
-    is the conditional figure over class-correct rows, named so it is never read as the joint one.
-    ``raw_dojo`` holds the Dojo pin's class-blind raw-string figures. With ``doc_ids``, SHF-013's
-    reviewed subclass corrections replace the Hub subclass on the canonical side (counted under
-    ``subclass_corrections_applied``); the raw side keeps the Hub truth.
-    """
-    from mailroom_sandbox import scoring_hotfixes as sh
-    from mailroom_sandbox.experiment_stats import macro_f1
-
-    n = len(expected_class)
-    if not (len(expected_subclass) == len(predicted_class) == len(predicted_subclass) == n):
-        raise ValueError("subclass vectors differ in length")
-    if doc_ids is not None and len(doc_ids) != n:
-        raise ValueError("subclass vectors differ in length")
-    fixed_on = sh.enabled("SHF-012")
-    ids = list(doc_ids) if doc_ids is not None else [None] * n
-    corrected = [corrected_subclass_truth(i, ec, es) if fixed_on and str(es or "").strip() else None
-                 for i, ec, es in zip(ids, expected_class, expected_subclass)]
-
-    def compute(canonical: bool) -> dict[str, Any]:
-        truth: list[str] = []
-        pred: list[str] = []
-        given: list[bool] = []
-        no_truth = 0
-        for ec, es, pc, ps, fix in zip(expected_class, expected_subclass, predicted_class, predicted_subclass,
-                                       corrected):
-            if not str(es or "").strip():
-                no_truth += 1
-                continue
-            if canonical:
-                truth.append(f"{_norm_label(ec)}/{_subclass_token(ec, fix or es)}")
-                pred.append(f"{_norm_label(pc)}/{_subclass_token(pc, ps)}")
-                if _norm_label(ec) == _norm_label(pc):
-                    given.append(truth[-1] == pred[-1])
-            else:  # the Dojo pin: class-blind, a hit only on equal non-empty raw strings
-                truth.append(str(es).strip().lower())
-                hit = _dojo_subclass_match(es, ps)
-                # A miss keeps the predicted label, so macro-F1 counts its false positive; only a
-                # Dojo miss that folds to the truth label (a case difference) gets a distinct label.
-                label = str(ps or "").strip().lower() or "__none__"
-                pred.append(truth[-1] if hit else (f"__miss__{label}" if label == truth[-1] else label))
-                if _norm_label(ec) == _norm_label(pc):
-                    given.append(hit)
-        out: dict[str, Any] = {"subclass_n": len(truth), "subclass_n_no_truth": no_truth}
-        if truth:
-            out["subclass_accuracy"] = round(sum(t == p for t, p in zip(truth, pred)) / len(truth), 6)
-            out["subclass_f1_macro"] = round(macro_f1(truth, pred), 6)
-        if given:
-            out["subclass_accuracy_given_class"] = round(sum(given) / len(given), 6)
-            out["subclass_n_given_class"] = len(given)
-        return out
-
-    raw = compute(False)
-    fixed = compute(True) if fixed_on else raw
-    applied = sum(1 for c in corrected if c is not None)
-    if fixed_on and doc_ids is not None:
-        fixed["subclass_corrections_applied"] = applied
-    keys = ("subclass_accuracy", "subclass_f1_macro", "subclass_accuracy_given_class", "subclass_n")
-    used = (["SHF-012"] if fixed_on else []) + (["SHF-013"] if applied else [])
-    dual = sh.merge_dual(raw, fixed, used, keys=keys)
-    return {**{k: v for k, v in dual.items() if k not in ("raw_dojo", "scoring_hotfixes",
-                                                          "scoring_hotfixes_changed")},
-            "subclass_raw_dojo": dual["raw_dojo"], "subclass_scoring_hotfixes": dual["scoring_hotfixes"],
-            "subclass_scoring_hotfixes_changed": dual["scoring_hotfixes_changed"]}
-
-
-#: Isolated tasks whose answer names a subclass (SHF-013): the sorter (``task: isolated`` runs it) and
-#: the sorter_reviewer (a Decisions model acting as the sorter, H5 arm B).
-SORTER_SUBCLASS_TASKS = frozenset({"sorter", "sorter_reviewer"})
-
-
-def sorter_subclass_row(row: Mapping[str, Any], pred: Mapping[str, Any]) -> dict[str, Any] | None:
-    """One sorter answer's subclass outcome (SHF-013) on the corrected and the Hub truth; None without truth.
-
-    Joint with the class: a wrong or abstained class is a wrong subclass. The predicted subclass is
-    ``doc_subclass``, else ``contract_subtype``; both sides compare as canonical tokens of the truth
-    class (``experiment_splits._subclass_token``), so ``Distributor`` meets ``distributor`` and
-    ``Affiliate_Agreements`` meets ``affiliate``. A reviewed correction
-    (``scoring_hotfixes.corrected_subclass``) replaces the Hub subclass in ``subclass_match``;
-    ``hub_subclass_match`` keeps the outcome on the Hub truth.
-    """
-    from mailroom_sandbox import scoring_hotfixes as sh
-    from mailroom_sandbox.experiment_splits import _subclass_token as token
-
-    truth_class = str(row.get("expected_doc_class") or row.get("doc_type") or "").strip()
-    hub = str(row.get("expected_subclass") or "").strip()
-    if not truth_class or not hub:
-        return None
-    corrected = sh.corrected_subclass(row.get("id"), truth_class, hub)
-    predicted_class = str(pred.get("doc_type") or "")
-    predicted = str(pred.get("doc_subclass") or pred.get("contract_subtype") or "").strip()
-    abstained = bool(pred.get("abstained") or pred.get("route_to_human") or not predicted_class.strip())
-
-    def fold(label: str) -> str:
-        return _norm_label(label).replace("-", "_")
-
-    class_ok = not abstained and fold(truth_class) == fold(predicted_class)
-
-    def match(truth: str) -> float:
-        return float(bool(class_ok and predicted and token(truth_class, truth) == token(truth_class, predicted)))
-
-    out: dict[str, Any] = {"expected_subclass": corrected or hub, "predicted_subclass": predicted or None,
-                           "subclass_match": match(corrected or hub), "hub_subclass_match": match(hub)}
-    if corrected is not None:
-        out["subclass_corrected"] = True
-        out["hub_subclass"] = hub
-    return out
-
-
-def sorter_subclass_scores(pairs: Sequence[tuple[Mapping[str, Any], Mapping[str, Any] | None]]) -> dict[str, Any]:
-    """Run-level subclass scores of an isolated sorter / sorter_reviewer run (SHF-013), dual reported.
-
-    ``pairs`` are ``(locked dataset row, item entry)``; the entry carries ``pred`` and ``error`` /
-    ``ok``. A failed entry whose row has a truth subclass scores 0 (it named no class); a row without
-    a truth subclass, or without an entry, is left out. The headline (``subclass_scored``,
-    ``subclass_match``, ``subclass_by_class`` keyed by truth class, ``subclass_corrections_applied``)
-    is on the corrected truth; ``raw_dojo`` holds the same figures on the Hub truth, since the Dojo
-    pin scores no subclass for these tasks. Empty when SHF-013 is not current (the pre-fix record).
-    """
-    from mailroom_sandbox import scoring_hotfixes as sh
-
-    if "SHF-013" not in sh.current_ids():
-        return {}
-    fixed: list[tuple[str, bool]] = []
-    raw: list[tuple[str, bool]] = []
-    corrections = 0
-    for row, entry in pairs:
-        if entry is None:
-            continue
-        failed = bool(entry.get("error")) or entry.get("ok") is False
-        out = sorter_subclass_row(row, {} if failed else (entry.get("pred") or {}))
-        if out is None:
-            continue
-        cls = str(row.get("expected_doc_class") or row.get("doc_type") or "").strip()
-        fixed.append((cls, bool(out["subclass_match"])))
-        raw.append((cls, bool(out["hub_subclass_match"])))
-        corrections += bool(out.get("subclass_corrected"))
-
-    def aggregate(results: list[tuple[str, bool]]) -> dict[str, Any]:
-        by_class: dict[str, list[bool]] = {}
-        for cls, ok in results:
-            by_class.setdefault(cls, []).append(ok)
-        return {
-            "subclass_scored": len(results),
-            "subclass_match": round(sum(ok for _, ok in results) / len(results), 6) if results else None,
-            "subclass_by_class": {c: {"n": len(v), "correct": sum(v), "accuracy": round(sum(v) / len(v), 6)}
-                                  for c, v in sorted(by_class.items())},
-        }
-
-    headline = {**aggregate(fixed), "subclass_corrections_applied": corrections}
-    return sh.merge_dual(aggregate(raw), headline, ["SHF-013"],
-                         keys=("subclass_scored", "subclass_match", "subclass_by_class"))
-
-
-def predicted_subclass(result: Mapping[str, Any]) -> str:
-    """The subclass a pipeline result names for its final class (SHF-012).
-
-    A contract's subclass is its CUAD family (``contract_subtype``), other classes' the
-    ``doc_subclass``; the graph moves both to the reviewer's answer when it overrode the class.
-    Falls back to the compiled report's subclass for items recorded before SHF-012.
-    """
-    keys = ("contract_subtype", "doc_subclass", "subtype") if _norm_label(result.get("doc_type")) == "contract" \
-        else ("doc_subclass", "subtype", "contract_subtype")
-    for key in keys:
-        if result.get(key):
-            return str(result[key])
-    data = result.get("extracted_data")
-    report = (data.get("_report") or {}) if isinstance(data, Mapping) else {}
-    return str(report.get("doc_subclass") or "") if isinstance(report, Mapping) else ""
 
 
 def score_stage(expected: list[str], predicted: list[str]) -> dict[str, Any]:

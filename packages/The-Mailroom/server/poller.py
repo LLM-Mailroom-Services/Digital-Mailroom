@@ -143,13 +143,10 @@ _SEND_TIMEOUT_S = 5.0
 
 def source_names(src: object) -> str:
     """Snapshot provenance: the configured backend(s), e.g. ``langfuse+phoenix``."""
-    def _one(s: object) -> str:
-        return getattr(s, "source_name", None) or type(s).__name__.replace("Source", "").lower()
-
     subs = getattr(src, "sources", None)
     if isinstance(subs, list):
-        return "+".join(_one(s) for s in subs)
-    return _one(src)
+        return "+".join(type(s).__name__.replace("Source", "").lower() for s in subs)
+    return type(src).__name__.replace("Source", "").lower()
 
 
 def poll_enrich_mode() -> str:
@@ -259,13 +256,9 @@ class PollHub:
         self.clients.discard(ws)
 
     def _snapshot_message(self, *, stale: bool) -> dict[str, Any]:
-        """Build a client snapshot, omitting runs when stale.
-
-        ``fetched_at`` still identifies the last successful fetch, if any.
-        """
         return {
             "type": "snapshot",
-            "runs": [] if stale else self.snapshot,
+            "runs": self.snapshot,
             "stale": stale,
             "fetched_at": self.fetched_at,
             "poll_interval_s": self.interval,
@@ -273,7 +266,6 @@ class PollHub:
         }
 
     async def _run(self) -> None:
-        """Poll until stopped and attempt to broadcast empty stale frames on failure."""
         while not self._stop.is_set():
             try:
                 runs, ops = await asyncio.gather(
@@ -281,9 +273,11 @@ class PollHub:
                     asyncio.to_thread(fetch_pipeline_ops),
                 )
                 self.pipeline_ops = ops
-                # Retain the snapshot for explicit export, but outage frames
-                # carry no display rows: disconnected sources close the floor.
-                # None means failure; [] is a successful empty source.
+                # V-4: a partial Langfuse failure must NOT wipe the floor —
+                # keep the last good snapshot and mark it stale so the UI can
+                # show a staleness badge instead of a blank screen with a
+                # green lamp. `_fetch` returns None on failure (instead of
+                # []), meaning "no fresh data".
                 if runs is not None:
                     self.snapshot = runs
                     self.fetched_at = datetime.now(timezone.utc).isoformat()

@@ -8,7 +8,7 @@
 <br/>
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](pyproject.toml)
-[![Trace backends](https://img.shields.io/badge/sources-Phoenix_%2B_Langfuse_%2B_plugins-6C5CE7?style=for-the-badge)](docs/architecture.md)
+[![Langfuse only](https://img.shields.io/badge/source-Langfuse_only-6C5CE7?style=for-the-badge)](docs/architecture.md)
 [![Four surfaces](https://img.shields.io/badge/surfaces-console_·_Observatory_·_TUI_·_site-22C55E?style=for-the-badge)](#quick-start)
 [![Observatory](https://img.shields.io/badge/🤗_live-Observatory-FFD21E?style=for-the-badge)](https://lucius-morningstar-mailroom-observatory.hf.space/)
 
@@ -199,12 +199,10 @@ console; different surface, different URL. Not GitHub Pages.
 verdict banners, review siding, sessions, metrics, inspect (`[` / `]` cycle
 runs), and a debug ring. It subscribes to the same WebSocket floor snapshots
 as the web UI (`--once --view floor|review|metrics|sessions|inspect|debug`
-renders a single frame for scripting). `--resolve TRACE --resolution
-approve_as_is|correct|reclassify|reject [--field-corrections JSON
---reject-reason TOKEN --notes "..."]` posts through this visualizer to the
-producer; the legacy `--decision approved|rejected --disposition
-resume|record|requeue [--doc-type X --doc-subclass Y]` pair still works.
-`--source TRACE` prints parked document text. Never point
+renders a single frame for scripting). `--resolve TRACE --decision
+approved|rejected --disposition resume|record|requeue --notes "..."
+[--doc-type X --doc-subclass Y]` posts through this visualizer to the
+producer. `--source TRACE` prints parked document text. Never point
 `MAILROOM_API_URL` at the producer `:8000`.
 
 </details>
@@ -215,7 +213,7 @@ resume|record|requeue [--doc-type X --doc-subclass Y]` pair still works.
 
 Live captures of the three surfaces against the same display API. Values on
 screen are interpreted traces (fixture-shaped exactly like the test suite);
-The configured trace backends remain the document display sources. The full gallery, including the
+Langfuse remains the sole display source. The full gallery, including the
 PR screen recording, lives in the **[demos notebook](docs/demos/The-Mailroom-Demos.ipynb)**
 and [`docs/demos.md`](docs/demos.md) (wiki twin: [`Demos`](wiki/Demos.md)).
 
@@ -280,7 +278,7 @@ Open a section below to expand the stills.
 | ![Inspector overlay on the floor](docs/screenshots/inspector.png) |
 | **INSPECTOR** — node spans, LLM generations, classification / extraction / judge scores. |
 | ![REVIEW siding — human-review queue](docs/screenshots/review.png) |
-| **REVIEW** — parked + RECONSIDER cards with Approve as-is / Correct / Re-extract / Reject / Requeue / Complete (resolution approve_as_is / correct / reclassify / reject, or the legacy disposition resume / record / requeue / complete). |
+| **REVIEW** — parked + RECONSIDER cards with Approve / Reject / Requeue / Complete (disposition resume/record/requeue/complete). |
 | ![SESSIONS / matters](docs/screenshots/sessions.png) |
 | **SESSIONS** — Langfuse matters with their traces, stages, and verdicts. |
 | ![HISTORY with replay](docs/screenshots/history.png) |
@@ -376,7 +374,7 @@ capture manifest live in the
 <summary>Demo data (play-testing without a live run)</summary>
 
 Demo runs are seeded **into** Langfuse (env `demo`) — the visualizer still
-reads the configured trace backend, so nothing on screen is ever canned data:
+reads Langfuse only, so nothing on screen is ever canned data:
 
 ```bash
 python scripts/seed_demo.py                       # seed 13 demo runs (incl.
@@ -390,8 +388,8 @@ python scripts/seed_demo.py --check-logs <dir>    # verify against run logs save
                                                   # scripts/sync_langfuse_logs.py
 ```
 
-Demo runs are seeded into the configured trace backend. The pixel console
-never generates local demo envelopes; an unavailable trace source closes the floor.
+The pixel `D` key does **not** fabricate envelopes on a live floor. Demo
+envelopes are opt-in (`?demo=1`) and only when the trace source is down.
 
 </details>
 
@@ -404,7 +402,7 @@ never generates local demo envelopes; an unavailable trace source closes the flo
 - The sister pipeline repo `../llm-mailroom` (optional — `MAILROOM_TAXONOMY`
   live override, production-pilot scripts, or `mailroom_ui/producer.py`
   checkout import). Prefer `pip install -e ".[pipeline]"` to pin dist
-  `mailroom` @ `41581508f5a29c6a5eee1ed0909fa24b526801ea` (0.9.3, main after v0.7.1) when you want to import `pipeline.review_resolve`.
+  `mailroom` @ `1a1ec3dfb4e71f615f5d34f6198f9d06fd8c26dd` (0.8.1, main after v0.7.1) when you want to import `pipeline.review_resolve`.
 - `arize-phoenix-client` (optional — only for the Phoenix trace source)
 
 </details>
@@ -413,7 +411,7 @@ never generates local demo envelopes; an unavailable trace source closes the flo
 <summary>Hosted Observatory (public URL — not GitHub Pages)</summary>
 
 The Observatory is a **separate live site** meant to be deployed to a real
-host (Hugging Face Spaces, Fly, Render, Cloud Run, a VPS). It is not the
+host (Railway, Hugging Face Spaces, Fly, Render, Cloud Run, a VPS). It is not the
 Pages snapshot and not the pixel-art console.
 
 ```bash
@@ -421,12 +419,12 @@ mailroom-hosted                          # 0.0.0.0:8001  →  / and /live
 docker build -t mailroom-observatory .
 docker run --rm -p 7860:7860 --env-file .env mailroom-observatory
 python scripts/publish_space.py --check  # Hugging Face Docker Space payload
-# Other hosts: see docs/deployment.md (platform PORT preference;
+# Railway: see docs/deployment.md (.railway/railway.py IaC + PORT preference;
 # GET /health = liveness (+ platform, build_sha), GET /api/health = Langfuse)
 ```
 
 Hugging Face Space: SDK **Docker**, root directory **empty** (repo-root
-`Dockerfile`), port **7860**. Fly and other hosts inject `$PORT` (preferred over
+`Dockerfile`), port **7860**. Railway / Fly inject `$PORT` (preferred over
 image `MAILROOM_PORT`). Secrets: `LANGFUSE_PUBLIC_KEY`,
 `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST=https://us.cloud.langfuse.com`
 (`LANGFUSE_BASE_URL` is accepted as an alias). Do not configure the Space
@@ -568,12 +566,10 @@ accounts in an existing volume. A public login stays locked while any stored
 admin still has the documented default password. Archive verification without
 an expected checksum reports an unverified result with a reason.
 
-The poller owns the shared export snapshot. Filtered trace reads do not
-replace it. When the trace source is unavailable, live trace reads return 503
-and WebSocket frames carry no runs; pixel, Observatory and TUI close the floor.
-The last successful fetch time and explicit `/api/snapshot` download remain
-available for diagnosis. A lost WebSocket starts HTTP polling while reconnecting.
-The TUI’s `history` command shares the last 200 submitted editor commands and
+The poller owns the shared outage floor snapshot. Filtered trace reads do not
+replace it; reconnect frames retain stale status and the last successful fetch
+time. The TUI shows a closed floor when both WS and HTTP offer only stale/cache
+data. Its `history` command shares the last 200 submitted editor commands and
 prints the most recent 40.
 
 
@@ -685,9 +681,9 @@ board, one discussion log, and one trace contract:
 
 | Repository | Role | Relationship to The-Mailroom |
 | --- | --- | --- |
-| [llm-mailroom](https://github.com/Exios66/llm-mailroom) | LangGraph state machine processing legal documents through specialist LLM agents (classify → extract → report → archive); pin `@41581508f5a29c6a5eee1ed0909fa24b526801ea` / **0.9.3** (reviewed source adoption) (package `mailroom` 0.9.3) | **Upstream** — its configured trace sinks supply this visualizer; optional `pip install -e ".[pipeline]"` imports `pipeline.review_resolve` |
+| [llm-mailroom](https://github.com/Exios66/llm-mailroom) | LangGraph state machine processing legal documents through specialist LLM agents (classify → extract → report → archive); pin `@1a1ec3dfb4e71f615f5d34f6198f9d06fd8c26dd` / **0.8.1** (reviewed source adoption) (package `mailroom` 0.8.1) | **Upstream** — its Langfuse project is this visualizer's sole data source; optional `pip install -e ".[pipeline]"` imports `pipeline.review_resolve` |
 | [llm-entity-extraction](https://github.com/Exios66/llm-entity-extraction) | Prompt-experiment loop (prompt versions × models, paired-bootstrap ablations) | Breeds the pipeline's sorter/specialist prompts; hosts the shared kanban board + governance log for the whole chain |
-| [llm-dojo-scoring](https://github.com/Exios66/llm-dojo-scoring) | Canonical scoring engine (`@00a2a7f7`, Dojo v0.28.1) | Upstream engine for pipeline and sandbox; visualizer offline evaluation uses optional `[eval]` |
+| [llm-dojo-scoring](https://github.com/Exios66/llm-dojo-scoring) | Canonical scoring engine (`@4740d768`, Dojo v0.24.2) | Upstream engine for pipeline and sandbox; visualizer offline evaluation uses optional `[eval]` |
 | [Enron-Evaluation-Environment](https://github.com/Exios66/Enron-Evaluation-Environment) | EDA + pipeline-ready correspondence dataset (CMU Enron corpus) | Corpus feed for the pipeline's `correspondence` doc class |
 | [claims-data-eda](https://github.com/Exios66/claims-data-eda) | Insurance-claims candidate-corpus EDA (CMS DE-SynPUF direction) | Candidate corpus feed for the `insurance_claim` doc class |
 | [atticus-investigation](https://github.com/Exios66/atticus-investigation) | LegalBench classification prompt-engineering pipeline | Eval sibling — same methodology family, LegalBench focus |
@@ -747,7 +743,7 @@ The TUI talks to this visualizer's display API (`/api/*` + `/ws`), not to the pr
 <details>
 <summary><b>Is the Observatory the same as the GitHub Pages site?</b></summary>
 
-No. The Observatory (`mailroom-hosted`, `/live`) is a live site for a real host such as a Hugging Face Docker Space. GitHub Pages carries a static edition and the terminal site.
+No. The Observatory (`mailroom-hosted`, `/live`) is a live site for a real host such as a Hugging Face Docker Space or Railway. GitHub Pages carries a static edition and the terminal site.
 
 </details>
 
@@ -766,7 +762,7 @@ The visualizer is built on:
 
 | Project | What it does here |
 | :--- | :--- |
-| [Langfuse](https://langfuse.com/) | A primary trace backend alongside Phoenix and adapter plugins |
+| [Langfuse](https://langfuse.com/) | The sole display source for llm-mailroom runs |
 | [Arize Phoenix](https://phoenix.arize.com/) (optional) | The trace source for [Mailroom Reloaded](#mailroom-reloaded) |
 | [FastAPI](https://github.com/fastapi/fastapi) · [Uvicorn](https://github.com/encode/uvicorn) | The shared display API and WebSocket |
 | [AgentLaboratory](https://github.com/SamuelSchmidgall/AgentLaboratory) | The visual palette and character direction derive from its artwork |

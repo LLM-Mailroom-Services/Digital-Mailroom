@@ -12,7 +12,7 @@ These are now aligned:
 
 - The live pipeline taxonomy contains five classes.
 - The v7 Hugging Face corpus represents all five classes.
-- `compliance_filing` has been retired from the canonical corpus/evaluation surface and is no longer a live document class (its pipeline-config entry was removed on 2026-09-15 — see §4).
+- `compliance_filing` has been retired from the canonical corpus/evaluation surface and is no longer a live document class (its pipeline-config remnant is marked `status: retired` — see §4).
 - `court` and `dd` are retired and are not v7 classes.
 
 Therefore, v7 should be described as the **five-class corpus using the five-class live Mailroom taxonomy, with class × subclass strata represented for those five classes**.
@@ -142,6 +142,6 @@ Avoid:
 
 The implementation records the five represented Hub classes directly in `packages/llm-mailroom/src/pipeline/hf_corpora.py` via `HUB_CLASSES`.
 
-The current pipeline diagram is in `docs/wiki/Architecture.md`. The older `docs/assets/mailroom-pipeline.svg` represents the live pipeline as a five-class taxonomy with no `compliance_filing` route.
+The canonical operational pipeline diagram is `docs/assets/mailroom-pipeline.svg`. It now represents the live pipeline as a five-class taxonomy with no `compliance_filing` route.
 
 Historical references to `compliance_filing` may remain in changelogs, archived fixtures, or migration history where they describe the former system. They are not current pipeline vocabulary.

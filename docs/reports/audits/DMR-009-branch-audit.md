@@ -48,7 +48,7 @@ Remaining local heads: `main`, `codex/dmr-091-feeder-reconciliation`, `dmr-009-b
 
 ## Recovery and deletion guards
 
-Before any closure or deletion, created `~/.t3/backups/digital-mailroom-branches-20261023T024145Z/repository.bundle` with `git bundle create --all`, and captured `before.json` (all remote heads, local refs, PRs, worktrees and tag refs). `git bundle verify` confirms **complete history**. `SHA256SUMS` contains:
+Before any closure or deletion, created `/Users/morningstar/.t3/backups/digital-mailroom-branches-20261023T024145Z/repository.bundle` with `git bundle create --all`, and captured `before.json` (all remote heads, local refs, PRs, worktrees and tag refs). `git bundle verify` confirms **complete history**. `SHA256SUMS` contains:
 
 - `repository.bundle`: `f63dbf454559cbf790569063c4bf0d40ad77bcd9175586783ddc28bd6bc96f22`
 - `before.json`: `fca1d56b214a9c61b029ec30e9233c76c45fa928ceee5f07614cce8bd51eb2ff`
@@ -58,7 +58,7 @@ Before any closure or deletion, created `~/.t3/backups/digital-mailroom-branches
 To recover any removed branch, substitute a table name for BRANCH (the bundle stores origin tracking refs):
 
 ```sh
-git fetch ~/.t3/backups/digital-mailroom-branches-20261023T024145Z/repository.bundle refs/remotes/origin/BRANCH:refs/heads/BRANCH
+git fetch /Users/morningstar/.t3/backups/digital-mailroom-branches-20261023T024145Z/repository.bundle refs/remotes/origin/BRANCH:refs/heads/BRANCH
 git push origin refs/heads/BRANCH:refs/heads/BRANCH
 ```
 
@@ -81,7 +81,7 @@ One original behavior is **not** retained: `packages/agent-mailroom/src/agent_ma
 Recovered the **full original commit**, tree `83d153140fb1f4737076fadfd4435a7cf2a38b9a`, from GitHub into a temporary custom ref. Created and verified `historical-agent-fix.bundle`, saved its patch and API metadata in the same backup directory, then removed the temporary custom ref. Bundle SHA256: `c7d78bf70c5c381ff58abee6ec6a7e9196054628d56b7a4c6e509c25b7d0204e`. No new remote branch was created. Recovery command:
 
 ```sh
-git fetch ~/.t3/backups/digital-mailroom-branches-20261023T024145Z/historical-agent-fix.bundle refs/archive/dmr009-agent-fix:refs/heads/recovered-agent-fix
+git fetch /Users/morningstar/.t3/backups/digital-mailroom-branches-20261023T024145Z/historical-agent-fix.bundle refs/archive/dmr009-agent-fix:refs/heads/recovered-agent-fix
 ```
 
 ## Post-PR162 cleanup of merged branches and retired worktrees
@@ -120,10 +120,10 @@ Retained, with the reason each is not stale:
 
 Non-`main` remote heads moved 10 -> 8 across the window: three deletions, plus draft #171's head appearing during it. No tag, preservation ref or `main` changed. Remote deletions used `git push --force-with-lease=refs/heads/<branch>:<expected-sha> origin --delete <branch>` and each absent ref was re-verified with `git ls-remote`.
 
-Snapshot and recovery: `~/.t3/backups/digital-mailroom-branches-20261023T144037Z` holds a complete-history bundle (`git bundle verify`: complete history), `before.txt`, and `SHA256SUMS`. Bundle SHA256 `36b64083f7f464093639160e8d1e83d5f9638cdfa950e8b5dcc5b98600264f76`; snapshot SHA256 `81972f8d7bfbe132c67d394972ab14931762007936bb92d9291174b0a7bad616`. Recovery for a deleted ref:
+Snapshot and recovery: `/Users/morningstar/.t3/backups/digital-mailroom-branches-20261023T144037Z` holds a complete-history bundle (`git bundle verify`: complete history), `before.txt`, and `SHA256SUMS`. Bundle SHA256 `36b64083f7f464093639160e8d1e83d5f9638cdfa950e8b5dcc5b98600264f76`; snapshot SHA256 `81972f8d7bfbe132c67d394972ab14931762007936bb92d9291174b0a7bad616`. Recovery for a deleted ref:
 
 ```sh
-git fetch ~/.t3/backups/digital-mailroom-branches-20261023T144037Z/repository.bundle refs/remotes/origin/BRANCH:refs/heads/BRANCH
+git fetch /Users/morningstar/.t3/backups/digital-mailroom-branches-20261023T144037Z/repository.bundle refs/remotes/origin/BRANCH:refs/heads/BRANCH
 git push origin refs/heads/BRANCH:refs/heads/BRANCH
 ```
 

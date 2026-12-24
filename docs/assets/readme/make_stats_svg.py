@@ -5,7 +5,7 @@
 import sys
 stats = [
     ("5", "core packages", "#38bdf8"),
-    ("14", "pipeline nodes", "#22c55e"),
+    ("13", "pipeline nodes", "#22c55e"),
     ("5", "document classes", "#a3e635"),
     ("3,302", "corpus rows (v9)", "#facc15"),
     ("15", "agent roster", "#c084fc"),

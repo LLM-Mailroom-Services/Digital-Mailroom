@@ -66,7 +66,7 @@ Validation results are recorded below. No claims of full green or delivery to ma
 
 - Dojo: **1534 passed, 5 skipped** (full suite after integrating #152/#154).
 - Corpus EDA: **278 passed, 19 skipped** (full suite; snapshot-dependent skips retained honestly).
-- Sandbox: **1338 passed, 12 skipped, 1 failed**. Sole remaining failure: `test_modernbert_feeder_resolves_sibling`; this machine discovers external `~/Desktop/Cold_Storage/mailroom-ml` with a model bundle but no `training/eval_modernbert.py`, so its status is correctly not ready. The seven imported packages do not include mailroom-ml. Integration-specific refresh, requirements, Modal and vendor checks: **85 passed**.
+- Sandbox: **1338 passed, 12 skipped, 1 failed**. Sole remaining failure: `test_modernbert_feeder_resolves_sibling`; this machine discovers external `/Users/morningstar/Desktop/Cold_Storage/mailroom-ml` with a model bundle but no `training/eval_modernbert.py`, so its status is correctly not ready. The seven imported packages do not include mailroom-ml. Integration-specific refresh, requirements, Modal and vendor checks: **85 passed**.
 - Mailroom: **2031 passed, 37 skipped** (full suite, including notebook execution, after preserving live/evaluation prompt-family separation). Use the workspace kernel: `.venv/bin/python -m ipykernel install --prefix /tmp/dmr091-kernel --name python3`, then `JUPYTER_PATH=/tmp/dmr091-kernel/share/jupyter uv run --frozen pytest packages/llm-mailroom/src/tests -q`. The global kernel previously produced environment failures.
 - The-Mailroom: **421 passed**.
 - Enron: **91 passed**.

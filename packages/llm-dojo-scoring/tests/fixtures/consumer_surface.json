@@ -29,13 +29,13 @@
         {
           "expression": "retired",
           "file": "src/scripts/run_hf_pilot.py",
-          "line": 1337,
+          "line": 1305,
           "repo": "MAIL"
         },
         {
           "expression": "kind",
           "file": "src/scripts/run_hf_pilot.py",
-          "line": 1398,
+          "line": 1366,
           "repo": "MAIL"
         }
       ],
@@ -93,7 +93,7 @@
           },
           {
             "file": "src/scripts/run_hf_pilot.py",
-            "line": 1323,
+            "line": 1291,
             "repo": "MAIL"
           },
           {
@@ -103,7 +103,7 @@
           },
           {
             "file": "src/tests/test_intake.py",
-            "line": 100,
+            "line": 98,
             "repo": "MAIL"
           }
         ],
@@ -125,7 +125,7 @@
           },
           {
             "file": "tests/test_eval.py",
-            "line": 344,
+            "line": 339,
             "repo": "SBX"
           },
           {
@@ -272,6 +272,7 @@
       "commit": "8d730fc11bb04ff12f27a3379fd77d5d7093f665",
       "files_scanned": 68,
       "label": "EDA",
+      "path": "/Users/morningstar/.t3/worktrees/constellation-readmes/Mailroom-Corpus-EDA",
       "reason": null,
       "ref": "docs/constellation-readme",
       "scanned": true
@@ -280,30 +281,34 @@
       "commit": null,
       "files_scanned": 0,
       "label": "EE",
+      "path": "/Users/morningstar/Digital-Mailroom/packages/eval-environment",
       "reason": "path does not exist",
       "ref": null,
       "scanned": false
     },
     "MAIL": {
-      "commit": "5bcfe44584e468d8fc9d5d30e28abd5cc52cadfc",
-      "files_scanned": 387,
+      "commit": "a7d7bf0b1c1b2e93b0f185b49d83e1df61a5f7a1",
+      "files_scanned": 310,
       "label": "MAIL",
+      "path": "/tmp/llm-mailroom-check",
       "reason": null,
-      "ref": "HEAD",
+      "ref": "main",
       "scanned": true
     },
     "ML": {
       "commit": "bd8557a8473c6a995d0964f557c232ee7c627d77",
       "files_scanned": 84,
       "label": "ML",
+      "path": "/Users/morningstar/.t3/worktrees/constellation-readmes/mailroom-ml",
       "reason": null,
       "ref": "docs/constellation-readme",
       "scanned": true
     },
     "SBX": {
-      "commit": "c81a79aecaebfb2c05a124bbf93f7d4d63774e02",
-      "files_scanned": 360,
+      "commit": "93b76d42367d1758728c46d26bd25c50c8ca895e",
+      "files_scanned": 331,
       "label": "SBX",
+      "path": "/Users/morningstar/.t3/worktrees/local-mailroom-sandbox/t3-65a57387",
       "reason": null,
       "ref": "origin/main",
       "scanned": true
@@ -312,16 +317,13 @@
       "commit": "8b0bee5b0c82af6f69035922a9df04c9962d79ee",
       "files_scanned": 107,
       "label": "TMR",
+      "path": "/Users/morningstar/Digital-Mailroom/packages/The-Mailroom",
       "reason": null,
       "ref": "main",
       "scanned": true
     }
   },
   "modules": {
-    "analysis": {
-      "attrs": {},
-      "legacy": false
-    },
     "analysis.bootstrap": {
       "attrs": {
         "DEFAULT_ALPHA": {
@@ -374,11 +376,6 @@
               "file": "src/observability/bootstrap.py",
               "line": 3,
               "repo": "MAIL"
-            },
-            {
-              "file": "src/pipeline/policy_replay.py",
-              "line": 1055,
-              "repo": "MAIL"
             }
           ],
           "defined_in": "analysis.bootstrap",
@@ -386,139 +383,6 @@
         }
       },
       "legacy": true
-    },
-    "analysis.calibration": {
-      "attrs": {
-        "auroc": {
-          "consumers": [
-            {
-              "file": "src/pipeline/policy_replay.py",
-              "line": 832,
-              "repo": "MAIL"
-            },
-            {
-              "file": "src/scripts/calibrate_thresholds.py",
-              "line": 239,
-              "repo": "MAIL"
-            }
-          ],
-          "defined_in": "analysis.calibration",
-          "private": false
-        },
-        "brier_score": {
-          "consumers": [
-            {
-              "file": "src/pipeline/policy_replay.py",
-              "line": 832,
-              "repo": "MAIL"
-            },
-            {
-              "file": "src/scripts/calibrate_thresholds.py",
-              "line": 239,
-              "repo": "MAIL"
-            }
-          ],
-          "defined_in": "analysis.calibration",
-          "private": false
-        },
-        "clopper_pearson_upper": {
-          "consumers": [
-            {
-              "file": "src/pipeline/policy_replay.py",
-              "line": 825,
-              "repo": "MAIL"
-            }
-          ],
-          "defined_in": "analysis.calibration",
-          "private": false
-        },
-        "cross_fit_cutoffs": {
-          "consumers": [
-            {
-              "file": "src/scripts/calibrate_thresholds.py",
-              "line": 239,
-              "repo": "MAIL"
-            },
-            {
-              "file": "src/tests/test_calibrate_thresholds_review.py",
-              "line": 52,
-              "repo": "MAIL"
-            },
-            {
-              "file": "src/tests/test_calibrate_thresholds_review.py",
-              "line": 78,
-              "repo": "MAIL"
-            }
-          ],
-          "defined_in": "analysis.calibration",
-          "private": false
-        },
-        "cutoff_at_target": {
-          "consumers": [
-            {
-              "file": "src/scripts/calibrate_thresholds.py",
-              "line": 115,
-              "repo": "MAIL"
-            },
-            {
-              "file": "src/scripts/calibrate_thresholds.py",
-              "line": 239,
-              "repo": "MAIL"
-            },
-            {
-              "file": "src/tests/test_calibrate_thresholds_review.py",
-              "line": 52,
-              "repo": "MAIL"
-            },
-            {
-              "file": "src/tests/test_calibrate_thresholds_review.py",
-              "line": 69,
-              "repo": "MAIL"
-            }
-          ],
-          "defined_in": "analysis.calibration",
-          "private": false
-        },
-        "expected_calibration_error": {
-          "consumers": [
-            {
-              "file": "src/pipeline/policy_replay.py",
-              "line": 832,
-              "repo": "MAIL"
-            },
-            {
-              "file": "src/scripts/calibrate_thresholds.py",
-              "line": 239,
-              "repo": "MAIL"
-            }
-          ],
-          "defined_in": "analysis.calibration",
-          "private": false
-        },
-        "required_samples": {
-          "consumers": [
-            {
-              "file": "src/scripts/calibrate_thresholds.py",
-              "line": 239,
-              "repo": "MAIL"
-            }
-          ],
-          "defined_in": "analysis.calibration",
-          "private": false
-        },
-        "wilson_ci": {
-          "consumers": [
-            {
-              "file": "src/scripts/calibrate_thresholds.py",
-              "line": 115,
-              "repo": "MAIL"
-            }
-          ],
-          "defined_in": "analysis.bootstrap",
-          "private": false
-        }
-      },
-      "legacy": false
     },
     "analysis.cost": {
       "attrs": {
@@ -807,22 +671,11 @@
     },
     "config": {
       "attrs": {
-        "clear_settings_cache": {
-          "consumers": [
-            {
-              "file": "tests/test_scoring_outputs_golden.py",
-              "line": 42,
-              "repo": "SBX"
-            }
-          ],
-          "defined_in": "config",
-          "private": false
-        },
         "get_settings": {
           "consumers": [
             {
               "file": "src/tests/test_consumer_policy_compat.py",
-              "line": 34,
+              "line": 27,
               "repo": "MAIL"
             },
             {
@@ -832,7 +685,7 @@
             },
             {
               "file": "src/tests/test_final_quality_delegation.py",
-              "line": 118,
+              "line": 111,
               "repo": "MAIL"
             }
           ],
@@ -912,7 +765,7 @@
           "consumers": [
             {
               "file": "src/mailroom_sandbox/cli.py",
-              "line": 205,
+              "line": 184,
               "repo": "SBX"
             },
             {
@@ -1014,7 +867,7 @@
             },
             {
               "file": "src/tests/test_intake.py",
-              "line": 75,
+              "line": 73,
               "repo": "MAIL"
             }
           ],
@@ -1046,7 +899,7 @@
             },
             {
               "file": "src/tests/test_intake.py",
-              "line": 75,
+              "line": 73,
               "repo": "MAIL"
             },
             {
@@ -1078,7 +931,7 @@
             },
             {
               "file": "src/graph/build_graph.py",
-              "line": 682,
+              "line": 662,
               "repo": "MAIL"
             }
           ],
@@ -1181,7 +1034,7 @@
             },
             {
               "file": "src/tests/test_run_hf_pilot.py",
-              "line": 470,
+              "line": 469,
               "repo": "MAIL"
             }
           ],
@@ -1213,7 +1066,7 @@
             },
             {
               "file": "src/scripts/run_hf_pilot.py",
-              "line": 322,
+              "line": 319,
               "repo": "MAIL"
             }
           ],
@@ -1224,7 +1077,7 @@
           "consumers": [
             {
               "file": "src/scripts/run_hf_pilot.py",
-              "line": 329,
+              "line": 326,
               "repo": "MAIL"
             }
           ],
@@ -1279,7 +1132,7 @@
           "consumers": [
             {
               "file": "src/scripts/run_hf_pilot.py",
-              "line": 338,
+              "line": 335,
               "repo": "MAIL"
             }
           ],
@@ -1295,7 +1148,7 @@
           "consumers": [
             {
               "file": "src/scripts/run_pilot.py",
-              "line": 793,
+              "line": 609,
               "repo": "MAIL"
             }
           ],
@@ -1306,7 +1159,7 @@
           "consumers": [
             {
               "file": "src/scripts/run_hf_pilot.py",
-              "line": 404,
+              "line": 401,
               "repo": "MAIL"
             }
           ],
@@ -1371,7 +1224,7 @@
           "consumers": [
             {
               "file": "src/observability/scores.py",
-              "line": 394,
+              "line": 378,
               "repo": "MAIL"
             }
           ],
@@ -1619,7 +1472,7 @@
             },
             {
               "file": "src/tests/test_dojo_parity.py",
-              "line": 10,
+              "line": 8,
               "repo": "MAIL"
             },
             {
@@ -1629,17 +1482,17 @@
             },
             {
               "file": "src/tests/test_frozen_v1_prompts.py",
-              "line": 42,
+              "line": 41,
               "repo": "MAIL"
             },
             {
               "file": "src/tests/test_frozen_v1_prompts.py",
-              "line": 50,
+              "line": 49,
               "repo": "MAIL"
             },
             {
               "file": "scripts/sync_specialist_prompts.py",
-              "line": 82,
+              "line": 75,
               "repo": "SBX"
             },
             {
@@ -1660,7 +1513,7 @@
             },
             {
               "file": "src/tests/test_frozen_v1_prompts.py",
-              "line": 50,
+              "line": 49,
               "repo": "MAIL"
             },
             {
@@ -1798,7 +1651,7 @@
             },
             {
               "file": "src/mailroom_sandbox/eval/extraction_scope.py",
-              "line": 199,
+              "line": 178,
               "repo": "SBX"
             }
           ],
@@ -1884,7 +1737,7 @@
           "consumers": [
             {
               "file": "src/mailroom_sandbox/corpus.py",
-              "line": 298,
+              "line": 287,
               "repo": "SBX"
             }
           ],
@@ -1905,7 +1758,7 @@
             },
             {
               "file": "scripts/compare_sorter_prompt.py",
-              "line": 72,
+              "line": 47,
               "repo": "SBX"
             }
           ],
@@ -2039,7 +1892,7 @@
           "consumers": [
             {
               "file": "src/observability/agent_eval.py",
-              "line": 351,
+              "line": 350,
               "repo": "MAIL"
             }
           ],
@@ -2083,7 +1936,7 @@
           "consumers": [
             {
               "file": "src/observability/agent_eval.py",
-              "line": 343,
+              "line": 342,
               "repo": "MAIL"
             }
           ],
@@ -2119,22 +1972,6 @@
         }
       },
       "legacy": true
-    },
-    "scoring.doc_scorers": {
-      "attrs": {
-        "DOC_SCORERS": {
-          "consumers": [
-            {
-              "file": "src/tests/test_dojo_parity.py",
-              "line": 9,
-              "repo": "MAIL"
-            }
-          ],
-          "defined_in": "scoring.doc_scorers",
-          "private": false
-        }
-      },
-      "legacy": false
     },
     "scoring.extraction_metrics": {
       "attrs": {
@@ -2380,7 +2217,7 @@
           "consumers": [
             {
               "file": "src/scripts/run_pilot.py",
-              "line": 672,
+              "line": 502,
               "repo": "MAIL"
             }
           ],
@@ -2472,40 +2309,13 @@
       },
       "legacy": true
     },
-    "scoring.reviewer": {
-      "attrs": {
-        "ReviewRecord": {
-          "consumers": [
-            {
-              "file": "src/tests/test_review_labels_and_priority.py",
-              "line": 214,
-              "repo": "MAIL"
-            }
-          ],
-          "defined_in": "scoring.reviewer",
-          "private": false
-        },
-        "score_review_lane": {
-          "consumers": [
-            {
-              "file": "src/scripts/calibrate_thresholds.py",
-              "line": 326,
-              "repo": "MAIL"
-            }
-          ],
-          "defined_in": "scoring.reviewer",
-          "private": false
-        }
-      },
-      "legacy": false
-    },
     "scoring.suites": {
       "attrs": {
         "DEFAULT_FIELD_TYPES": {
           "consumers": [
             {
               "file": "src/tests/test_dojo_parity.py",
-              "line": 11,
+              "line": 9,
               "repo": "MAIL"
             },
             {
@@ -2853,11 +2663,6 @@
           "file": "src/mailroom_sandbox/eval/scoring.py",
           "line": 10,
           "repo": "SBX"
-        },
-        {
-          "file": "tests/test_scoring_outputs_golden.py",
-          "line": 41,
-          "repo": "SBX"
         }
       ],
       "defined_in": "metrics.emitter",
@@ -2867,18 +2672,13 @@
     "__version__": {
       "consumers": [
         {
-          "file": "src/scripts/run_calibration_sweep.py",
-          "line": 1360,
-          "repo": "MAIL"
-        },
-        {
           "file": "src/scripts/run_hf_pilot.py",
           "line": 61,
           "repo": "MAIL"
         },
         {
           "file": "src/tests/test_run_hf_pilot.py",
-          "line": 8,
+          "line": 7,
           "repo": "MAIL"
         }
       ],
@@ -2902,17 +2702,17 @@
       "consumers": [
         {
           "file": "src/tests/test_core_engine_delegation.py",
-          "line": 91,
+          "line": 84,
           "repo": "MAIL"
         },
         {
           "file": "src/tests/test_core_engine_delegation.py",
-          "line": 107,
+          "line": 100,
           "repo": "MAIL"
         }
       ],
       "defined_in": "scoring.agent_rubrics",
-      "in_all": true,
+      "in_all": false,
       "kind": "module"
     },
     "aggregate_sandbox_scores": {
@@ -2971,13 +2771,8 @@
     "configure": {
       "consumers": [
         {
-          "file": "src/scripts/run_calibration_sweep.py",
-          "line": 1280,
-          "repo": "MAIL"
-        },
-        {
           "file": "src/scripts/run_hf_pilot.py",
-          "line": 1690,
+          "line": 1658,
           "repo": "MAIL"
         }
       ],
@@ -3030,7 +2825,7 @@
         },
         {
           "file": "src/tests/test_consumer_policy_compat.py",
-          "line": 73,
+          "line": 66,
           "repo": "MAIL"
         },
         {
@@ -3097,11 +2892,6 @@
     "field_scoring": {
       "consumers": [
         {
-          "file": "src/tests/test_agents/test_specialists.py",
-          "line": 47,
-          "repo": "MAIL"
-        },
-        {
           "file": "src/tests/test_field_scoring.py",
           "line": 17,
           "repo": "MAIL"
@@ -3128,23 +2918,11 @@
       "in_all": true,
       "kind": "function"
     },
-    "get_doc_scorer": {
-      "consumers": [
-        {
-          "file": "src/tests/test_dojo_parity.py",
-          "line": 8,
-          "repo": "MAIL"
-        }
-      ],
-      "defined_in": "scoring.doc_scorers",
-      "in_all": true,
-      "kind": "function"
-    },
     "get_field_types": {
       "consumers": [
         {
           "file": "src/graph/build_graph.py",
-          "line": 4258,
+          "line": 3799,
           "repo": "MAIL"
         },
         {
@@ -3154,7 +2932,7 @@
         },
         {
           "file": "src/observability/agent_eval.py",
-          "line": 194,
+          "line": 193,
           "repo": "MAIL"
         },
         {
@@ -3168,18 +2946,13 @@
           "repo": "MAIL"
         },
         {
-          "file": "src/scripts/run_calibration_sweep.py",
-          "line": 497,
-          "repo": "MAIL"
-        },
-        {
           "file": "src/scripts/run_hf_pilot.py",
-          "line": 606,
+          "line": 603,
           "repo": "MAIL"
         },
         {
           "file": "src/scripts/run_pilot.py",
-          "line": 716,
+          "line": 546,
           "repo": "MAIL"
         },
         {
@@ -3221,7 +2994,7 @@
         },
         {
           "file": "src/scripts/run_hf_pilot.py",
-          "line": 1316,
+          "line": 1284,
           "repo": "MAIL"
         },
         {
@@ -3261,7 +3034,7 @@
         },
         {
           "file": "src/tests/test_intake.py",
-          "line": 90,
+          "line": 88,
           "repo": "MAIL"
         },
         {
@@ -3317,12 +3090,12 @@
       "consumers": [
         {
           "file": "src/tests/test_core_engine_delegation.py",
-          "line": 50,
+          "line": 43,
           "repo": "MAIL"
         }
       ],
       "defined_in": "scoring.legalbench_scoring",
-      "in_all": true,
+      "in_all": false,
       "kind": "module"
     },
     "list_suites": {
@@ -3373,7 +3146,7 @@
       "consumers": [
         {
           "file": "src/graph/build_graph.py",
-          "line": 1853,
+          "line": 1724,
           "repo": "MAIL"
         }
       ],
@@ -3385,7 +3158,7 @@
       "consumers": [
         {
           "file": "src/tests/test_core_engine_delegation.py",
-          "line": 34,
+          "line": 27,
           "repo": "MAIL"
         },
         {
@@ -3395,7 +3168,7 @@
         }
       ],
       "defined_in": "pipeline.pipeline_scoring",
-      "in_all": true,
+      "in_all": false,
       "kind": "module"
     },
     "score_category_presence": {
@@ -3414,7 +3187,7 @@
       "consumers": [
         {
           "file": "src/graph/build_graph.py",
-          "line": 4258,
+          "line": 3799,
           "repo": "MAIL"
         },
         {
@@ -3424,7 +3197,7 @@
         },
         {
           "file": "src/scripts/run_pilot.py",
-          "line": 716,
+          "line": 546,
           "repo": "MAIL"
         },
         {
@@ -3492,7 +3265,7 @@
       "consumers": [
         {
           "file": "src/api/main.py",
-          "line": 33,
+          "line": 31,
           "repo": "MAIL"
         },
         {
@@ -3502,7 +3275,7 @@
         },
         {
           "file": "src/pipeline/watcher.py",
-          "line": 34,
+          "line": 32,
           "repo": "MAIL"
         }
       ],

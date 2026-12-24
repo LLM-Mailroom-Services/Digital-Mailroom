@@ -9,7 +9,7 @@ Spec-driven, locked, resumable pipeline evals. Introduced in DMR-027.
 ## Quick start
 
 ```bash
-# 1. Write a run spec (copy config/runs/examples/example.yaml)
+# 1. Write a run spec (copy config/runs/example.yaml)
 # 2. Preflight: validate + prepare + lock
 sandbox run preflight --config config/runs/my-run.yaml
 
@@ -47,7 +47,7 @@ dataset:
   provider: huggingface       # or file:/path/to/data.jsonl
   repo: Lucius-Morningstar/mailroom-dataset
   config: ground_truth
-  revision: ff4ca546d4346991628c2616ae014afc15e9fe04   # pinned (mailroom-dataset v9.3; FAMILY_HF_REVISION)
+  revision: ed7576b676343e0b402ec5412cded301e629bdee   # pinned (v9.1 mailroom-dataset quality tip; FAMILY_HF_REVISION)
   strata: {expected: [insurance_claim, contract]}
   limit: 50
   sample_seed: 42
@@ -149,14 +149,12 @@ tokens, throughput, cost), runs dojo `compare_serving` pairwise.
 ## Tests
 
 ```bash
-cd packages/local-mailroom-sandbox
-export SANDBOX_ALLOW_FOREIGN_CHECKOUT=1   # this checkout is a monorepo
-uv run pytest tests/test_job_spec.py
-uv run pytest tests/test_job_checkpoint.py
-uv run pytest tests/test_job_preflight.py
-uv run pytest tests/test_job_runner.py
-uv run pytest tests/test_job_otel.py
-uv run pytest tests/test_job_remote.py
-uv run pytest tests/test_job_metrics.py
-uv run pytest tests/test_job_cli.py
+uv run pytest packages/local-mailroom-sandbox/tests/test_job_spec.py
+uv run pytest packages/local-mailroom-sandbox/tests/test_job_checkpoint.py
+uv run pytest packages/local-mailroom-sandbox/tests/test_job_preflight.py
+uv run pytest packages/local-mailroom-sandbox/tests/test_job_runner.py
+uv run pytest packages/local-mailroom-sandbox/tests/test_job_otel.py
+uv run pytest packages/local-mailroom-sandbox/tests/test_job_remote.py
+uv run pytest packages/local-mailroom-sandbox/tests/test_job_metrics.py
+uv run pytest packages/local-mailroom-sandbox/tests/test_job_cli.py
 ```

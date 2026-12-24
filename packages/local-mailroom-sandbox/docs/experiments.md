@@ -1,22 +1,11 @@
 # Design and launch an experiment
 
-For the current rb1 data, truth, patch and readiness conditions, use the
-[experiment campaign contract](EXPERIMENT-CAMPAIGN-CONTRACT.md) alongside the
-[research plan](design/rb1/2026-11-18-evaluation-runbook-plan.md).
-
 The `sandbox experiment` commands compose the existing locked run lifecycle and
 vendored mailroom pipeline. They select a design, prepare paired document draws,
 review every configuration, require initials for spend, smoke a small locked subset,
 launch sequential cells, stop their managed apps, and compile outcome reports.
 Creating or reviewing an experiment never calls Hugging Face, an LLM, or Modal.
 Preflight may download the pinned Hub data; it does not deploy or probe an LLM.
-
-New experiments default to **OpenRouter**, unless `SANDBOX_PROFILE`, `.env` or
-`--profile` explicitly selects a supported provider. `--provider` wins over that
-selection. Creation supports OpenRouter and Modal; an unsupported selected
-profile fails before writing files and requires an explicit `--provider`. Use
-`--provider modal-vllm` for GPU experiments. Existing YAMLs and locks retain their provider, model and budgets;
-this default does not migrate or relaunch them.
 
 ## Select the design and settings
 
@@ -37,7 +26,7 @@ before signing. Repeated `--doc-class` and `--subclass` narrow the corpus.
 
 ```bash
 sandbox experiment create sand42-next \
-  --provider modal-vllm --design sand42 --samples 50 --seed 42 \
+  --design sand42 --samples 50 --seed 42 \
   --model Qwen/Qwen3-8B-AWQ --gpu L4 \
   --set engine.vllm.max_num_seqs=16 \
   --set engine.vllm.gpu_memory_utilization=0.90 \
@@ -48,13 +37,8 @@ sandbox experiment create sand42-next \
 By default this writes `config/experiments/sand42-next/experiment.yaml` and its
 run YAMLs. `--output DIR` chooses another new directory. Existing directories
 are never overwritten. `--set PATH=YAML_VALUE` changes existing nested fields,
-including vLLM options, prompts, job settings, and per-agent generation knobs.
-`agent_knobs.<agent>.<knob>`, `agent_models.<agent>` and `agent_routes.<agent>.<field>`
-may be created for a live agent, so a preset can set `max_input_chars` (and the
-other generation knobs) on a role the template did not list. Unknown paths fail.
-An OpenRouter design sets `job.require_expanded_inputs`, so its preflight fails
-when a long-context reader is still on the short budget. `--design single` also
-accepts `--replicas` and `--concurrency`.
+including vLLM options, prompts, job settings, and per-agent generation knobs;
+unknown paths fail. `--design single` also accepts `--replicas` and `--concurrency`.
 `--gpu H100` selects another GPU class; `--gpu A100-80GB:2` requests tensor parallel
 GPUs within each container, while `--replicas 2` means independent containers.
 
@@ -93,10 +77,10 @@ sandbox experiment create pipeline-api --task pipeline \
   --samples 10 --trace-sink langfuse
 ```
 
-Explicit Modal/vLLM engine with API agents (hybrid):
+Modal/vLLM default with API agents (hybrid):
 
 ```bash
-sandbox experiment create pipeline-hybrid --provider modal-vllm --task pipeline \
+sandbox experiment create pipeline-hybrid --task pipeline \
   --model Qwen/Qwen3-8B-AWQ --gpu L4 --samples 10 \
   --agent-route sorter=openrouter:qwen/qwen3.7-flash \
   --agent-route judge=openrouter:deepseek/deepseek-v4-flash \
@@ -208,23 +192,17 @@ run `sandbox modal publish-image` once per Modal account first. `--no-named-imag
 
 ### Calibrate the cutoffs
 
-`config/runs/reviewer-calibration-luna-decisions-v2.yaml` runs the Decisions-API model
-`openai/gpt-6-luna-decisions` as the reviewer over the 735-document train draw, with the
-`reviewer_decisions_v2` question set and a `$2.00` API cap (its header estimates about
-$0.85). `reviewer-validation-luna-decisions-v2-test.yaml` is its held-out check. Start it
-through the signed run lifecycle (a paid run asks for initials unless `--initials` is
-given), then calibrate:
+`config/runs/reviewer-calibration-luna.yaml` runs `openai/gpt-6-luna` as the reviewer
+over 200 labelled training documents (40 per class) with a `$0.25` API cap. Its header
+estimates about $0.07. Start it through the signed run lifecycle (a paid run asks for
+initials unless `--initials` is given), then calibrate:
 
 ```bash
-sandbox run preflight --config config/runs/reviewer-calibration-luna-decisions-v2.yaml
-sandbox run start --config config/runs/reviewer-calibration-luna-decisions-v2.yaml
-python scripts/calibrate_reviewer.py --run reviewer-calibration-luna-decisions-v2 --probe
-python scripts/calibrate_reviewer.py --run reviewer-calibration-luna-decisions-v2
+sandbox run preflight --config config/runs/reviewer-calibration-luna.yaml
+sandbox run start --config config/runs/reviewer-calibration-luna.yaml
+python scripts/calibrate_reviewer.py --run reviewer-calibration-luna --probe
+python scripts/calibrate_reviewer.py --run reviewer-calibration-luna
 ```
-
-Never calibrate on a chat model. The earlier `reviewer-calibration-luna*.yaml` and
-`reviewer-validation-luna-*-test.yaml` runs used the chat model `openai/gpt-6-luna` by
-mistake; their configs are kept under `config/runs/legacy/` for provenance.
 
 Each class also reports `top_confidence`, `top_confidence_documents` and
 `top_confidence_wrong`. Wrong answers at the top confidence are confidence saturation:
@@ -261,7 +239,7 @@ The selected trace
 sink must be configured too: Langfuse is the default; `none`, explicit `otlp`, and
 an optional Phoenix sidecar are available. Phoenix does not replace The-Mailroom's
 Langfuse sink. Live tracing needs `pip install -e ".[observability]"`; the Modal
-launcher requires the verified `modal==1.6.4` CLI.
+launcher requires the verified `modal==1.6.2` CLI.
 
 ```bash
 sandbox experiment review --config config/experiments/pipeline-hybrid/experiment.yaml
@@ -332,7 +310,7 @@ class-native metric (CUAD category F1, MAUD accuracy or field F1), schema
 adherence, token totals and median latency; `## Paired comparisons` gives each
 cell's deltas against the first complete cell of its task, with the paired 95% CI and the
 better/worse/tie split. `## Sand42 metrics` gives the card contract of
-[SAND42-EXPERIMENT-DESIGN.md](design/sand42/experiment-design.md) section 5 for every run: ok rate and
+[SAND42-EXPERIMENT-DESIGN.md](SAND42-EXPERIMENT-DESIGN.md) section 5 for every run: ok rate and
 quality with 95% CIs over documents attempted, schema-valid rate, cost per 1k usable records,
 docs/min/GPU, goodput at the SLO, latency, tokens and review rate. Mock and API-only runs
 show `—` in the cost column, because they bill no GPU. An API-only run's token spend is

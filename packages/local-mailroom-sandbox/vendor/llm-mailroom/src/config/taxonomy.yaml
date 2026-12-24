@@ -159,14 +159,6 @@ pager:
     log: true                    # <base_dir>/pager_log.jsonl
     webhook_url: ""              # env MAILROOM_PAGER_WEBHOOK_URL (+ MAILROOM_PAGER_WEBHOOK_SECRET)
 
-# Inbox watcher scaling. At most this many documents run through the pipeline
-# at once; the rest wait (queued, de-duplicated) in a bounded worker pool, so
-# a backlog of hundreds of files cannot start hundreds of concurrent LLM
-# pipelines. Env override: MAILROOM_MAX_CONCURRENT_DOCS. Needs a watcher/API
-# restart (config is cached).
-watcher:
-  max_concurrent_docs: 4
-
 run_limits:
   # Hard wall-clock cutoff per document run (abort past this).
   deadline_seconds: 3600
@@ -180,9 +172,7 @@ run_limits:
 # documents are split on paragraph boundaries into overlapping windows,
 # each window extracted in its own call, and merged deterministically (list
 # fields union with normalized dedupe, scalars keep the first non-null value,
-# confidence takes the MIN across windows, unless `merge.policy` says otherwise; a failed window caps it below the
-# class `low` threshold, a transient provider error is re-raised) — nothing is
-# truncated. Window size is capped at
+# confidence takes the max) — nothing is truncated. Window size is capped at
 # the specialist's ``max_input_chars`` so a chunk is never silently truncated
 # inside ``extract()``. Documents that fit in a single window take the plain
 # single-pass path, so small documents are unaffected. The per-run
@@ -191,25 +181,6 @@ chunking:
   enabled: true
   chunk_chars: 90000     # window size (chars); capped per-agent at max_input_chars
   overlap_chars: 8000    # trailing overlap so clauses crossing a cut are seen twice
-  # How the per-window results are merged (#255).
-  #   union    (default) every window's list items, first non-null scalar.
-  #   evidence (opt-in precision filter) a list item survives only when the window that
-  #            asserted it evidences it (its own quote found verbatim in that window, or a
-  #            reasoning entry for the field quoting it) or when `min_windows` windows
-  #            assert it; filtered items are recorded under `_unsupported_chunk_claims`,
-  #            never shown to the judge. A scalar comes from the window whose reasoning
-  #            evidences it, then the more confident window, then document order.
-  # `fields` is the evidence filter's scope: only these list fields are checked (clause,
-  # obligation and reason lists that a model can quote or paraphrase). Every other list
-  # (parties, signatories, keywords, financial_advisors, maud_clauses, ...) is unioned as
-  # under `union`. An in-scope item with no span long enough to check is kept, not dropped.
-  # `by_agent` overrides `policy` / `min_windows` / `fields` per specialist (an agent key
-  # under `agents:`), e.g. `by_agent: {contracts_specialist: {policy: evidence}}`.
-  merge:
-    policy: union
-    min_windows: 2
-    fields: [cuad_clauses, claim_checklist, action_items, denial_reasons]
-    by_agent: {}
 
 # Approximate per-1M-token pricing used for estimated_cost_usd scoring and
 # synced to the Langfuse model registry via scripts/sync_models.py.
@@ -263,20 +234,6 @@ confidence:
   # One completeness judge pass per extraction attempt (initial + each
   # arbiter-approved retry). Keep = 1 + arbiter_retry_max.
   judge_max_passes: 3
-  # A retry extraction (attempt >= 2) whose earlier attempt was judged is judged
-  # again whatever confidence it reports, while passes remain (#241). Off by
-  # default until the judge is calibrated (#242): false keeps the band-only gate.
-  # Per-class overridable under by_class.
-  judge_rejudge_retry: false
-  # Keep the best-judged extraction attempt instead of the latest (#254). Every
-  # attempt is always recorded in extraction_attempt_history; this only decides
-  # which one compile_report and the review handoff use: ranked complete >
-  # partial > incomplete, then extraction confidence, ties keep the latest, and
-  # only judged attempts that passed the schema/quality gate compete. Off by
-  # default for the same reason as judge_rejudge_retry (the ranking trusts the
-  # uncalibrated judge, #242). Per-class overridable under by_class. Routing
-  # never reads it.
-  keep_best_attempt: false
   # Unused routing knob (kept for config-file compatibility). Matter conflicts
   # escalate via deterministic same-class field comparison in
   # graph/build_graph.py:_detect_conflict — not an extraction-confidence gap.
@@ -303,17 +260,6 @@ confidence:
       low: 0.85
       judge_band_high: 0.92
 
-# Routing inputs beyond the observed run (pipeline/config.py:oracle_routing_enabled).
-routing:
-  # false (default): routing never reads `ground_truth` from state, so a pilot or
-  # experiment routes a document exactly as production would. true: the GT class-miss
-  # arms (after_classify, after_retry_classify, after_classification_arbiter,
-  # after_review_classify) and the expected-field coverage floor in after_extraction act
-  # on the label. That is oracle-assisted: its automation and accuracy numbers do not
-  # transfer to production. MAILROOM_ORACLE_ROUTING=1|0 overrides this for one run.
-  # Cause labelling (class_miss, subclass_miss) and scoring read GT either way.
-  use_ground_truth: false
-
 # Lane A reviewer mode (see pipeline/decision_review.py). Every class keeps
 # the LLM sorter_reviewer unless its by_class entry sets `mode: decision_only`
 # with a tuned `cutoff` (0-1), e.g.
@@ -327,83 +273,6 @@ routing:
 reviewer:
   default_mode: llm
   by_class: {}
-
-# Pluggable decision points (graph/decision_points.py). Empty by default: no slot, so
-# no node is wrapped, no routing rule is registered and no `decision_outcomes` appear in
-# state; the pipeline runs exactly as before. A slot lets a decision model, registered
-# under a name with `register_decision_point_backend(name, fn)`, look at a node's result
-# and HINT where the document goes next. Each slot is consulted right after its node
-# returns (never when the node asked for a transient retry); the outcome is written to
-# state["decision_outcomes"][slot]. The base router still decides first; the hint can
-# only refine its proposal, and never overrides a park (human_review), a self-loop or a
-# proposed verification gate (retry_extract, judge_verify, arbiter, boss_escalation): a
-# hint can add scrutiny to extraction, never remove it (classification routes stay open to
-# hints, as `allow` says). The runtime loader (load_config) rejects a
-# duplicated key anywhere in this file.
-# Example (not enabled):
-#   decision_points:
-#     extract.post:                # slot name: <node>.post
-#       node: extract              # a conditional-route node of graph/route_spec.py
-#                                  # (not human_review: a person's decision is final)
-#       backend: my_fee_checker    # registered name, or an import spec `module.path:callable`
-#                                  # (imported at startup; an import error stops the process)
-#       enabled: true              # default true; false keeps the slot declared but off
-#       timeout_seconds: 30        # 0 < t <= 3600; default run_limits.llm_call_timeout_seconds; always
-#                                  # capped by the time left on the run deadline
-#       on_failure: fail_safe      # fail_open (default): a timeout or error gives no hint
-#                                  # fail_safe: it parks the document for a person with the
-#                                  # review cause decision_point:<slot>:decision_point_unavailable
-#       allow: [human_review]      # destinations the MODEL may choose (subset of the node's
-#                                  # destinations, never the node itself). [] or omitted:
-#                                  # record the outcome, never route on it. fail_safe parks
-#                                  # whatever `allow` says.
-#       min_confidence: 0.8        # optional: a hint below it (or with no confidence) is ignored
-#       max_overrides: 1           # default 1: redirects to a non-park destination per document
-#                                  # (a park is exempt); totals over active slots must be <= 8
-#       by_class:                  # optional per-class overrides of enabled / allow / min_confidence
-#         insurance_claim: {min_confidence: 0.9}
-#         correspondence: {enabled: false}
-# A hint to human_review is only followed when the outcome names at least one cause; the
-# causes reach the reviewer as `decision_point:<slot>:<cause>`. Edits need a watcher/API
-# restart (config is cached); a malformed section (or an import spec that does not import)
-# stops the watcher and the API at startup, and build_graph() checks it again.
-decision_points: {}
-
-review_queue:
-  # Order of the human review tray (pipeline/review_priority.py). Score =
-  # severity * class weight * (1 + age term); the tray sorts by score, then oldest.
-  # severity = heaviest cause weight + 0.1 * the rest; unknown causes weigh 1.0.
-  cause_weights:
-    transient_exhausted: 3.0       # provider outage: nothing was judged at all
-    boss_conflict: 3.0             # contradicts the matter record
-    schema_invalid: 3.0
-    parse_error: 3.0
-    chunk_failed: 3.0              # part of the document was never read
-    judge_error: 3.0
-    unsupported_extraction: 3.0
-    empty_document: 2.5
-    arbiter_escalated: 2.5
-    classification_arbiter_escalated: 2.5
-    unknown_class: 2.0
-    judge_incomplete: 2.0
-    judge_miss: 2.0
-    hollow_extraction: 2.0
-    retries_exhausted: 1.5
-    low_extraction_confidence: 1.5
-    judge_partial: 1.5
-    reviewer_disagreement: 1.5
-    sorter_low_confidence: 1.2
-    reviewer_low_confidence: 1.2
-    reporting_incomplete: 1.2
-  class_tier_weight:               # cost of a wrong answer per class
-    contract: 1.3
-    merger_agreement: 1.4
-    insurance_claim: 1.3
-    corporate_record: 1.1
-    correspondence: 1.0
-  tier_cutoffs: {high: 3.0, normal: 1.5}   # on severity * class weight (before age)
-  age_half_life_hours: 24          # age term = 1 - 0.5 ** (age / half_life), in [0, 1)
-  sla_hours: {high: 4, normal: 24, low: 72}  # older than this: sla_breached
 
 # Deterministic field-type-aware extraction scoring (issues #4/#5). The scorer
 # normalizes each field by its type (date/money/id exact-after-normalize, name
@@ -496,21 +365,15 @@ doc_classes:
     field_types:
       document_name: name
       parties: entity_list:name
-      party_roles: entity_list:free_text
-      signatories: entity_list:name
-      agreement_date: date
       effective_date: date
-      expiration_date: date
       term_length: free_text
-      renewal_terms: free_text
-      termination_notice_period: free_text
       governing_law: name
-      dispute_forum: name
       contract_value: money
-      payment_terms: free_text
-      territory: free_text
-      cuad_family: label
+      renewal_terms: free_text
+      cuad_family: name
+      merger_consideration: name
       cuad_clauses: entity_list:free_text
+      maud_clauses: entity_list:free_text
 
   - key: merger_agreement
     label: "Merger Agreement"
@@ -520,23 +383,12 @@ doc_classes:
     field_types:
       document_name: name
       parties: entity_list:name
-      acquirer: name
-      target: name
-      merger_sub: entity_list:name
-      signatories: entity_list:name
       effective_date: date
       effective_time: free_text
       governing_law: name
-      per_share_cash_amount: money
-      exchange_ratio: free_text
-      target_termination_fee: money
-      parent_termination_fee: money
-      outside_date: date
-      financial_advisors: entity_list:name
-      legal_counsel: entity_list:name
-      merger_consideration: label
+      merger_consideration: name
       maud_clauses: entity_list:free_text
-      intent: label
+      intent: name
       subject_matter: free_text
       keywords: entity_list:name
 
@@ -565,11 +417,11 @@ doc_classes:
       sender: name
       recipient: name
       additional_recipients: entity_list
-      communication_type: label
+      communication_type: name
       communication_date: date
       demand_amount: money
       action_items: entity_list
-      urgency: label
+      urgency: name
       intent: label
       subject_matter: free_text
       keywords: entity_list:name
@@ -584,13 +436,13 @@ doc_classes:
       policy_number: id
       insurer: name
       insured_party: name
-      claim_type: label
+      claim_type: name
       date_of_loss: date
       date_filed: date
       claimed_amount: money
       adjuster: name
       damages_description: free_text
-      coverage_determination: label
+      coverage_determination: name
       denial_reasons: entity_list:free_text
       supporting_documents: entity_list
       intent: label

@@ -23,8 +23,6 @@ from mailroom_sandbox.job.spec import (
     FAMILY_HF_DATA_REVISION,
     FAMILY_HF_REVISION,
     HF_DEFAULT_REPO,
-    KNOWN_FAMILY_HF_REVISIONS,
-    LEGACY_FAMILY_HF_REVISIONS,
     RunSpec,
 )
 from mailroom_sandbox.modernbert import feeder_status
@@ -52,21 +50,12 @@ BENCHMARK_EXPECTED = {
     "concurrency": 4,
     "profile": "modal-vllm",
     "app": "sandbox-vllm",
-    # Current Hub tag and its parquet parent, plus the superseded v9.1 pair that the
-    # measured SAND-032 YAMLs still name (same rows and text; serving measurements only).
+    # Canonical Hub tag v9.1, plus the parquet parent the measured SAND-032
+    # YAMLs still name. The docs commit does not change the row set.
     "revision": FAMILY_HF_REVISION,
-    "accepted_revisions": (
-        FAMILY_HF_REVISION,
-        FAMILY_HF_DATA_REVISION,
-        *sorted(KNOWN_FAMILY_HF_REVISIONS - {FAMILY_HF_REVISION, FAMILY_HF_DATA_REVISION}),
-    ),  # KNOWN_FAMILY_HF_REVISIONS, current pin first
+    "accepted_revisions": (FAMILY_HF_REVISION, FAMILY_HF_DATA_REVISION),
     "repo": HF_DEFAULT_REPO,
     "limit": 30,
-}
-
-# Superseded revision -> its Hub tag, for the gate's "superseded pin" warning.
-_LEGACY_REVISION_TAGS: dict[str, str] = {
-    sha: tag for tag, pair in LEGACY_FAMILY_HF_REVISIONS.items() for sha in pair
 }
 
 # DMR-074 / DMR-078: run-30 specialist YAMLs must pin local production prompt
@@ -340,7 +329,6 @@ def check_benchmark_posture(
         spec_errs = _check_spec_pins(spec)
         errors.extend(spec_errs["errors"])
         warnings.extend(spec_errs["warnings"])
-        warnings.extend(chunked_window_warnings(spec))
         checks["spec"] = {
             "run_id": spec.run_id,
             "task": spec.task,
@@ -389,32 +377,6 @@ def check_benchmark_posture(
         "checks": checks,
         "markdown": _format_md(ok, errors, warnings, checks),
     }
-
-
-def chunked_window_warnings(spec: RunSpec) -> list[str]:
-    """Chunked agents that drop a length-capped window instead of re-sampling it.
-
-    A window whose decode reaches ``max_tokens`` raises LengthFinishReasonError;
-    with no ``length_retries`` the chunked extract logs ``chunk_call_failed`` and
-    merges the surviving windows (``_failed_chunks``). #214 contracts lost 3 of 30
-    documents' windows this way at decode 8192 without the Qwen3 anti-repetition
-    sampling merger runs with (top_p 0.8, top_k 20, presence_penalty 1.0, one
-    re-sample).
-    """
-    from mailroom_sandbox.job.specialist_posture import agent_knobs_for_run
-
-    knobs = spec.agent_knobs or agent_knobs_for_run(spec.run_id) or {}
-    out = []
-    for agent, k in sorted(knobs.items()):
-        if not isinstance(k, Mapping) or not k.get("chunk_chars") or k.get("length_retries"):
-            continue
-        missing = [key for key in ("presence_penalty", "top_p", "top_k") if k.get(key) is None]
-        out.append(
-            f"{agent}: chunked (chunk_chars {k['chunk_chars']}) with no length_retries — a window that "
-            "reaches max_tokens is dropped from the merge (chunk_call_failed)"
-            + (f"; also unset: {', '.join(missing)}" if missing else "")
-        )
-    return out
 
 
 def _prompt_agent_map(spec: RunSpec) -> dict[str, str]:
@@ -551,13 +513,6 @@ def _check_spec_pins(spec: RunSpec) -> dict[str, list[str]]:
     if rev not in accepted:
         errors.append(
             f"dataset revision={rev!r} expected pin {exp['revision']!r}"
-        )
-    elif rev in _LEGACY_REVISION_TAGS:
-        # Accepted only so runs measured on a superseded tag keep re-validating; a new
-        # benchmark must pin the current tag, so say so instead of passing silently.
-        warnings.append(
-            f"dataset revision={rev[:12]} is superseded tag {_LEGACY_REVISION_TAGS[rev]} "
-            f"(current pin {exp['revision'][:12]}); valid only for re-checking a run measured on it"
         )
     if spec.dataset.repo and spec.dataset.repo != exp["repo"]:
         warnings.append(f"dataset.repo={spec.dataset.repo!r}")

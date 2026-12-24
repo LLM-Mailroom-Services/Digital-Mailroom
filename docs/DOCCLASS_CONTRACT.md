@@ -45,17 +45,18 @@ marker remains in the pipeline config (see v7-taxonomy.md §4).
 Reintroducing any retired class is a new taxonomy decision with its own
 `taxonomy_version` bump — never a silent "restoration".
 
-`merger_agreement` is a **distinct classification class** with its own
-specialist and schema since dataset v9.3. Earlier releases routed it to
-`contracts_specialist` with `ContractExtraction`:
+`merger_agreement` is a **distinct classification class** that shares
+extraction machinery with `contract` (§6):
 
 | | |
 |---|---|
 | classification | `merger_agreement` |
-| routing | `merger_agreement_specialist` |
-| extraction_schema | `MergerAgreementExtraction` |
+| routing | `contracts_specialist` |
+| extraction_schema | `ContractExtraction` |
 
-Never merge `merger_agreement` into `contract`.
+Classification taxonomy and specialist implementation are separate concerns;
+never merge `merger_agreement` into `contract` because they share a
+specialist.
 
 ## 4. Core concepts
 
@@ -78,7 +79,7 @@ Never merge `merger_agreement` into `contract`.
   confidence/reviewer/timestamp) distinguishes source_native, verified_join,
   human_annotated, human_adjudicated, LLM_assisted, LLM_zero_shot, heuristic,
   synthetic ground truth (§20) — P1.
-- **Ground truth** — the GT schema (27 keys through v9, more since) on the `ground_truth` config:
+- **Ground truth** — the 27-key GT schema on the `ground_truth` config:
   classification (`expected`, `expected_subclass`), per-class extraction GT,
   enrichment (content_topic, sentiment), and correspondence intent
   (`intent`, `intent_source`, `intent_confidence`, `intent_status` — §21;
@@ -163,16 +164,6 @@ an explicit PII review note in Evidence. Matter-aware and recovery releases
 add their own gates (§91).
 
 ## 8. Releases (§84)
-
-| Marker | Content |
-|---|---|
-| `v0.1-working` | frozen baseline (this contract's companion audit) |
-| `v0.2-mailroom-hardened` | identity + provenance + content hashes ship on the published configs; taxonomy/evaluation contract |
-| `v0.3-matter-aware` | grouping + relationships + multi-document cases |
-| `v0.4-recovery-suite` | review + retry + arbiter scenarios |
-| `v1.0-mailroom-evaluation` | stable regression/evaluation corpus |
-
-Conceptual targets, not mandates to manufacture releases (§84).
 
 ## 9. Matter/group backfill methodology (§14A — the P2 prerequisite decision)
 
@@ -273,7 +264,7 @@ publishing fixtures is the §84 `v0.4-recovery-suite` decision.**
 
 ### 9C. P4 priorities and the P5 ledger (§89–§90)
 
-- **P4**: `packages/mailroom-corpus-eda/scripts/audit/expansion_priorities.py` generates
+- **P4**: `scripts/expansion_priorities.py` generates
   `docs/reports/audits/docclass_expansion_priorities.{md,json}` from the
   committed §40–41 coverage matrix — priority is evaluation value, not raw
   row count (§89's own discipline): class families score on zero/partial
@@ -285,3 +276,13 @@ publishing fixtures is the §84 `v0.4-recovery-suite` decision.**
   status ledger for every §90 surface and §25 metric group — scaffolded /
   blocked-on-runs / blocked-on-expansion, each with its unlock. P5 surfaces
   compute only after the §84 publication decision feeds them real runs.
+
+| Marker | Content |
+|---|---|
+| `v0.1-working` | frozen baseline (this contract's companion audit) |
+| `v0.2-mailroom-hardened` | identity + provenance + content hashes ship on the published configs; taxonomy/evaluation contract |
+| `v0.3-matter-aware` | grouping + relationships + multi-document cases |
+| `v0.4-recovery-suite` | review + retry + arbiter scenarios |
+| `v1.0-mailroom-evaluation` | stable regression/evaluation corpus |
+
+Conceptual targets, not mandates to manufacture releases (§84).

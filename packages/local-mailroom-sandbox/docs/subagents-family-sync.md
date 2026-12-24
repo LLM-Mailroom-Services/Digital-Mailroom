@@ -18,15 +18,6 @@ coding subagent, its **home package**, and which packages **materialize** it.
 | `llm-mailroom` | `packages/llm-mailroom` | `config/subagents/family-roster.yaml` |
 | `eval-environment` | eval runner repo | `config/subagents/family-roster.yaml` |
 
-## Scope before synchronization
-
-Follow the [dispatch contract](agent-dispatch.md). Preview targets with `--dry-run`;
-`--check` verifies rendered content without writing. The default `--harness project`
-(equivalently `opencode` + `cursor`) writes project files only. `--harness all`
-includes machine-global profiles. `propagate` changes mapped sibling checkouts and
-is project-scoped by default; `--include-global` opts into global profiles. Use
-these broader operations only when intended.
-
 ## Workflow
 
 ### One command (recommended)
@@ -42,7 +33,7 @@ Standalone **eval-environment** (sibling repo, not in `checkout-map.yaml`):
 
 ```bash
 sandbox subagents materialize --package eval-environment --root ../eval-environment
-sandbox subagents sync --harness project --package eval-environment --root ../eval-environment
+sandbox subagents sync --harness all --package eval-environment --root ../eval-environment
 ```
 
 This runs **materialize + sync** for every entry in
@@ -62,7 +53,7 @@ python3 packages/local-mailroom-sandbox/scripts/monorepo/after_packages_sync.py
 
 ```bash
 sandbox subagents materialize --package llm-mailroom --root ../Digital-Mailroom/packages/llm-mailroom
-sandbox subagents sync --harness project --package llm-mailroom --root ../Digital-Mailroom/packages/llm-mailroom
+sandbox subagents sync --harness all --package llm-mailroom --root ../Digital-Mailroom/packages/llm-mailroom
 ```
 
 After editing prompts in `.opencode/agents/`, re-run **`propagate`** or sync for
@@ -76,8 +67,7 @@ the affected packages (`sandbox subagents list --package llm-mailroom`).
 | **Cursor** | `.cursor/agents/<id>.md` | Generates `name` + `description` stubs pointing at the OpenCode canonical prompt |
 | **OpenCode global** | `~/.config/opencode/agents/<id>.md` | Same frontmatter merge for machine-wide profiles (`--harness opencode-global`) |
 
-Default CLI sync target is **`--harness project`** (OpenCode + Cursor only).
-`--harness all` explicitly includes global profiles.
+Default CLI sync target is **`--harness all`** (includes global).
 
 Health: `sandbox subagents doctor` and optional `--also-root <checkout>`.
 Framework v2: [`config/subagents/AGENT_FRAMEWORK.md`](../config/subagents/AGENT_FRAMEWORK.md).

@@ -1,25 +1,13 @@
-# HF corpus — mailroom-dataset
+# HF corpus — mailroom-dataset (v9 / v9.1)
 
 The corpus family is published on the
 [Lucius-Morningstar HF org](https://huggingface.co/Lucius-Morningstar) via
 the **centralized** helpers in
 `packages/mailroom-corpus-eda/src/mailroom_eda/` — never ad-hoc upload code.
 
-## Which version is pinned where
-
-| Tag | Commit | Used by |
-| --- | --- | --- |
-| **`v9.3.1`** (latest) | `bac8d66d` | mailroom-corpus-eda |
-| `v9.3` | `ccd040f6` (tag object `ff4ca546`) | llm-mailroom and local-mailroom-sandbox |
-| `v9.1` | `bc9eab28` | The-Mailroom |
-
-All of them hold the same **3,302 documents** (2,979 train, 323 test). v9.3 gave
-merger agreements their own specialist and schema. v9.3.1 restored the mail headers
-on the 1,000 correspondence texts.
-
 ## mailroom-dataset (v9.1 — quality revision, 2026-09-26)
 
-v9.1 is the published tag **`v9.1`**
+The **canonical pipeline** corpus pin is the published tag **`v9.1`**
 (`bc9eab28`; data commit **`ed7576b676343e0b402ec5412cded301e629bdee`**) of
 [`Lucius-Morningstar/mailroom-dataset`](https://huggingface.co/datasets/Lucius-Morningstar/mailroom-dataset)
 (v9.1 quality revision — mailroom-issues#196 Phase B; zero
@@ -27,7 +15,10 @@ row/identity/content drift from the v9 GT-closure tip below; the tag is a
 README-only delta over the data commit). Same **3,302 rows** and configs
 (`default` / `ground_truth` / `bundles` / `streams` / `fixtures`); adds
 B1/B2/B4 schema hygiene (`gt_presence`, context-window bands, weak-indirect
-signal removal).
+signal removal). The latest published tag is **`v9.2`** (`670e8bc6`; parent
+data commit `d49f60a4`): not yet adopted by the pipeline/eval/ML pins — the
+corpus-EDA loader re-pinned to it on 2026-10-06
+(`packages/mailroom-corpus-eda`, test-enforced).
 
 ## mailroom-dataset (v9 — published 2026-09-12, GT-closure revision 2026-09-13)
 
@@ -78,7 +69,7 @@ documentation.
 - **Repair**: the interleaved HUB-028/HUB-022 publishes left the Hub mixed
   (blind `default` 2,000 rows vs `ground_truth` 1,650×60); the hardened
   `ground_truth` is now rebuilt over ALL 2,000 rows (identity →
-  eval_contract → §14A matter chain via `scripts/archive/v8/publish_hardened.py`).
+  eval_contract → §14A matter chain via `scripts/publish_hardened.py`).
 - **Stability**: published v7 `document_id`s unchanged (0 drift over the
   v7 train rows); v8 LOB rows carry their own `source_corpus` /
   `annotation_source` (GNOTHEIA / BDR) + pinned upstream `source_revision`
@@ -99,9 +90,7 @@ documentation.
   matter/group, §29); every row is `simulation_run_id` + `sequence_position`
   reproducible (§27). 62 rows total (39 cols).
 
-## The ground-truth schema (27 keys through v9)
-
-Later releases add fields. The dataset card lists the current ones.
+## The ground-truth schema (27 keys)
 
 `label_evidence, content_topic, topic_evidence, sentiment_score,
 sentiment_label, sentiment_evidence, claim_number, policy_number, insurer,
@@ -111,7 +100,7 @@ supporting_documents, cuad_clause_labels, maud_clause_labels, intent,
 subject_matter, keywords, intent_source, intent_confidence, intent_status`
 
 Corpus strata vocabulary (per doc type, used by eval targets) — re-pinned to
-the dataset GT of v9.1 (tag `bc9eab28` / data commit
+the current dataset GT (mailroom-dataset v9.1, tag `bc9eab28` / data commit
 `ed7576b6`, 3,302 rows;
 DMR-071 2026-09-16: the dataset pin is the source of truth; the v8-era
 `voicemail` correspondence key is not in the v9 GT vocabulary and left every
@@ -134,14 +123,15 @@ uv run python run_all.py --phases P3 P4  # figures only (subset runs never clobb
 ```
 
 P0 download/manifest → P1 integrity → P2 composition → P3 static PNGs
-(**36**) → P4 interactive Plotly HTMLs → P5 JSONL/parquet export →
+(**30**) → P4 interactive Plotly HTMLs (18) → P5 JSONL/parquet export →
 P6 intent-coverage audit. Deterministic (`RANDOM_STATE=42`); rebuilds of
 JSONL/parquet are byte-identical.
 
 **Canonical-bytes rule**: the committed `reports/` figures are canonical —
 regenerated interactive HTMLs embed a random per-render UUID and are never
 byte-identical; treat local regeneration as scratch output only (HUB-008).
-`SUMMARY_REPORT.json` reports `figures: 36`.
+`SUMMARY_REPORT.json` reports `figures: 30` (HUB-012 fixed the stale 27
+counter and published the fix upstream).
 
 ## Upload helpers
 
@@ -166,9 +156,12 @@ operator README: `data/hf_cache/README.md` once published there).
 **Pin for the v9.1 quality revision** (code-only drift — no new document
 sourcing — from the v9 tip; same 3,302 rows): the published tag `v9.1`
 (`bc9eab28`; data commit
-`ed7576b676343e0b402ec5412cded301e629bdee`). The pipeline now pins v9.3
-(`FULL_CORPUS_REVISION` in `packages/llm-mailroom/src/pipeline/hf_corpora.py`), so
-check that the cache holds the tag you need.
+`ed7576b676343e0b402ec5412cded301e629bdee`) — keep it aligned with revision
+pins in
+[Digital-Mailroom#110](https://github.com/LLM-Mailroom-Services/Digital-Mailroom/issues/110)
+and `FULL_CORPUS_REVISION` in
+`packages/llm-mailroom/src/pipeline/hf_corpora.py` (currently the tag string
+`v9.1`).
 
 ### Sparse checkout (engineers)
 

@@ -20,7 +20,7 @@ Legacy `SANDBOX-050-*` mission cards are archived under
 
 ## Card ID format
 
-```text
+```
 SAND-<NNN>           # primary card (zero-padded, sequential)
 SAND-<NNN>-<k>       # optional sub-card of a mission epic
 ```
@@ -36,14 +36,5 @@ Lanes: `todo` → `in_progress` → `needs_attention` → `review` → `done` ·
 | [`TASKS.md`](TASKS.md) | Active SAND task list (the local board) |
 | [`archive/`](archive/) | Closed missions / superseded card schemes |
 | [`PREFIX.md`](PREFIX.md) | Short cheat-sheet for agents / operators |
-
-## Agent skills
-
-Agents should load these before starting, reviewing, or closing board work:
-
-| Skill | Use for |
-| --- | --- |
-| [`.cursor/skills/sand-board-lifecycle/SKILL.md`](../.cursor/skills/sand-board-lifecycle/SKILL.md) | Complete the card cycle (allocate → in_progress → review → done/cancelled) |
-| [`.cursor/skills/sand-board-hygiene/SKILL.md`](../.cursor/skills/sand-board-hygiene/SKILL.md) | Triage stale open cards and reconcile lanes with issues/PRs |
 
 Next free ID: see the **Next ID** line at the top of `TASKS.md`.

@@ -13,7 +13,7 @@ Lucius-Morningstar Hub corpora, LegalBench, and vision ingestion).
 > 15-agent roster and 7-doc-class references below describe the original plan
 > and are retained as the plan of record, not the live surface (hub#53).
 
-Audience: anyone who wants to *see* the mailroom think — how the 14-node
+Audience: anyone who wants to *see* the mailroom think — how the 13-node
 LangGraph pipeline routes a legal document through its specialist agents,
 where the retry/review/judge/arbiter dynamics kick in, and what every agent
 contributes to the final output — without an API key, without Langfuse, and
@@ -74,7 +74,7 @@ bench"); 11 also uses `huggingface_lab.py` and 12 uses `legalbench_lab.py`.
 
 ### 00 — `pipeline_anatomy.ipynb` (static map)
 
-- **Goal:** the mental model before any run: 14 nodes, entry routing, the
+- **Goal:** the mental model before any run: 13 nodes, entry routing, the
   conditional-edge map, the 15-agent roster and which node each agent powers,
   the 7 doc classes and their specialists + extraction schemas.
 - **Content:** render the node/edge table from the LIVE graph object and
@@ -241,22 +241,9 @@ New `src/tests/test_notebook_suite.py`:
 
 1. Every notebook exists, has expected title/honesty cells, and its module
    imports network-free.
-2. Headless execution via `nbclient` with stored outputs regenerating
-   cleanly. Every planned notebook runs from the repo root; only the
-   notebooks in `CWD_NOTEBOOKS` (00, the canonical bootstrap, and 14, the
-   one that writes files) also run from `notebooks/` itself, and that run
-   fails if anything new appears under `notebooks/`. This is sound only
-   while the static guard holds: each notebook reads the working directory
-   exactly once, in the shared `ROOT = Path.cwd()` walk-up to
-   `pyproject.toml`, and no cell or `notebooks/*.py` lab module reads it
-   anywhere else (`Path.cwd`, `os.getcwd`, `chdir`, `os.curdir`, `%cd`) or
-   hands a cwd-relative string literal to a path constructor or filesystem
-   call (`Path("data/x")`, `open("x")`, `os.listdir("x")`). Anchor data
-   paths to `ROOT`. The guard is static and has limits: it allows a cwd read
-   inside an `assert` message (diagnostics only), and it cannot see a
-   relative path that arrives through a variable or another call. If a
-   notebook needs cwd-dependent behaviour the guard cannot see, add it to
-   `CWD_NOTEBOOKS`.
+2. Headless execution of every notebook via `nbclient` from a hostile cwd
+   (repo root AND `notebooks/` itself) with stored outputs regenerating
+   cleanly.
 3. `pipeline_lab` unit pins: band math matches `graph.routing` literals;
    sandbox restores env; step-log capture returns node names in graph order.
 4. No notebook cell text contains an API key pattern or performs

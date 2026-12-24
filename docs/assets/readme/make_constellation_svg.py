@@ -13,7 +13,7 @@ NODES = [
     ('eda',40,70,240,'mailroom-corpus-eda','EDA + centralized HF uploads','virtual member · no build','#38bdf8',False),
     ('hf',410,70,240,'HF Hub','mailroom-dataset · v9','external · pinned tag','#facc15',True),
     ('sandbox',210,260,240,'local-mailroom-sandbox','offline/local + Modal/vLLM GPU','testing harness','#a78bfa',False),
-    ('pipeline',650,260,240,'llm-mailroom','14-node LangGraph pipeline','FastAPI producer','#22c55e',False),
+    ('pipeline',650,260,240,'llm-mailroom','13-node LangGraph pipeline','FastAPI producer','#22c55e',False),
     ('dojo',435,470,240,'llm-dojo-scoring','ALL scoring engine + metrics','error analysis & interpretation','#f59e0b',False),
     ('langfuse',990,400,200,'Langfuse','external · trace store','','#f472b6',True),
     ('viz',980,150,240,'The-Mailroom','pixel-art visualizer','shared by pipeline + sandbox','#f472b6',False),

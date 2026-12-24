@@ -32,7 +32,7 @@ full verified command list, start with
 | Requirement | Version | Notes |
 | --- | --- | --- |
 | Python | 3.11+ | `pyproject.toml` `requires-python` |
-| Modal CLI | SDK 1.6.4 | **Default path**: GPU serving via `modal-vllm` (the `deploy` extra) |
+| Modal CLI | SDK 1.6.2 | **Default path**: GPU serving via `modal-vllm` (the `deploy` extra) |
 | Docker + Compose | latest | Langfuse tracing + the Jupyter image (optional providers) |
 | NVIDIA GPU (optional) | Any CUDA GPU | Only for the `vllm` compose profile / `vllm-local` |
 | Ollama (optional) | latest | Offline/CPU fallback (`--profile ollama`) |
@@ -56,13 +56,12 @@ cp config/.env.example .env          # edit as needed
 
 | Extra | Packages |
 | --- | --- |
-| `dev` | pytest, pytest-mock, pytest-cov, markdown-it-py, huggingface_hub, pyarrow (+ `[pipeline]`; the scoring vendored stack is in BASE deps) |
-| `notebooks` | jupyterlab, ipykernel |
+| `dev` | pytest, ruff, mypy |
+| `notebooks` | jupyter, ipykernel |
 | `hf` | huggingface_hub, pyarrow |
-| `deploy` | modal (SDK 1.6.4 pinned) |
-| `pipeline` | langchain-core, langchain-openai, langgraph, fastapi, sqlalchemy/aiosqlite, pdf stack (the family code ships vendored, not as an extra) |
-| `observability` | langfuse, braintrust, opentelemetry-sdk, opentelemetry-exporter-otlp-proto-http |
-| `decision` | pydantic-ai-slim[typesafe] (Decisions-API reviewer backend) |
+| `deploy` | modal (SDK 1.6.2 pinned) |
+| `pipeline` | llm-mailroom + llm-dojo-scoring |
+| `observability` | opentelemetry-sdk, opentelemetry-exporter-otlp-proto-http |
 
 ---
 
@@ -89,15 +88,14 @@ The sandbox reads `.env` from the repo root. Key groups:
 | `config/models.yaml` | OpenRouter→local model ID mapping |
 | `config/taxonomy.overlay.yaml` | Agent-level overrides (temperature, max_tokens) |
 | `config/components.yaml` | Agent enable/disable gates |
-| `config/mailroom.taxonomy.base.yaml` | Full pipeline taxonomy source (doc classes, agents, thresholds) |
-| `data/runtime/taxonomy.yaml` | The runtime taxonomy copy (generated at activation; gitignored) |
+| `config/taxonomy.yaml` | Full pipeline taxonomy (doc classes, agents, thresholds) |
 | `config/runs/*.yaml` | Job runner specs (`sandbox run`) |
 
 ### Switching profiles
 
 ```bash
 # Permanent (edit .env):
-SANDBOX_PROFILE=ollama          # offline opt-out; the default is openrouter
+SANDBOX_PROFILE=ollama          # offline opt-out; the default is modal-vllm
 
 # Per-command:
 sandbox eval sorter --local --profile modal-vllm
@@ -158,15 +156,13 @@ reference — every command, subcommand, argument and parser-required marker —
 | `sandbox agents list` | Show all pipeline agents and their current models |
 | `sandbox cutover --profile X --agent-model NAME=tag` | Override one agent's model |
 | `sandbox runbook show serve` | Default Modal vLLM path: deploy → point → verify → teardown |
-| `sandbox up` | Start compose services (default `openrouter`: Langfuse only) |
+| `sandbox up` | Start compose services (default `modal-vllm`: Langfuse only) |
 | `sandbox down` | Stop compose services |
-| `sandbox pull-models --profile ollama` | Pull required Ollama models (on explicitly selected `modal-vllm` it only prints the Modal prewarm command) |
+| `sandbox pull-models --profile ollama` | Pull required Ollama models (on the default `modal-vllm` it only prints the Modal prewarm command) |
 | `sandbox health` | Probe the active provider |
-| `sandbox doctor [--service modal] [--live] [--publish] [--json]` | Offline status of 15 tools/config surfaces; `--live` probes endpoints, `--publish` feeds the board strip |
+| `sandbox doctor [--service modal] [--live] [--publish] [--json]` | Offline status of 14 tools/config surfaces; `--live` probes endpoints, `--publish` feeds the board strip |
 | `sandbox fetch-deps` | Optional: refresh the TRACKED vendor snapshots (workspace mirror in the monorepo; reviewed refs in `_VENDOR_PINS` otherwise) |
 | `sandbox fetch-deps --visualizer` | Also clone The-Mailroom |
-| `sandbox subagents sync --harness project` | Project OpenCode profiles + Cursor stubs; `--check` verifies without writing |
-| `sandbox subagents preflight\|dispatch-check\|checkpoint` | Read-only checkout identity, offline dispatch contract, durable handoff record |
 
 ### Service commands
 
@@ -204,10 +200,6 @@ flags through `sandbox modal raw -- <args>`, `sandbox hf raw -- <args>`, or
 | `sandbox run list` | List all runs |
 | `sandbox experiment create\|review\|preflight\|launch\|report` | Paired experiments: design, review, initials-gated launch, report ([experiments.md](experiments.md)) |
 | `sandbox review list\|show\|resolve` | Human review of parked documents |
-| `sandbox api status [--offline]` | Pinned vs selected mailroom and Dojo, plus the running API's `/health` |
-| `sandbox api eval [--class C] [--sample N] [--submit]` | Upload fixtures to a running or deployed mailroom API and score the results with the Dojo (plans unless `--submit`) |
-| `sandbox api eval --mock [--class C] [--sample N]` | The same loop against the vendored API app in process, with the mock LLM and a temporary data dir: an offline wiring check, no spend |
-| `sandbox api eval --dataset-config <run.yaml> [--mock\|--submit]` | Score corpus documents instead of the fixtures. The YAML's `dataset:` block (a production slice works as is) is prepared as a run prepares it: pinned revision, seeded draw, `content_sha256` check, and the interim and near-gold overlays when the block turns them on (`interim_labels: true`, `near_gold_labels: true`), or the pinned staged production overlay instead of both (`staged_overlay: <version>`, [guide](staged-label-overlay.md)). The report's `dataset` key records the provenance |
 
 ### Prompt & metric commands
 
@@ -392,7 +384,7 @@ dataset:
   repo: Lucius-Morningstar/mailroom-dataset
   config: ground_truth
   split: test
-  revision: ed7576b676343e0b402ec5412cded301e629bdee   # pinned (v9.1 parquet rows, a superseded pin; new runs use FAMILY_HF_REVISION, Hub tag v9.3)
+  revision: ed7576b676343e0b402ec5412cded301e629bdee   # pinned (FAMILY_HF_DATA_REVISION, parquet rows of Hub tag v9.1)
   strata: {expected: [insurance_claim, contract]}
   limit: 50
   sample_seed: 42
@@ -411,7 +403,7 @@ trace:
 
 ### Run artifacts
 
-```text
+```
 data/runtime/runs/<run_id>/
 ├── spec.lock.json       # immutable preflight manifest
 ├── prompt.lock.json     # resolved prompts + sha256
@@ -445,7 +437,7 @@ logs and track spend — see [pretty-logging/mailroom-themed-logging.md](pretty-
 
 ## 9. Modal deployment
 
-This is the **explicit Modal GPU serving path**. The canonical, always-current script is
+This is the **default serving path**. The canonical, always-current script is
 [`sandbox runbook show serve`](runbooks/serving/modal-vllm.md) — generated from
 `config/runbooks/catalog.yaml`, so the pins below and the deploy code cannot
 drift apart.
@@ -488,9 +480,8 @@ export MODAL_WORKSPACE=<workspace>
 sandbox health --profile modal-vllm
 ```
 
-`openrouter` is the default experimental/deployment profile. Select
-`--profile modal-vllm` explicitly to probe a deployed GPU endpoint; existing
-run configurations keep their provider.
+`modal-vllm` is the default profile, so the `--profile` flag is optional; it is
+spelled out here to make the endpoint being probed explicit.
 
 ### Key knobs
 
@@ -533,7 +524,7 @@ export SANDBOX_TUNNEL_USER=jdoe
 sandbox tunnel --profile vllm-remote plan    # print SSH command
 sandbox tunnel --profile vllm-remote up      # forward → localhost:18000
 sandbox health  --profile vllm-remote
-sandbox eval sorter --local --profile vllm-remote  # evals hit the tunneled engine
+sandbox eval sorter --local                  # evals hit the tunneled engine
 sandbox tunnel  --profile vllm-remote down
 ```
 
@@ -606,8 +597,12 @@ API (latency, tokens, throughput, cost), and runs dojo pairwise comparisons.
 
 ### Experiment log
 
-Reports land in `reports/experiment_log.jsonl` (append-only JSONL); its
-markdown summary is regenerated on every append — no manual render step.
+Reports land in `reports/experiment_log.jsonl` (append-only JSONL). Regenerate
+the markdown:
+
+```bash
+python scripts/reporting/render_experiment_log.py
+```
 
 ---
 
@@ -622,7 +617,7 @@ markdown summary is regenerated on every append — no manual render step.
 | `deploy import error on from_local` | Stale Modal SDK | SDK 1.5.5 removed it; this repo uses `from_dict` |
 | `sandbox health` shows `json_object_ok: false` | Engine lacks structured output | Use a vLLM/Ollama version that supports `response_format` |
 | Compose won't start | Port conflict | Check `docker compose ps` for conflicting services |
-| `git ls-files` race in the hub's `sync_packages.py` | Fixed in DMR-028 | `patch_push` now extracts committed blobs only — fix lives in the Digital-Mailroom repo, not here |
+| `git ls-files` race in `sync_packages.py` | Fixed in DMR-028 | `patch_push` now extracts committed blobs only |
 | Tunnel port already in use | Existing tunnel | `sandbox tunnel down` first, or check `data/runtime/tunnel-*.pid` |
 | CHTC job died without a clear error | Debug run | `SANDBOX_DEBUG=1` in the `.sub` environment → `set -x` trace + `results/run.log` + a diagnostics dump (versions, masked env, vLLM log tail, DMR-053) |
 

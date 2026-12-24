@@ -6,6 +6,8 @@
 // Issues with no stage/* label AND no assignees land in "unassigned" (triage queue).
 "use strict";
 
+const crypto = require("node:crypto");
+
 const GITHUB_API = "https://api.github.com";
 const LANES = [
   { id: "unassigned",  title: "Unassigned",  label: "stage/unassigned" },
@@ -27,11 +29,10 @@ const ALLOWED_ORIGINS = new Set([
   "https://digital-mailroom-theta-lucius-projects-54efe0bb.vercel.app",
   "http://localhost:3000",
   "http://localhost:8787",
-  "null",
 ]);
 const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, X-Mailroom-Actor",
+  "Access-Control-Allow-Headers": "Content-Type, X-Mailroom-Actor, X-Board-Key",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -88,6 +89,29 @@ function repo() {
 function actor(req) {
   const raw = (req.headers["x-mailroom-actor"] || "").toString().trim();
   return raw ? raw.slice(0, 60) : "anonymous";
+}
+
+// ── Write access (DMR-121) ────────────────────────────────────────────
+// Reading the board is public. Writing uses the server's GitHub token, so it
+// needs the shared key in the BOARD_WRITE_KEY secret, sent as X-Board-Key.
+// With no key configured the board is read-only (fail closed). CORS is not an
+// access control: it only restrains browsers.
+function writeKey() {
+  return (process.env.BOARD_WRITE_KEY || "").trim();
+}
+
+function canWrite(req) {
+  const want = writeKey();
+  const got = (req.headers["x-board-key"] || "").toString().trim();
+  if (!want || !got) return false;
+  // Compare digests so length and content take the same time to reject.
+  const digest = (v) => crypto.createHash("sha256").update(v).digest();
+  return crypto.timingSafeEqual(digest(want), digest(got));
+}
+
+function requireWrite(req) {
+  if (!writeKey()) throw new HttpError(403, "this board is read-only");
+  if (!canWrite(req)) throw new HttpError(401, "write key required");
 }
 
 async function gh(path, { method = "GET", body, query, _attempt = 0 } = {}) {
@@ -348,6 +372,8 @@ async function listIssuesByCardId(cardId) {
 }
 
 module.exports = {
+  canWrite,
+  requireWrite,
   HttpError,
   RateLimitError,
   LANES,

@@ -10,6 +10,7 @@ const path = require("node:path");
 
 process.env.GITHUB_TOKEN = "test-token";
 process.env.MAILROOM_GITHUB_REPO = "LLM-Mailroom-Services/Digital-Mailroom";
+process.env.BOARD_WRITE_KEY = "test-write-key";
 
 const ghx = require("../lib/gh.js");
 const boardHandler = require("../api/board.js");
@@ -91,18 +92,23 @@ function jsonResponse(status, data) {
 }
 
 // ---- minimal req/res shims ---------------------------------------------
-function makeReq(method, url, body) {
+function makeReq(method, url, body, headers = {}) {
   const payload = body === undefined ? "" : JSON.stringify(body);
   const req = {
     method,
     url,
-    headers: { origin: "null", "content-type": "application/json", "x-mailroom-actor": "test" },
+    headers: { origin: "http://localhost:8787", "content-type": "application/json", "x-mailroom-actor": "test", "x-board-key": "test-write-key" },
     on(ev, cb) {
       if (ev === "data" && payload) cb(payload);
       if (ev === "end") cb();
       if (ev === "error") {}
     },
   };
+  // An undefined override removes the header (an anonymous client).
+  for (const [k, v] of Object.entries(headers)) {
+    if (v === undefined) delete req.headers[k];
+    else req.headers[k] = v;
+  }
   return req;
 }
 
@@ -373,6 +379,62 @@ function reset() {
     const wt = src.slice(src.indexOf("async function writeThrough"), src.indexOf("// ─── STATE MANAGEMENT"));
     assert.ok(!wt.includes("throw err"), "writeThrough must not rethrow after toast");
     assert.match(src, /writeThrough\(cardId, \{ archived: true[\s\S]*?\.catch\(\(\) => \{\}\)/, "archive must catch");
+  });
+
+  // ---- write key (DMR-121): the board is public, writes are not ----------
+  const WRITES = [
+    ["POST", boardHandler, "/api/board", { title: "x" }],
+    ["PATCH", cardHandler, "/api/board/DMR-001", { priority: "high" }],
+  ];
+  for (const [method, handler, url, body] of WRITES) {
+    for (const [who, key] of [["no key", undefined], ["a wrong key", "nope"], ["an empty key", ""], ["a prefix of the key", "test-write"]]) {
+      await check(`${method} with ${who} is refused 401 before any GitHub call`, async () => {
+        reset();
+        const res = await runHandler(handler, makeReq(method, url, body, { "x-board-key": key }));
+        assert.strictEqual(res.statusCode, 401, `expected 401 got ${res.statusCode} ${res._body}`);
+        assert.strictEqual(JSON.parse(res._body).error, "write key required");
+        assert.strictEqual(calls.length, 0, "a refused write must not reach GitHub");
+      });
+    }
+    await check(`${method} fails closed 403 when the server has no write key`, async () => {
+      reset();
+      const saved = process.env.BOARD_WRITE_KEY;
+      try {
+        for (const unset of [undefined, "", "   "]) {
+          if (unset === undefined) delete process.env.BOARD_WRITE_KEY;
+          else process.env.BOARD_WRITE_KEY = unset;
+          const res = await runHandler(handler, makeReq(method, url, body, { "x-board-key": unset || "" }));
+          assert.strictEqual(res.statusCode, 403, `expected 403 got ${res.statusCode} ${res._body}`);
+          assert.strictEqual(calls.length, 0, "a read-only board must not reach GitHub");
+        }
+      } finally {
+        process.env.BOARD_WRITE_KEY = saved;
+      }
+    });
+  }
+
+  await check("GET needs no key and reports canWrite only for a valid one", async () => {
+    for (const [key, want] of [[undefined, false], ["nope", false], ["test-write-key", true]]) {
+      reset();
+      const res = await runHandler(boardHandler, makeReq("GET", "/api/board", undefined, { "x-board-key": key }));
+      assert.strictEqual(res.statusCode, 200, res._body);
+      const data = JSON.parse(res._body);
+      assert.strictEqual(data.canWrite, want, `key=${key}`);
+      assert.ok(!res._body.includes("test-write-key"), "the key must never be echoed");
+    }
+  });
+
+  await check("a sandboxed page (Origin: null) gets no CORS grant", async () => {
+    reset();
+    const res = await runHandler(boardHandler, makeReq("GET", "/api/board", undefined, { origin: "null" }));
+    assert.strictEqual(res.statusCode, 200, res._body);
+    assert.strictEqual(res._headers["Access-Control-Allow-Origin"], undefined);
+  });
+
+  await check("CORS preflight allows the write-key header", async () => {
+    const res = await runHandler(boardHandler, makeReq("OPTIONS", "/api/board"));
+    assert.strictEqual(res.statusCode, 204);
+    assert.ok(res._headers["Access-Control-Allow-Headers"].split(/,\s*/).includes("X-Board-Key"));
   });
 
   console.log(`\n${passed} checks passed`);

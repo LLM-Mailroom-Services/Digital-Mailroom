@@ -25,8 +25,8 @@ Human contributors: start at `CONTRIBUTING.md`; security reports go through
 
 Most packages carry their own `AGENTS.md` with project-specific conventions —
 read it in the authoritative standalone checkout before changing package code.
-`packages/*` here are integration copies, never implementation sources.
 `llm-dojo-scoring` has no AGENTS.md; its README carries the conventions.
+`packages/*` here are integration copies, never implementation sources.
 
 **Pruned in DMR-079 (v0.8.0 = the last release containing them):**
 `llm-entity-extraction` and `llm-mailroom-graph` left the monorepo and survive
@@ -186,7 +186,7 @@ are on before you edit:
 **The six commands every agent must know:**
 
 ```bash
-python scripts/sync_packages.py status                          # drift report (five active packages; expect 5/5 in sync)
+python scripts/sync_packages.py status                          # drift report (five active packages; the sources may be ahead)
 python scripts/sync_packages.py pull --package <name> --squash # import committed standalone source
 python scripts/sync_vendor.py --check                         # verify generated vendor copies
 python scripts/sync_vendor.py                                   # refresh sandbox vendor snapshots (+ --check gate)
@@ -248,20 +248,22 @@ uv run pytest packages/local-mailroom-sandbox/tests
 uv run pytest packages/mailroom-corpus-eda/tests
 python3 -m unittest discover scripts/tests   # hub governance tooling (hermetic)
 (cd board-site && node tests/api.test.js)    # served-board API proxy
+(cd board-site && node tests/page.test.js)   # served-board page behavior
+(cd board-site && node tests/ignore-build.test.js)  # served-board deploy filter
 ```
 
-Governance tooling (hub board + labels; see README "GitHub governance
-tooling" for the full command list):
+Governance tooling (hub board + labels; `docs/wiki/Board-Governance.md`
+explains each one):
 
 ```bash
 python scripts/board_state.py status            # live board snapshot (--json for machines)
 python scripts/board_state.py check             # board invariants; exit 1 on structural errors
 python scripts/board_state.py sync-issues       # push board lane labels -> synced issues (--apply)
 python scripts/board_state.py pull-issues       # reverse-sync served-board lane moves back into TASKS.md (--apply)
-python scripts/github_labels.py audit           # label taxonomy drift (CI gate)
-python scripts/taxonomy_parity.py               # doc-class taxonomy drift (CI gate, HUB-019 §65A)
+python scripts/github_labels.py audit           # label taxonomy drift
+python scripts/taxonomy_parity.py               # doc-class taxonomy drift (HUB-019 §65A)
 python scripts/release_chain.py status          # hub release-chain snapshot (tags, sections, version)
-python scripts/release_chain.py check           # chain invariants; exit 1 on structural errors (CI gate)
+python scripts/release_chain.py check           # chain invariants; exit 1 on structural errors (CI gate on release tags)
 python scripts/release_chain.py cut X.Y.Z       # stamp [Unreleased] -> section + bump hub version (dry run; --apply writes)
 python scripts/release_notes.py X.Y.Z           # render the GitHub Release body from the changelog section + PRs + commits (template: .github/RELEASE_TEMPLATE.md)
 ./docs/wiki/sync-wiki.sh                        # push docs/wiki/ source to the GitHub wiki (--check for drift)
@@ -355,9 +357,9 @@ The board is computationally readable: `scripts/board_state.py` parses the
 live file (open table + archive) into JSON, validates the board's own laws
 (`check` — structural contradictions exit 1, hygiene drift is warned), and
 mirrors lane state onto GitHub issues and an optional Projects v2 board.
-Run `check` before closing any card that touches the board; the CI gate
-(`.github/workflows/board-governance.yml`) enforces it on every change to
-`governance/`, `scripts/`, or `.github/`.
+Run `check` before closing any card that touches the board.
+`.github/workflows/board-governance.yml` defines the same gates for CI but is
+currently switched off in the repository settings, so your local run is the gate.
 
 ### Served Kanban board (`board-site/`, Vercel)
 
@@ -400,6 +402,10 @@ the wiki page `docs/wiki/Served-Board.md` (mirror to
   snapshot. The canonical board stays `governance/TASKS.md` — `pull-issues`
   imports served-site moves back into TASKS.md, `sync-issues` pushes
   TASKS.md truth into the issues (labels + body sections).
+- **Read-only by default (DMR-121).** Every write (`POST`/`PATCH`) needs the
+  `X-Board-Key` header to match the `BOARD_WRITE_KEY` Vercel secret; with no
+  secret set, all writes return 403. In the browser, unlock with the
+  **🔒 Read-only** button.
 - **Write-back:** the UI PATCHes `/api/board/DMR-0NN` on every move/save;
   the proxy swaps the `stage/*` label (+ posts a dated "Board lane move"
   comment for the board mirror law), swaps `priority/*`, rewrites the body
@@ -408,7 +414,8 @@ the wiki page `docs/wiki/Served-Board.md` (mirror to
   aren't repo users).
 - **Config (Vercel env secrets):** `GITHUB_TOKEN` (or `MAILROOM_GH_TOKEN`)
   with repo `LLM-Mailroom-Services/Digital-Mailroom` Issues read/write;
-  `MAILROOM_GITHUB_REPO` to override. Never commit these.
+  `BOARD_WRITE_KEY` to unlock editing; `MAILROOM_GITHUB_REPO` to override.
+  Never commit these.
 - **Canonical board reconciliation:** TASKS.md stays the source of truth.
   After edits made on the served site (which write issues, not TASKS.md),
   run `python scripts/board_state.py pull-issues` — it reports issue-side
@@ -439,9 +446,7 @@ Dependabot patch/minor merges and `apply-feeder-resync-bundle.yml` is the
 historical one-shot behind `tools/feeder-resync/` (2026-09-27). No workflow runs any `packages/*` pytest suite,
 `scripts/tests`, or the board-site JS tests. Your local run IS the gate:
 quote the exact pass/skip/fail counts in the card's Evidence and the PR
-body. A green PR check list says nothing about the package suites. (Every
-PR to `main` also reads `BLOCKED` on a phantom required `ci` status context
-until DMR-080 is resolved — that is not a test failure.)
+body. A green PR check list says nothing about the package suites.
 
 ## Test discipline
 
@@ -567,6 +572,10 @@ hub are integration outputs, not standalone package implementation changes.
   caller; a GitHub Release is cut from the changelog section.
   `scripts/release_chain.py check` + the
   `release-governance.yml` gate enforce tag↔section parity and semver order.
+- **Keep imports small.** Import one package per pull request, and only its code,
+  configuration, prompts and the tests that run here. Experiment reports, run
+  records, label sets, dataset exports and other evidence stay in the standalone
+  repository; link to them instead.
 - Heavy assets (docs demos/screenshots, example PDFs, report archives) are
   pruned from this repo — keep them out; reference the upstream repos.
   EXCEPTION: the mailroom-corpus-eda EDA deliverables (`reports/figures/`,

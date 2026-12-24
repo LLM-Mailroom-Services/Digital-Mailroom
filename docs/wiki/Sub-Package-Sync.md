@@ -235,8 +235,6 @@ split. The cursor-based import does not depend on those trailers, but plain
 `Squashed 'packages/<name>/' changes from A..B` commit in main's history, and a
 squash-merge discards it, so the next pull starts from an older base and
 produces spurious conflicts (as happened with The-Mailroom on 2026-10-23).
-Main reads BLOCKED on the phantom `ci` check (DMR-080); `--admin` is the
-known workaround.
 
 **Step 6 — verify vendors after a llm-dojo-scoring, llm-mailroom or sandbox import.**
 The sandbox vendors the first two packages. A sandbox import can reintroduce

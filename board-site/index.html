@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DMR Dispatch Board — Digital-Mailroom Task Orchestration</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📋</text></svg>">
-    <meta name="description" content="Interactive Kanban task dispatch board for multi-agent orchestration — the standalone Digital-Mailroom board (DMR cards), cross-linked with the original mailroom-dev board.">
+    <meta name="description" content="Live task board for Digital Mailroom, a pipeline that sorts and reads incoming business documents. Every card is a GitHub issue.">
     <style>
         :root {
             --bg: #0b0e14;
@@ -348,6 +348,17 @@
         }
 
         /* ─── Stats Bar ─── */
+        .page-intro {
+            margin: 0;
+            padding: 8px 20px;
+            font-size: 13px;
+            line-height: 1.5;
+            color: var(--text-muted);
+        }
+
+        .page-intro strong { color: inherit; }
+        .page-intro a { color: var(--accent); }
+
         .stats-bar {
             display: flex;
             align-items: center;
@@ -1450,7 +1461,7 @@
         </a>
         <nav class="board-tabs" aria-label="Board switcher">
             <span class="board-tab active" aria-current="page" title="This board — Digital-Mailroom (DMR cards)">DMR Board</span>
-            <a class="board-tab" href="https://mailroom-dev.vercel.app" title="Original mailroom-dev monorepo board (HUB cards)">HUB Board ↗</a>
+            <a class="board-tab" href="https://mailroom-dev.vercel.app" title="The board of the original mailroom-dev repository">Earlier board ↗</a>
         </nav>
         <span class="sync-badge" id="syncBadge">● loading…</span>
         <span class="sync-badge" id="freshBadge" title="When the board last read the live GitHub issues">…</span>
@@ -1466,9 +1477,17 @@
             <button class="btn btn-icon" id="btnRefresh" title="Re-read the live board now (r)" aria-label="Refresh board now">⟳</button>
             <button class="btn btn-icon" id="btnExport" title="Export board data (JSON backup)" aria-label="Export board data">📥</button>
             <button class="btn btn-icon" id="btnImport" title="Load a JSON backup (session-local preview only)" aria-label="Import board data">📤</button>
-            <button class="btn btn-primary" id="btnNewCard" aria-label="Create new card">+ <span class="btn-text">New Card</span></button>
+            <button class="btn" id="btnWriteMode" type="button" aria-pressed="false">🔒 Read-only</button>
+            <button class="btn btn-primary" id="btnNewCard" style="display:none" aria-label="Create new card">+ <span class="btn-text">New Card</span></button>
         </div>
     </header>
+
+    <p class="page-intro">
+        The live task board for <strong>Digital Mailroom</strong>, a pipeline that sorts and reads incoming
+        business documents. Every card is a GitHub issue.
+        <a href="https://github.com/LLM-Mailroom-Services/Digital-Mailroom">Code</a> ·
+        <a href="https://exios66.github.io/resume/projects/digital-mailroom.html">Case study</a>
+    </p>
 
     <!-- ═══ STATS BAR ═══ -->
     <div class="stats-bar" id="statsBar" role="region" aria-label="Board statistics">
@@ -1478,7 +1497,7 @@
         <span class="stat-chip"><span class="dot" style="background:var(--orange)"></span> Needs Attention: <span class="count" id="statNeedsAttention">0</span></span>
         <span class="stat-chip"><span class="dot" style="background:var(--green)"></span> Done: <span class="count" id="statDone">0</span></span>
         <span class="stat-chip">📦 Total: <span class="count" id="statTotal">0</span></span>
-        <span class="stat-chip">📁 Archived: <span class="count" id="statArchived">0</span></span>
+        <span class="stat-chip">✅ Completed: <span class="count" id="statArchived">0</span></span>
         <span class="stat-chip">🔥 Critical: <span class="count" id="statCritical">0</span></span>
         <span class="stat-chip">👤 Agents: <span class="count" id="statAgents">5</span></span>
     </div>
@@ -1656,6 +1675,7 @@
             let state = {
                 cards: [],
                 loading: true,
+                canWrite: false,
                 offlineError: null,
                 lastSyncedAt: null,
                 generatedAt: null,
@@ -1694,6 +1714,7 @@
             const modalMeta = $('#modalMeta');
             const archivedHint = $('#archivedHint');
             const btnNewCard = $('#btnNewCard');
+            const btnWriteMode = $('#btnWriteMode');
             const btnExport = $('#btnExport');
             const btnImport = $('#btnImport');
             const btnStats = $('#btnStats');
@@ -1755,10 +1776,55 @@
             // ─── LIVE SOURCE: /api/board (GitHub issues) ───
             // The served board is issue-backed: cards always come from the
             // serverless proxy; localStorage only holds UI prefs + operator id.
+            // Reading is public; writing needs the maintainer key (lib/gh.js).
+            const WRITE_KEY_ITEM = 'mailroom-board-key';
+
+            function applyWriteMode() {
+                document.body.classList.toggle('read-only', !state.canWrite);
+                btnNewCard.style.display = state.canWrite ? '' : 'none';
+                btnImport.style.display = state.canWrite ? '' : 'none';
+                btnWriteMode.textContent = state.canWrite ? '🔓 Editing' : '🔒 Read-only';
+                btnWriteMode.title = state.canWrite
+                    ? 'Editing is on. Click to lock the board again'
+                    : 'You are viewing a read-only board. Maintainers: click to enter the write key';
+                btnWriteMode.setAttribute('aria-pressed', String(state.canWrite));
+            }
+
+            async function toggleWriteMode() {
+                if (state.canWrite) {
+                    // Lock first: this must work while the board is unreachable.
+                    localStorage.removeItem(WRITE_KEY_ITEM);
+                    state.canWrite = false;
+                    applyWriteMode();
+                    await refreshBoard();
+                    showToast('Board locked', 'info');
+                    return;
+                }
+                const key = (window.prompt('Maintainer write key:') || '').trim();
+                if (!key) return;
+                // A header value must be plain ASCII, or the browser refuses to send it.
+                if (!/^[\x21-\x7e]+$/.test(key)) {
+                    showToast('That key was not accepted', 'error');
+                    return;
+                }
+                localStorage.setItem(WRITE_KEY_ITEM, key);
+                const reached = await refreshBoard();
+                if (state.canWrite) {
+                    showToast('Editing unlocked', 'success');
+                } else if (!reached) {
+                    showToast('Could not reach the board to check the key. It will be tried again', 'info');
+                } else {
+                    localStorage.removeItem(WRITE_KEY_ITEM);
+                    showToast('That key was not accepted', 'error');
+                }
+            }
+
             function apiFetch(method, path, payload) {
                 const opts = { method, headers: { 'Content-Type': 'application/json' } };
                 const agent = localStorage.getItem('mailroom-board-agent');
                 if (agent) opts.headers['X-Mailroom-Actor'] = agent;
+                const key = localStorage.getItem(WRITE_KEY_ITEM);
+                if (key) opts.headers['X-Board-Key'] = key;
                 if (payload) opts.body = JSON.stringify(payload);
                 return fetch(path, opts).then(async (res) => {
                     const text = await res.text().catch(() => '');
@@ -1793,18 +1859,45 @@
                 el.className = 'sync-badge ' + (state || '');
             }
 
+            // Saves in flight per card: { count, overlapped, confirmed }.
+            // `confirmed` is the card as last known to be on the server.
+            const savesInFlight = new Map();
+            let saveEvents = 0; // goes up when a save starts and when it ends
+            let rereadAfterSaves = false;
+            let readsSent = 0;
+            let newestRead = 0; // the newest read whose answer has been used
+
+            /** Re-read the board. Resolves to false when the read failed. */
             async function refreshBoard() {
+                let reached = false;
+                const read = ++readsSent;
+                const savesBefore = saveEvents;
+                const keySent = localStorage.getItem(WRITE_KEY_ITEM);
                 setSyncBadge('syncing', '⟳ syncing…');
                 try {
                     const data = await apiFetch('GET', '/api/board');
-                    state.cards = data.cards || [];
+                    if (read < newestRead) return true; // a newer answer is already shown
+                    newestRead = read;
+                    // Access counts only for the key in use now, not one entered or
+                    // forgotten while this read was on its way.
+                    if (keySent === localStorage.getItem(WRITE_KEY_ITEM)) {
+                        state.canWrite = data.canWrite === true && !!keySent;
+                        applyWriteMode();
+                    }
+                    // A save that ran during this read makes its cards out of date:
+                    // keep what is shown and read again once no save is running.
+                    if (savesInFlight.size) rereadAfterSaves = true;
+                    else if (saveEvents !== savesBefore) return refreshBoard();
+                    else state.cards = data.cards || [];
                     state.offlineError = null;
                     state.loading = false;
                     state.lastSyncedAt = Date.now();
                     state.generatedAt = data.generatedAt || null;
                     state.repo = data.repo || null;
+                    reached = true;
                     setSyncBadge('live', `● LIVE · ${state.cards.length} cards`);
                 } catch (err) {
+                    if (read < newestRead) return true;
                     console.warn('board unreachable:', err);
                     if (err.rateLimited) {
                         state.offlineError = err.message || 'GitHub rate limited';
@@ -1845,6 +1938,7 @@
                 updateStats();
                 updateFilterUI();
                 updateTabTitle();
+                return reached;
             }
 
             function snapshotCard(card) {
@@ -1855,30 +1949,52 @@
                 };
             }
 
-            async function writeThrough(cardId, patch) {
-                const prev = snapshotCard(state.cards.find((c) => c.id === cardId));
+            function putCard(card) {
+                const idx = state.cards.findIndex((c) => c.id === card.id);
+                if (idx >= 0) state.cards[idx] = card;
+            }
+
+            async function writeThrough(cardId, patch, before) {
+                // `before` is the card as it was before the optimistic edit.
+                const prev = snapshotCard(before || state.cards.find((c) => c.id === cardId));
+                const saves = savesInFlight.get(cardId) || { count: 0, overlapped: false, confirmed: prev };
+                savesInFlight.set(cardId, saves);
+                saves.count += 1;
+                saveEvents += 1;
+                if (saves.count > 1) saves.overlapped = true;
+                let fresh = null;
+                let failure = null;
                 try {
-                    const fresh = await apiFetch('PATCH', '/api/board/' + encodeURIComponent(cardId), patch);
-                    if (fresh && fresh.id) {
-                        const idx = state.cards.findIndex((c) => c.id === cardId);
-                        if (idx >= 0) state.cards[idx] = Object.assign({}, state.cards[idx], fresh);
-                        else state.cards.push(fresh);
-                    }
-                    savePrefs();
-                    renderBoard();
-                    renderArchive();
-                    updateStats();
-                    updateTabTitle();
-                    showToast(`✅ ${cardId} saved to GitHub`, 'success');
-                    return fresh;
+                    fresh = await apiFetch('PATCH', '/api/board/' + encodeURIComponent(cardId), patch);
                 } catch (err) {
-                    if (prev) {
-                        const idx = state.cards.findIndex((c) => c.id === prev.id);
-                        if (idx >= 0) state.cards[idx] = prev;
-                    }
-                    renderBoard();
-                    showToast(`❌ ${cardId} save failed: ${err.message}`, 'error');
+                    failure = err;
                 }
+                saves.count -= 1;
+                saveEvents += 1;
+                const last = saves.count === 0;
+                if (last) savesInFlight.delete(cardId);
+                if (fresh && fresh.id) {
+                    saves.confirmed = Object.assign({}, saves.confirmed, fresh);
+                    const idx = state.cards.findIndex((c) => c.id === cardId);
+                    if (idx < 0) state.cards.push(fresh);
+                    else if (last) state.cards[idx] = Object.assign({}, state.cards[idx], fresh);
+                } else if (failure && last && saves.confirmed) {
+                    putCard(saves.confirmed);
+                }
+                savePrefs();
+                renderBoard();
+                renderArchive();
+                updateStats();
+                updateTabTitle();
+                if (failure) showToast(`❌ ${cardId} save failed: ${failure.message}`, 'error');
+                else showToast(`✅ ${cardId} saved to GitHub`, 'success');
+                // Overlapping saves can land in any order: read back what the server kept.
+                if (last && saves.overlapped) rereadAfterSaves = true;
+                if (rereadAfterSaves && !savesInFlight.size) {
+                    rereadAfterSaves = false;
+                    await refreshBoard();
+                }
+                return failure ? undefined : fresh;
             }
 
             // ─── STATE MANAGEMENT ───
@@ -2147,9 +2263,9 @@
                         ` : ''}
                         ${cards.map((card) => createCardElement(card).outerHTML).join('')}
                     </div>
-                    <div class="lane-footer">
+                    ${state.canWrite ? `<div class="lane-footer">
                         <button class="add-card-btn" data-add-card="${lane.id}">+ Add card to ${lane.title}</button>
-                    </div>
+                    </div>` : ''}
                 `;
 
                 // Attach event listeners after DOM insertion
@@ -2193,7 +2309,7 @@
                 const pri = safePriority(card.priority);
                 el.className = `card priority-${pri}${laneClass}`;
                 el.dataset.cardId = card.id;
-                el.draggable = true;
+                el.draggable = state.canWrite;
                 el.setAttribute('role', 'button');
                 el.setAttribute('tabindex', '0');
                 el.setAttribute('aria-label', `${card.id}: ${card.title}`);
@@ -2218,7 +2334,7 @@
                 const staleClass = (ageDays !== null && ageDays > 7 && card.lane !== 'done') ? ' stale' : '';
                 const ageHtml = ageLabel(card.date) ? `<span class="card-age${staleClass}">${ageLabel(card.date)}</span>` : '';
                 const ghLink = card.htmlUrl
-                    ? `<a class="card-gh-link" href="${escapeAttr(card.htmlUrl)}" target="_blank" rel="noopener noreferrer" title="Open issue #${card.issueNumber} on GitHub" data-gh-link>↗</a>`
+                    ? `<a class="card-gh-link" href="${escapeAttr(card.htmlUrl)}" target="_blank" rel="noopener noreferrer" title="Open issue #${escapeAttr(card.issueNumber)} on GitHub" data-gh-link>↗</a>`
                     : '';
 
                 el.innerHTML = `
@@ -2239,12 +2355,12 @@
                         </span>
                     </div>
                     ${card.evidence ? `<div class="card-evidence card-md ${state.textExpanded.has(card.id + ':ev') ? 'expanded' : 'clamped'}"><strong>📎</strong> ${window.mdToHtml(card.evidence)}</div>${card.evidence.length > 100 ? `<button class="card-text-toggle" data-card-action="text-toggle" data-text-target="ev" type="button">${state.textExpanded.has(card.id + ':ev') ? '⋯ less' : '⋯ more'}</button>` : ''}` : ''}
-                    <div class="card-actions">
+                    ${state.canWrite ? `<div class="card-actions">
                         ${canMovePrev ? `<button class="card-action-btn move-btn" data-card-action="move-prev" title="Move to ${prevTitle}">◀</button>` : ''}
                         ${canMoveNext ? `<button class="card-action-btn move-btn" data-card-action="move-next" title="Move to ${nextTitle}">▶</button>` : ''}
                         <button class="card-action-btn" data-card-action="edit" title="Edit card">✏️</button>
                         <button class="card-action-btn" data-card-action="archive" title="Archive card">📦</button>
-                    </div>
+                    </div>` : ''}
                 `;
 
                 return el;
@@ -2435,10 +2551,12 @@
 
             // ─── ACTIONS ───
             function moveCard(cardId, newLane) {
+                if (!state.canWrite) return;
                 const card = getCardById(cardId);
                 if (!card) return;
                 const oldLane = card.lane;
                 if (oldLane === newLane) return;
+                const before = snapshotCard(card);
 
                 card.lane = newLane;
                 renderBoard();
@@ -2447,14 +2565,16 @@
                 updateTabTitle();
                 ensureAgent();
                 const patch = { lane: newLane, priority: card.priority };
-                writeThrough(cardId, patch).then(() => {
-                    showToast(`✅ ${card.id} moved to ${LANES.find(l => l.id === newLane)?.title}`, 'success');
+                writeThrough(cardId, patch, before).then((fresh) => {
+                    if (fresh) showToast(`✅ ${card.id} moved to ${LANES.find(l => l.id === newLane)?.title}`, 'success');
                 }).catch(() => {});
             }
 
             function archiveCard(cardId) {
+                if (!state.canWrite) return;
                 const card = getCardById(cardId);
                 if (!card) return;
+                const before = snapshotCard(card);
                 card.archived = true;
                 card.lane = 'done';
                 renderBoard();
@@ -2462,12 +2582,14 @@
                 updateStats();
                 updateTabTitle();
                 ensureAgent();
-                writeThrough(cardId, { archived: true, lane: 'done' }).catch(() => {});
+                writeThrough(cardId, { archived: true, lane: 'done' }, before).catch(() => {});
             }
 
             function unarchiveCard(cardId) {
+                if (!state.canWrite) return;
                 const card = getCardById(cardId);
                 if (!card) return;
+                const before = snapshotCard(card);
                 card.archived = false;
                 card.lane = 'unassigned';
                 renderBoard();
@@ -2475,7 +2597,7 @@
                 updateStats();
                 updateTabTitle();
                 ensureAgent();
-                writeThrough(cardId, { archived: false, lane: 'unassigned' }).catch(() => {});
+                writeThrough(cardId, { archived: false, lane: 'unassigned' }, before).catch(() => {});
             }
 
             function deleteCard(cardId) {
@@ -2491,24 +2613,30 @@
                 showToast(`❌ ${card.id} is archived — reopen via Restore`, 'error');
             }
 
-            function saveCard(cardData) {
-                const existing = getCardById(cardData.id);
+            // `editingId` is the card the modal was opened on, or null for a new one.
+            // It decides between update and create: the card can be missing from
+            // state.cards when a background refresh failed while the modal was open.
+            function saveCard(cardData, editingId = null) {
+                if (!state.canWrite) return;
                 ensureAgent();
-                if (existing) {
-                    Object.assign(existing, cardData);
+                if (editingId) {
+                    const cardId = editingId;
+                    const existing = getCardById(cardId);
+                    const before = snapshotCard(existing);
+                    if (existing) Object.assign(existing, cardData, { id: cardId });
                     renderBoard();
                     renderArchive();
                     updateStats();
                     updateTabTitle();
                     closeModal();
-                    writeThrough(cardData.id, {
+                    writeThrough(cardId, {
                         title: cardData.title,
                         desc: cardData.desc,
                         lane: cardData.lane,
                         priority: cardData.priority,
                         agents: cardData.agents,
                         evidence: cardData.evidence,
-                    }).catch(() => {});
+                    }, before).catch(() => {});
                 } else {
                     // New card -> create a GitHub issue; server assigns DMR-0NN.
                     const tmp = tmpNewCardId || cardData.id;
@@ -2585,7 +2713,7 @@
 
             function openEditModal(card) {
                 state.editingCardId = card.id;
-                modalTitle.textContent = `✏️ Edit ${card.id}`;
+                modalTitle.textContent = state.canWrite ? `✏️ Edit ${card.id}` : card.id;
                 formId.value = card.id;
                 formId.readOnly = true;
                 formTitle.value = card.title || '';
@@ -2599,7 +2727,7 @@
                 formEvidence.value = card.evidence || '';
                 formDate.value = card.date || new Date().toISOString().split('T')[0];
                 const meta = [];
-                if (card.htmlUrl) meta.push(`<a href="${escapeAttr(card.htmlUrl)}" target="_blank" rel="noopener noreferrer">#${card.issueNumber} ↗</a>`);
+                if (card.htmlUrl) meta.push(`<a href="${escapeAttr(card.htmlUrl)}" target="_blank" rel="noopener noreferrer">#${escapeAttr(card.issueNumber)} ↗</a>`);
                 if (card.createdAt || card.updatedAt) {
                     const fmt = (t) => (t ? new Date(t).toISOString().slice(0, 16).replace('T', ' ') : '?');
                     meta.push(`created ${fmt(card.createdAt)} · updated ${fmt(card.updatedAt)}`);
@@ -2613,8 +2741,21 @@
                     modalRestore.style.display = 'none';
                     archivedHint.style.display = 'none';
                 }
+                setModalWritable(state.canWrite);
                 modalOverlay.classList.add('open');
-                formTitle.focus();
+                (state.canWrite ? formTitle : modalClose).focus();
+            }
+
+            // Visitors can open a card to read it in full; nothing is editable.
+            function setModalWritable(writable) {
+                modalOverlay.querySelectorAll('input, textarea, select').forEach((f) => { f.disabled = !writable; });
+                modalSave.style.display = writable ? '' : 'none';
+                modalCancel.textContent = writable ? 'Cancel' : 'Close';
+                if (!writable) {
+                    modalDelete.style.display = 'none';
+                    modalRestore.style.display = 'none';
+                    archivedHint.style.display = 'none';
+                }
             }
 
             let tmpNewCardId = null;
@@ -2636,6 +2777,7 @@
             }
 
             function openNewCardModal(laneId) {
+                if (!state.canWrite) return;
                 state.editingCardId = null;
                 const newId = getNextCardId();
                 tmpNewCardId = newId;
@@ -2653,6 +2795,7 @@
                 modalDelete.style.display = 'none';
                 modalRestore.style.display = 'none';
                 archivedHint.style.display = 'none';
+                setModalWritable(true);
                 modalOverlay.classList.add('open');
                 formTitle.focus();
             }
@@ -2679,7 +2822,7 @@
                     showToast('❌ Card ID and Title are required', 'error');
                     return;
                 }
-                saveCard(cardData);
+                saveCard(cardData, state.editingCardId);
             }
 
             // ─── TOASTS ───
@@ -2849,6 +2992,7 @@
                 });
 
 btnNewCard.addEventListener('click', () => openNewCardModal('unassigned'));
+btnWriteMode.addEventListener('click', toggleWriteMode);
 
 const btnRefresh = $('#btnRefresh');
 if (btnRefresh) btnRefresh.addEventListener('click', () => refreshBoard());

@@ -21,8 +21,32 @@ and is recorded there, not here.
 
 ## [Unreleased]
 
+### Added
+
+- DMR-121: `docs/RESULTS.md`: what has been measured, how far to trust it, and
+  what has not worked, with a link to the source report for every figure.
+- DMR-121: `.github/PULL_REQUEST_TEMPLATE.md`. GitHub never loaded the earlier
+  YAML form.
+
+### Changed
+
+- DMR-121: the README is rewritten for readers outside the project, and the
+  architecture page describes the 14 nodes and their real routes. Versions,
+  pins and gate descriptions are corrected across the wiki, `AGENTS.md` and
+  `CONTRIBUTING.md`.
+- DMR-121: package imports are now code-only, one package per pull request.
+  Reports, run records and label sets stay in the source repositories.
+- DMR-121: the served board is read-only until a write key is entered. Set
+  `BOARD_WRITE_KEY` in the Vercel project to edit from the site.
+
 ### Fixed
 
+- DMR-121: changelog footer links compared each version with the next one.
+  `release_chain.py cut` now links a version to its own changes.
+- DMR-121: a card move that fails to save on the served board is rolled back,
+  and a deploy is no longer skipped when the base commit is missing.
+- DMR-121: two hub test modules now load the hub's `board_state` when run inside
+  the workspace virtualenv, where llm-mailroom's `scripts` package hid it.
 - DMR-118: keep feeder CI out of hub imports. Feeder `.github/workflows/` and
   `.github/dependabot.yml` gate their standalone repositories only and never ran
   from `packages/*/.github/`. `scripts/sync_packages.py` now strips them on every
@@ -1181,19 +1205,14 @@ agent-mailroom v0.2.0, local-mailroom-sandbox v0.1.0.
   (HUB-004, HUB-018); stale pins/counts swept (HUB-010/016/018).
 
 [Unreleased]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.10.0...HEAD
-[0.24.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.24.0...v0.10.0
-[0.8.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.8.0...v0.9.0
-[0.7.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.7.0...v0.8.0
-[0.6.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.6.0...v0.7.0
-[0.5.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.5.0...v0.6.0
-[0.4.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.4.0...v0.5.0
-[0.3.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.3.0...v0.4.0
-[0.2.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.2.0...v0.3.0
-[0.1.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.1.0...v0.2.0
-[0.5.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/releases/tag/v0.5.0
-[0.6.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/releases/tag/v0.6.0
-[0.7.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/releases/tag/v0.7.0
-[0.8.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/releases/tag/v0.8.0
-[0.9.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/releases/tag/v0.9.0
-[0.9.1]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/releases/tag/v0.9.1
-[0.10.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/releases/tag/v0.10.0
+[0.10.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.9.1...v0.10.0
+[0.9.1]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.9.0...v0.9.1
+[0.9.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/LLM-Mailroom-Services/Digital-Mailroom/releases/tag/v0.1.0

@@ -23,21 +23,37 @@ cd "$root"
 
 diff_board_site() {
   local base="$1" head="$2"
+  git cat-file -e "$base^{commit}" 2>/dev/null \
+    || git fetch --quiet --depth=1 origin "$base" 2>/dev/null || true
   git diff --name-only "$base" "$head" -- board-site/
+}
+
+# Vercel clones shallowly, so the previous deployment can be missing from the
+# checkout. A diff we cannot compute means "build", never "skip".
+changed=()
+collect() {
+  local out
+  out=$(diff_board_site "$1" "$2") || { echo "cannot diff $1..$2: building" >&2; exit 1; }
+  if [[ -n "$out" ]]; then mapfile -t changed <<<"$out"; fi
 }
 
 prev="${VERCEL_GIT_PREVIOUS_SHA:-}"
 curr="${VERCEL_GIT_COMMIT_SHA:-}"
 
+# Redeploying the live commit is how a changed secret takes effect: always build.
+if [[ -n "$prev" && "$prev" == "$curr" ]]; then
+  exit 1
+fi
+
 if [[ -n "$prev" && -n "$curr" ]]; then
-  mapfile -t changed < <(diff_board_site "$prev" "$curr")
+  collect "$prev" "$curr"
 elif git rev-parse --verify HEAD^ >/dev/null 2>&1; then
-  mapfile -t changed < <(diff_board_site HEAD^ HEAD)
+  collect HEAD^ HEAD
 else
   git fetch --depth=1 origin main 2>/dev/null || true
   if git rev-parse --verify origin/main >/dev/null 2>&1; then
     base=$(git merge-base HEAD origin/main 2>/dev/null || echo origin/main)
-    mapfile -t changed < <(diff_board_site "$base" HEAD)
+    collect "$base" HEAD
   else
     exit 0
   fi

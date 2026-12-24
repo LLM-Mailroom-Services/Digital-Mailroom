@@ -6,9 +6,8 @@ to never run a 5-minute full suite for a one-line docs change, and never
 skip the cross-package suite for a change that touches two packages.
 
 Source of truth for the package list: `AGENTS.md` ("Per-package test
-suites"). Test counts below were re-measured 2026-10-23 on the five-core
-workspace (after #162/#167), with plain runs (no `--cov`). Wall times are
-measured wall-clock on a shared `.venv`, ±20% depending on machine load.
+suites"). Counts were measured on 2026-12-24 with four workers (`-n 4`) on a
+four-core machine. Without `-n 4` the same tests take up to about four times as long.
 
 ## Four tiers
 
@@ -16,8 +15,8 @@ measured wall-clock on a shared `.venv`, ±20% depending on machine load.
 | --- | --- | --- | --- |
 | **1 — surgical** | The single test file/module touched by a change | seconds | Every edit, before committing |
 | **2 — package unit** | The full test suite of the one changed package | seconds–minutes | Every non-trivial change to a package |
-| **3 — cross-package** | The suites of every package a change touches, plus any package that imports the changed surface | 1–6 min | Cross-package refactors, shared-catalog changes (taxonomy, vendor, dojo), version bumps |
-| **4 — full + governance** | All 5 core package suites + `scripts/tests` + board-site JS + the governance gates | ~7 min + gates | Release cuts, CI gate verification, end-of-sprint sweeps |
+| **3 — cross-package** | The suites of every package a change touches, plus any package that imports the changed surface | 1–15 min | Cross-package refactors, shared-catalog changes (taxonomy, vendor, dojo), version bumps |
+| **4 — full + governance** | All 5 core package suites + `scripts/tests` + board-site JS + the governance gates | ~14 min + gates | Release cuts, CI gate verification, end-of-sprint sweeps |
 
 ## Per-package commands (measured)
 
@@ -27,25 +26,31 @@ invocation**.
 
 | Package | Command | Tests | Wall time |
 | --- | --- | --- | --- |
-| llm-dojo-scoring | `uv run pytest packages/llm-dojo-scoring/tests -q` | 1936 pass / 5 skip | ~36 s |
-| llm-mailroom | `uv run pytest packages/llm-mailroom/src/tests -q` | 2173 pass / 37 skip | ~3:35 |
-| local-mailroom-sandbox | `uv run pytest packages/local-mailroom-sandbox/tests -q` | 1514 pass / 12 skip | ~1:45 |
-| The-Mailroom | `uv run pytest packages/The-Mailroom/tests -q` | 506 pass / 2 skip | ~22 s |
-| mailroom-corpus-eda | `uv run pytest packages/mailroom-corpus-eda/tests -q` | 337 pass / 19 skip | ~10 s |
-| hub governance tooling | `python3 -m unittest discover scripts/tests` | 80 pass | ~33 s |
-| board-site API | `(cd board-site && node tests/api.test.js)` | 23 checks | <1 s |
+| llm-dojo-scoring | `uv run pytest packages/llm-dojo-scoring/tests -q` | 4447 pass / 2 skip | ~25 s |
+| llm-mailroom | `uv run pytest packages/llm-mailroom/src/tests -q` | 4417 pass / 38 skip | ~2:20 |
+| local-mailroom-sandbox | `(cd packages/local-mailroom-sandbox && SANDBOX_ALLOW_FOREIGN_CHECKOUT=1 uv run pytest tests -q)` | 8029 pass / 32 skip / 2 known failures | ~9:30 |
+| The-Mailroom | `uv run pytest packages/The-Mailroom/tests -q` | 643 pass / 3 skip | ~10 s |
+| mailroom-corpus-eda | `uv run pytest packages/mailroom-corpus-eda/tests -q` | 1188 pass / 78 skip | ~1:30 |
+| hub governance tooling | `python3 -m unittest discover scripts/tests` | 131 pass | ~30 s |
+| board-site API | `(cd board-site && node tests/api.test.js)` | 36 checks | <1 s |
+| board-site deploy filter | `(cd board-site && node tests/ignore-build.test.js)` | 4 checks | <1 s |
 
-All five core suites were green on 2026-10-23 after DMR-098. Before it, The-Mailroom
-carried 38 failures (37 `AttributeError: 'PipelineRun' object has no attribute
-'intake_bert'` plus one trace-cache test): the BERT lane panels existed only in
-the hub copy, so importing the standalone dropped the model field. They are now
-source-owned (`Exios66/The-Mailroom#44`) and imported. The sandbox's
-`test_modernbert_feeder_resolves_sibling` depended on a `mailroom-ml` checkout in
-the maintainer's home directory; it was replaced by hermetic `tmp_path` fakes
-(`Exios66/local-mailroom-sandbox#160`). Skips: llm-mailroom's
-`docs/examples/samples/manifest.csv` skips and corpus-eda's `data/parquet`
-snapshot skips mean the real-sample / real-corpus tests do not run in a fresh
-checkout.
+The sandbox suite must run from its own folder: its tests open files relative
+to it, and its preflight expects the git root to be that folder unless
+`SANDBOX_ALLOW_FOREIGN_CHECKOUT=1` is set.
+
+**Known failures.** Two sandbox tests fail in this workspace,
+`test_lazy_release_with_broken_required_export_falls_back` and
+`test_lazy_release_missing_a_required_name_falls_back` in
+`tests/test_dojo_source.py`. They fake an installed dojo, and the real one is
+already installed here. The same two fail in a copy of the standalone source run
+with this environment, so the fix belongs there (DMR-122). `tests/test_job_trace_pack.py`
+also fails inside a Claude Code shell, because it reads the `CLAUDECODE` variable;
+run it with `env -u CLAUDECODE`.
+
+Skips: llm-mailroom's `docs/examples/samples/manifest.csv` skips and
+corpus-eda's `data/parquet` skips mean the real-sample and real-corpus tests do
+not run in a fresh checkout.
 
 **No CI workflow runs any of these suites** — the local run is the gate.
 
@@ -68,7 +73,8 @@ sync manifest onto current main; reconcile those contracts explicitly.
 
 
 
-> llm-mailroom is the long pole (~3.5 min). Its sub-suites can be targeted for
+> The sandbox and llm-mailroom are the long poles. Add `-n 4` to run on four
+> workers. llm-mailroom sub-suites can be targeted for
 > faster surgical feedback: `src/tests/test_observability.py`,
 > `src/tests/test_agents/`, `src/tests/test_doc_inventories.py`, etc.
 
@@ -80,21 +86,21 @@ sync manifest onto current main; reconcile those contracts explicitly.
 | Single-function fix in one package | **2** | That package's full suite |
 | New test file | **1** | The new file itself + the package it tests |
 | Prompt/template text change (prompts.py, `*.docclass.md`, docclass_prompts.py) | **3** | llm-dojo-scoring + The-Mailroom (both carry prompt surfaces) + llm-mailroom if `doc_inventories`/guards are affected |
-| Taxonomy/catalog change (corpus.py, sorter_agent.py, taxonomy.yaml, `taxonomy_parity.py`) | **3** | llm-dojo-scoring + llm-mailroom + The-Mailroom + **`python scripts/taxonomy_parity.py`** (CI gate) |
+| Taxonomy/catalog change (corpus.py, sorter_agent.py, taxonomy.yaml, `taxonomy_parity.py`) | **3** | llm-dojo-scoring + llm-mailroom + The-Mailroom + **`python scripts/taxonomy_parity.py`** |
 | Shared-package change (llm-dojo-scoring, vendor/ snapshots) | **3** | The changed package + every dependant (llm-mailroom, sandbox) + sandbox `test_vendor_drift.py` |
 | Version bump / pin change | **3** | All packages referencing the pin + `docs/wiki/Releases.md` + `release_chain.py check` |
-| Board/tooling change (scripts/, board-site/) | **2–3** | `scripts/board_state.py check`, `board-site/tests/api.test.js`, relevant script tests |
+| Board/tooling change (scripts/, board-site/) | **2–3** | `scripts/board_state.py check`, `board-site/tests/*.test.js`, relevant script tests |
 | Multi-package refactor | **3** | Every touched package's full suite |
 | Release cut / sprint sweep | **4** | All 5 core package suites + `scripts/tests` + board-site JS + all governance gates below |
 
 ## Governance gates (always run on governance/tooling changes and at tier 4)
 
 ```bash
-python scripts/board_state.py check          # board invariants; 0 errors/0 warnings expected
-python scripts/github_labels.py audit        # label taxonomy (CI gate)
+python scripts/board_state.py check          # board invariants; 0 errors expected
+python scripts/github_labels.py audit        # label taxonomy
 python scripts/audit_references.py           # no stale Exios66/mailroom-dev references
-python scripts/taxonomy_parity.py            # doc-class + subclass taxonomy (CI gate)
-python scripts/release_chain.py check        # hub release-chain invariants (CI gate)
+python scripts/taxonomy_parity.py            # doc-class + subclass taxonomy 
+python scripts/release_chain.py check        # hub release-chain invariants 
 ```
 
 ## Notes
@@ -108,8 +114,8 @@ python scripts/release_chain.py check        # hub release-chain invariants (CI 
   and runtime socket guards enabled.
 - **Vendor drift:** if you touch `packages/llm-mailroom` or
   `packages/llm-dojo-scoring`, the sandbox vendor tree MUST be refreshed in
-  the same commit (`cd packages/local-mailroom-sandbox && python
-  scripts/sync_vendor.py`) or `test_vendor_drift.py` fails.
+  the same commit (`python
+  scripts/sync_vendor.py` from the repo root) or `test_vendor_drift.py` fails.
 - **Cross-repo:** the standalone `LLM-Mailroom-Services/eval-environment`
   repo (144 tests) has its own gate; run `uv run pytest` there after a dojo
   change that alters its wiring.

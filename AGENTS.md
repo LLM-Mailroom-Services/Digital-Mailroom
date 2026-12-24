@@ -23,10 +23,9 @@ Human contributors: start at `CONTRIBUTING.md`; security reports go through
 `SECURITY.md`; snags and jargon live in the wiki pages `Troubleshooting` and
 `Glossary` (`docs/wiki/`).
 
-Most packages carry their own `AGENTS.md` with project-specific conventions —
+Every package carries its own `AGENTS.md` with project-specific conventions —
 read it in the authoritative standalone checkout before changing package code.
 `packages/*` here are integration copies, never implementation sources.
-`llm-dojo-scoring` has no AGENTS.md; its README carries the conventions.
 
 **Pruned in DMR-079 (v0.8.0 = the last release containing them):**
 `llm-entity-extraction` and `llm-mailroom-graph` left the monorepo and survive
@@ -186,13 +185,20 @@ are on before you edit:
 **The six commands every agent must know:**
 
 ```bash
-python scripts/sync_packages.py status                          # drift report (five active packages; expect 5/5 in sync)
+python scripts/sync_packages.py status                          # drift report (five active packages; llm-mailroom may read "behind", see below)
 python scripts/sync_packages.py pull --package <name> --squash # import committed standalone source
 python scripts/sync_vendor.py --check                         # verify generated vendor copies
 python scripts/sync_vendor.py                                   # refresh sandbox vendor snapshots (+ --check gate)
 python scripts/release_chain.py cut X.Y.Z --apply               # prepare a hub release (dry run without --apply)
 python scripts/release_notes.py X.Y.Z                           # render the GitHub Release body
 ```
+
+**llm-mailroom follows the sandbox, not its own `main` (DMR-119).** The sandbox's
+hotfixes are tied to the exact llm-mailroom source it vendors, and they switch
+off when that source changes. Import a newer llm-mailroom only together with a
+sandbox release that vendors it, then check that
+`OBSERVABILITY_PROVIDER=none uv run sandbox -q pilot --mock` prints no
+`not applied` lines. `sync_vendor.py --check` alone does not catch this.
 
 **Two release paths — never conflate them:**
 
@@ -244,24 +250,25 @@ Per-package test suites (one package per invocation — see Test discipline):
 uv run pytest packages/llm-dojo-scoring/tests
 uv run pytest packages/llm-mailroom/src/tests
 uv run pytest packages/The-Mailroom/tests
-uv run pytest packages/local-mailroom-sandbox/tests
+(cd packages/local-mailroom-sandbox && SANDBOX_ALLOW_FOREIGN_CHECKOUT=1 uv run pytest tests)  # reads files relative to its own folder
 uv run pytest packages/mailroom-corpus-eda/tests
 python3 -m unittest discover scripts/tests   # hub governance tooling (hermetic)
 (cd board-site && node tests/api.test.js)    # served-board API proxy
+(cd board-site && node tests/ignore-build.test.js)  # served-board deploy filter
 ```
 
-Governance tooling (hub board + labels; see README "GitHub governance
-tooling" for the full command list):
+Governance tooling (hub board + labels; `docs/wiki/Board-Governance.md`
+explains each one):
 
 ```bash
 python scripts/board_state.py status            # live board snapshot (--json for machines)
 python scripts/board_state.py check             # board invariants; exit 1 on structural errors
 python scripts/board_state.py sync-issues       # push board lane labels -> synced issues (--apply)
 python scripts/board_state.py pull-issues       # reverse-sync served-board lane moves back into TASKS.md (--apply)
-python scripts/github_labels.py audit           # label taxonomy drift (CI gate)
-python scripts/taxonomy_parity.py               # doc-class taxonomy drift (CI gate, HUB-019 §65A)
+python scripts/github_labels.py audit           # label taxonomy drift
+python scripts/taxonomy_parity.py               # doc-class taxonomy drift (HUB-019 §65A)
 python scripts/release_chain.py status          # hub release-chain snapshot (tags, sections, version)
-python scripts/release_chain.py check           # chain invariants; exit 1 on structural errors (CI gate)
+python scripts/release_chain.py check           # chain invariants; exit 1 on structural errors (CI gate on release tags)
 python scripts/release_chain.py cut X.Y.Z       # stamp [Unreleased] -> section + bump hub version (dry run; --apply writes)
 python scripts/release_notes.py X.Y.Z           # render the GitHub Release body from the changelog section + PRs + commits (template: .github/RELEASE_TEMPLATE.md)
 ./docs/wiki/sync-wiki.sh                        # push docs/wiki/ source to the GitHub wiki (--check for drift)
@@ -271,11 +278,10 @@ python scripts/release_notes.py X.Y.Z           # render the GitHub Release body
 
 The `mailroom-dataset` dataset family (canonical id
 `Lucius-Morningstar/mailroom-dataset`, "Mailroom Dataset v1", v9, 3,302 rows,
-pinned to the published tag `v9.1` (`bc9eab28`; data commit `ed7576b6`,
-2026-09-26); the latest published tag `v9.2` (`670e8bc6`) is not yet adopted
-by the pipeline/eval/ML pins — the corpus-EDA loader re-pinned to it on
-2026-10-06) is the current corpus.
-Its frozen
+latest tag
+`v9.3.1`, `bac8d66d`) is the current corpus. The corpus-EDA loader pins `v9.3.1`,
+the pipeline and the sandbox pin `v9.3` (`ccd040f6`, tag object `ff4ca546`), and
+The-Mailroom still pins `v9.1`. Its frozen
 v8 baseline remains `Lucius-Morningstar/mailroom-corpus` (2,000 rows, pinned
 eafe1ab4) — itself renamed from `docclass-merged` on 2026-09-02 ("docclass"
 was a placeholder). Both are published through the CENTRALIZED helpers in
@@ -355,9 +361,9 @@ The board is computationally readable: `scripts/board_state.py` parses the
 live file (open table + archive) into JSON, validates the board's own laws
 (`check` — structural contradictions exit 1, hygiene drift is warned), and
 mirrors lane state onto GitHub issues and an optional Projects v2 board.
-Run `check` before closing any card that touches the board; the CI gate
-(`.github/workflows/board-governance.yml`) enforces it on every change to
-`governance/`, `scripts/`, or `.github/`.
+Run `check` before closing any card that touches the board.
+`.github/workflows/board-governance.yml` defines the same gates for CI but is
+currently switched off in the repository settings, so your local run is the gate.
 
 ### Served Kanban board (`board-site/`, Vercel)
 
@@ -444,9 +450,7 @@ Dependabot patch/minor merges and `apply-feeder-resync-bundle.yml` is the
 historical one-shot behind `tools/feeder-resync/` (2026-09-27). No workflow runs any `packages/*` pytest suite,
 `scripts/tests`, or the board-site JS tests. Your local run IS the gate:
 quote the exact pass/skip/fail counts in the card's Evidence and the PR
-body. A green PR check list says nothing about the package suites. (Every
-PR to `main` also reads `BLOCKED` on a phantom required `ci` status context
-until DMR-080 is resolved — that is not a test failure.)
+body. A green PR check list says nothing about the package suites.
 
 ## Test discipline
 

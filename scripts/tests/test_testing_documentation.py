@@ -16,6 +16,14 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+# The sandbox suite opens files relative to its own folder, and its preflight
+# expects the git root to be that folder unless told otherwise.
+SANDBOX_SUITE = "packages/local-mailroom-sandbox/tests"
+SANDBOX_COMMAND = (
+    "cd", "packages/local-mailroom-sandbox", "&&", "SANDBOX_ALLOW_FOREIGN_CHECKOUT=1",
+    "uv", "run", "pytest", "tests",
+)
+
 
 def command_tokens(command):
     # The board command uses a subshell; pytest's -q only changes verbosity.
@@ -57,10 +65,12 @@ class TestDocumentedSuiteInventory(unittest.TestCase):
             raise AssertionError("workspace contains no package test suites")
 
         cls.expected_commands = [
-            ("uv", "run", "pytest", suite) for suite in cls.package_suites
+            SANDBOX_COMMAND if suite == SANDBOX_SUITE else ("uv", "run", "pytest", suite)
+            for suite in cls.package_suites
         ] + [
             ("python3", "-m", "unittest", "discover", "scripts/tests"),
             ("cd", "board-site", "&&", "node", "tests/api.test.js"),
+            ("cd", "board-site", "&&", "node", "tests/ignore-build.test.js"),
         ]
 
     def test_agents_lists_each_workspace_and_hub_suite_once(self):
@@ -78,9 +88,10 @@ class TestDocumentedSuiteInventory(unittest.TestCase):
                     any((REPO_ROOT / suite).rglob("test_*.py")),
                     f"documented suite {suite} contains no Python tests",
                 )
-        board_test = REPO_ROOT / "board-site" / "tests" / "api.test.js"
-        self.assertTrue(board_test.is_file(), f"missing documented board test: {board_test}")
-        self.assertGreater(board_test.stat().st_size, 0)
+        for name in ("api.test.js", "ignore-build.test.js"):
+            board_test = REPO_ROOT / "board-site" / "tests" / name
+            self.assertTrue(board_test.is_file(), f"missing documented board test: {board_test}")
+            self.assertGreater(board_test.stat().st_size, 0)
 
 
 if __name__ == "__main__":

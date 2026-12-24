@@ -10,25 +10,25 @@
     "llm-dojo-scoring": {
       "branch": "main",
       "synced_at": "2026-11-04T17:15:24Z",
-      "synced_sha": "1cd4aba76d82eea20c6e8dfcc0d760881bf84924",
+      "synced_sha": "35656e31d74f784a99434e870583ce9c8b0ff840",
       "url": "https://github.com/Exios66/llm-dojo-scoring.git"
     },
     "llm-mailroom": {
       "branch": "main",
       "synced_at": "2026-11-04T15:41:50Z",
-      "synced_sha": "bb56b71ee107a3d7aac7eadd505b761da10c020d",
+      "synced_sha": "00f6bef173d471b7a2d9121f0668e72942d4a48f",
       "url": "https://github.com/Exios66/llm-mailroom.git"
     },
     "local-mailroom-sandbox": {
       "branch": "main",
       "synced_at": "2026-11-04T17:50:23Z",
-      "synced_sha": "43aa0160f5245486ca104e50dbab49d7782b303d",
+      "synced_sha": "47228c8180aab8e8c86c44ce03d3773ea702c784",
       "url": "https://github.com/Exios66/local-mailroom-sandbox.git"
     },
     "mailroom-corpus-eda": {
       "branch": "main",
       "synced_at": "2026-10-24T23:00:18Z",
-      "synced_sha": "5f2252c8887169b5d8967ff0e1338ec1b3f706c4",
+      "synced_sha": "d68890a06783bc7d848ac75356c94f5dd596deae",
       "url": "https://github.com/Exios66/Mailroom-Corpus-EDA.git"
     }
   },

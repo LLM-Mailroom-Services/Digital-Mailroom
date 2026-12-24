@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from . import __version__
 from .provenance import workspace_hashes
 from .models import (
-    SUPPORTED_CONTRACT_MAJORS,
+    SUPPORTED_CONTRACT_MAJOR,
     DiagnosticsError,
     GraphPayload,
     Provenance,
@@ -129,11 +129,11 @@ def _require_supported(version: str) -> None:
         raise DiagnosticsError(
             "unsupported-version", f"contract_version {version!r} is not a version"
         ) from None
-    if major not in SUPPORTED_CONTRACT_MAJORS:
+    if major != SUPPORTED_CONTRACT_MAJOR:
         raise DiagnosticsError(
             "unsupported-version",
             f"contract_version {version!r} is unsupported; this tool reads "
-            "1.x or 2.x",
+            f"{SUPPORTED_CONTRACT_MAJOR}.x",
         )
 
 
@@ -211,9 +211,9 @@ def _git(repo: Path, *args: str) -> str | None:
 
 
 def _workspace_thresholds() -> Thresholds:
-    from pipeline.config import confidence_block
+    from pipeline.config import load_config
 
-    block = confidence_block()  # the profile in force (MAILROOM_CONFIDENCE_PROFILE)
+    block = load_config().get("confidence", {})
     if not isinstance(block, dict):
         raise DiagnosticsError("invalid-schema", "taxonomy confidence block must be an object")
     return Thresholds.from_confidence(block)

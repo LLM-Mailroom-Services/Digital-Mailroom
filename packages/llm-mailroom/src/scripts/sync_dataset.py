@@ -158,12 +158,7 @@ def _load_hf_rows(*, live: bool) -> list[dict]:
 
         frame, provenance = load_corpus()
         raw = [
-            # ``content_verified`` is load-time integrity bookkeeping (#258), not a label.
-            {
-                "role": rec.get("expected"),
-                "doc_text": rec.get("doc_text"),
-                "labels": {k: v for k, v in rec.items() if k != "content_verified"},
-            }
+            {"role": rec.get("expected"), "doc_text": rec.get("doc_text"), "labels": rec}
             for rec in frame.to_dict("records")
         ]
     else:

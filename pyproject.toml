@@ -3,7 +3,7 @@ name = "mailroom-hub"
 version = "0.10.0"
 description = "Core Digital Mailroom monorepo: pipeline (llm-mailroom), scoring engine (llm-dojo-scoring), local sandbox (local-mailroom-sandbox), corpus EDA (mailroom-corpus-eda), and visualizer (The-Mailroom)"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 
 [tool.uv.workspace]
 members = [
@@ -36,6 +36,9 @@ dev = [
     "squarify>=0.4",
     "huggingface_hub>=1.29",
     "datasets>=5.1",
+    # llm-mailroom and sandbox tests build a wheel with this interpreter.
+    "setuptools>=68",
+    "wheel>=0.43",
     # Four built workspace members, editable in the shared venv. The sole
     # virtual member, mailroom-corpus-eda, has `package = false`; its script
     # deps (pandas/numpy/matplotlib/...) ride in transitively via the members

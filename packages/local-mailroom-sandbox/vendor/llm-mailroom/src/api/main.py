@@ -94,10 +94,6 @@ def _embed_watcher_running() -> bool:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Start the optional embedded watcher and stop it when the app shuts down.
-
-    A held watcher lock skips watcher startup; watcher stop errors are logged.
-    """
     global _embedded_watcher
     # Refuse to start (and to accept uploads) on a Dojo pin that cannot serve the
     # frozen specialist prompts: raises SpecialistPinError before any watcher starts.
@@ -109,18 +105,7 @@ async def lifespan(app: FastAPI):
     from graph.decision_points import prepare_slots
 
     prepare_slots()
-    # And a malformed ``decision_slots:`` block (DecisionSlotConfigError).
-    from graph.decision_slots import get_slots
-
-    get_slots()
-    # An unknown MAILROOM_CONFIDENCE_PROFILE would fail every run: refuse to start.
-    from pipeline.config import confidence_profile_name
-
-    confidence_profile_name()
     _ensure_dirs()
-    from audit.sinks.sql import warn_if_ephemeral
-
-    warn_if_ephemeral()
     watcher = None
     from pipeline.watcher import Watcher, WatcherLockHeld, embed_watcher_enabled
 
@@ -182,31 +167,6 @@ def _mount_diagnostics(application: FastAPI) -> bool:
 _diagnostics_mounted = _mount_diagnostics(app)
 
 
-def _upload_provider_problem() -> str | None:
-    """Why uploads must be refused for lack of a model, or ``None`` to accept them.
-
-    Only active when ``MAILROOM_UPLOAD_REQUIRE_PROVIDER`` is truthy. It resolves the
-    sorter's provider and model the same way the pipeline does (no network call, no
-    tokens), so a missing or placeholder API key is caught before a document is queued.
-    The free-only spend guardrail (``MAILROOM_LLM_FREE_ONLY``) is checked too, since a
-    model it blocks would park the document the same way. Only ``/upload`` (and its
-    ``/v1`` alias) is gated: Gmail intake and files dropped into the inbox are not.
-    The answer is the exception's type name only: the exception text can carry
-    configuration detail and is logged, never returned to the client.
-    """
-    flag = os.environ.get("MAILROOM_UPLOAD_REQUIRE_PROVIDER", "").strip().lower()
-    if flag not in ("1", "true", "yes", "on"):
-        return None
-    try:
-        from llm.client import check_spend_guardrail, resolve_agent_model
-
-        check_spend_guardrail("sorter", resolve_agent_model("sorter"))
-    except Exception as exc:  # any resolution failure means no usable model
-        logger.warning("upload_refused_no_provider", error_type=type(exc).__name__)
-        return type(exc).__name__
-    return None
-
-
 async def _check_llm_provider() -> dict:
     """Best-effort LLM provider connectivity check.
 
@@ -224,18 +184,6 @@ async def _check_llm_provider() -> dict:
         status = "ok"
         # Gateway runs report the tier too (e.g. litellm:mailroom-fast[fast]).
         detail = f"{provider.name}:{model}" + (f"[{resolved.tier}]" if resolved.tier else "")
-        try:
-            from llm.client import check_spend_guardrail
-
-            check_spend_guardrail("sorter", resolved)
-        except Exception as exc:
-            # Same check the upload provider gate runs: a model the free-only
-            # guardrail blocks resolves fine but cannot run. Type name only.
-            return {
-                "status": "degraded",
-                "detail": f"{provider.name}:{model} — blocked by spend guardrail: {type(exc).__name__}",
-                "provider": provider.name,
-            }
         try:
             from openai import OpenAI
 
@@ -378,17 +326,6 @@ async def upload_document(
     # Pause gate (audit L-18): refuse new work while ingestion is paused.
     if is_ingestion_paused():
         raise HTTPException(503, "Ingestion is paused by the ops monitor — try again later")
-
-    # Provider gate (opt-in, on in the Compose producer): without a model the watcher
-    # would accept the document and quietly park it in review.
-    provider_problem = _upload_provider_problem()
-    if provider_problem:
-        raise HTTPException(
-            503,
-            f"No usable LLM provider for the sorter ({provider_problem}): it does not resolve "
-            "or the spend guardrail blocks its model; uploads are refused until that is fixed "
-            "— `checks.llm_provider` in GET /health names the cause",
-        )
 
     _rate_limit_upload()
 
@@ -858,7 +795,6 @@ async def _resolve_review_locked(doc_id: str, payload: dict):
             manifest.touch()
             save_manifest(manifest)
         await _write_review_audit_entry(doc_id, manifest.matter_id, event, notes, detail=detail)
-        await _record_review_event(doc_id, {**detail, **({"notes": notes} if notes else {})})
         logger.info("review_recorded", doc_id=doc_id, decision=decision)
         body = {
             "status": "ok",
@@ -903,11 +839,6 @@ async def _resolve_review_locked(doc_id: str, payload: dict):
                 **({"class_override": class_override} if class_override else {}),
             },
         )
-        await _record_review_event(doc_id, {
-            "decision": decision, "disposition": "requeue", "inbox_file": dest.name,
-            **({"class_override": class_override} if class_override else {}),
-            **({"notes": notes} if notes else {}),
-        })
         logger.info("review_requeued", doc_id=doc_id, inbox_file=dest.name)
         body = {
             "status": "ok",
@@ -1176,14 +1107,6 @@ async def _write_review_audit_entry(
         logger.exception("review_audit_entry_failed", doc_id=doc_id, event=event)
 
 
-async def _record_review_event(doc_id: str, detail: dict) -> None:
-    """The decision on the unified audit row (roadmap M8): a ``review_decision`` addendum
-    once the document has a row, else a ``human_review`` visit on its parked trace."""
-    from audit.events import record_document_event
-
-    await record_document_event(doc_id, "review_decision", detail)
-
-
 async def _move_rejected_to_failed(doc_id: str, manifest) -> None:
     """Close the conveyor loop for a rejected review: move the file from the
     review bin to the failed bin and flip the catalog record to failed.
@@ -1290,20 +1213,37 @@ async def get_matter(matter_id: str):
 
 @app.get("/audit/{doc_id}", dependencies=[Depends(_require_token)])
 async def get_audit_trail(doc_id: str):
-    """Return a document's per-event audit chain, and its unified row beside it (spec §7).
-
-    ``entries``, ``chain_length`` and ``chain_valid`` are the per-event chain, as before.
-    ``unified`` holds the unified row, sub-rows and addenda with its own ``chain_length`` and
-    ``chain_valid`` (verifier rules scoped to this document). Invalid IDs raise HTTP 400;
-    failures reading the audit view become HTTP 500.
-    """
     _validate_doc_id(doc_id)
     try:
-        from audit.readers import doc_view
-
-        return await doc_view(doc_id)
+        from storage.audit_log import get_audit_chain
+        from schemas.audit import verify_chain
+        records = await get_audit_chain(doc_id)
+        from schemas.audit import AuditLogEntry
+        entries = [
+            AuditLogEntry(
+                entry_id=r["entry_id"],
+                doc_id=doc_id,
+                matter_id=r.get("matter_id") or "",
+                event=r["event"],
+                actor=r["actor"],
+                detail=r["detail"],
+                prev_hash=r["prev_hash"],
+                entry_hash=r["entry_hash"],
+                timestamp=r["timestamp"],
+            )
+            for r in records
+        ]
+        chain_valid = verify_chain(entries)
+        return {
+            "doc_id": doc_id,
+            "chain_length": len(records),
+            "chain_valid": chain_valid,
+            "entries": [
+                {**r, "timestamp": r["timestamp"].isoformat() if hasattr(r["timestamp"], "isoformat") else r["timestamp"]}
+                for r in records
+            ],
+        }
     except Exception:
-        logger.exception("audit_trail_failed", doc_id=doc_id)
         raise HTTPException(500, "Audit log unavailable")
 
 
@@ -1311,30 +1251,16 @@ async def get_audit_trail(doc_id: str):
 async def analyze_audit_database(
     verify: bool = Query(default=True, description="Verify every hash chain"),
     recent: int = Query(default=20, ge=1, le=200, description="Recent events to include"),
-    unified: bool = Query(
-        default=False,
-        description="Also summarize the unified audit rows under `unified` (reads every row; "
-        "verifies them too when `verify` is true)",
-    ),
 ):
     """Parse and summarize the full local audit DB (catalog companion).
 
     Returns event/actor histograms, per-doc chain health, review-related event
     counts, and the newest entries — for operator audits without opening sqlite3.
-    With ``unified=true`` it adds a ``unified`` key (spec §7): rows by event and outcome,
-    addenda by kind, attempts per stage, retry and rescue rates, pending and
-    recovered counts, and the verifier's checks. It is off by default because it reads
-    every unified row (a fixed number of queries) and, with ``verify``, runs the full verifier.
     """
     try:
         from storage.audit_log import analyze_audit_db
 
-        report = await analyze_audit_db(verify_chains=verify, event_limit=recent)
-        if unified:
-            from audit.readers import unified_summary
-
-            report["unified"] = await unified_summary(verify=verify)
-        return report
+        return await analyze_audit_db(verify_chains=verify, event_limit=recent)
     except Exception:
         logger.exception("audit_analyze_failed")
         raise HTTPException(500, "Audit analysis unavailable")

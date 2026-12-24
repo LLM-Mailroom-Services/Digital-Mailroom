@@ -17,9 +17,9 @@ from typing import Any, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # 1.1.0 adds the provenance config_source/hashes/missing_inputs fields. The
-# diagnostics envelope is 1.1.0; the display contract is read as major 1.x or 2.x.
+# display contract keeps its own 1.x version; this is the diagnostics envelope.
 SNAPSHOT_SCHEMA_VERSION = "1.1.0"
-SUPPORTED_CONTRACT_MAJORS = frozenset({1, 2})
+SUPPORTED_CONTRACT_MAJOR = 1
 START = "__start__"
 END = "__end__"
 

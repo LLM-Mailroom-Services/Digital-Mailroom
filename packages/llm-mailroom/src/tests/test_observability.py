@@ -3,7 +3,6 @@ import pytest
 from observability import tracing
 from observability import langfuse_setup
 from observability import braintrust_setup
-from observability import phoenix_setup
 
 
 @pytest.fixture(autouse=True)
@@ -32,15 +31,7 @@ def _clear_observability_env(monkeypatch):
     monkeypatch.delenv("HF_SPACE_ID", raising=False)
     monkeypatch.setattr(langfuse_setup, "_langfuse_client", None)
     monkeypatch.setattr(braintrust_setup, "_configured", False)
-    # These tests inspect routing and local behavior, not an OTLP collector.
-    # A Phoenix-selected graph now opens node spans, so keep export hermetic.
-    monkeypatch.setattr(phoenix_setup, "_init_opentelemetry", lambda: None)
 
-
-
-def _node_output(out: dict) -> dict:
-    """A traced node's update without the audit keys ``traced_node`` adds (unified audit row, M5)."""
-    return {k: v for k, v in out.items() if k not in ("audit_trace", "trace_incomplete")}
 
 class TestProviderResolution:
     def test_defaults_to_phoenix_without_keys(self):
@@ -148,9 +139,7 @@ class TestLangfuseClient:
             calls.append(state)
             return {"stage": "classified"}
 
-        out = node({"doc_id": "1"})
-        assert _node_output(out) == {"stage": "classified"}
-        assert [v["node"] for v in out["audit_trace"]] == ["node"]  # one audit visit per call (M5)
+        assert node({"doc_id": "1"}) == {"stage": "classified"}
         assert calls == [{"doc_id": "1"}]
 
 
@@ -301,7 +290,7 @@ class TestObservationTypes:
         def node(state):
             return {"stage": "classified"}
 
-        assert _node_output(node({"doc_id": "1"})) == {"stage": "classified"}
+        assert node({"doc_id": "1"}) == {"stage": "classified"}
         assert captured == [("classify-document", "agent")]
 
     def test_traced_node_publishes_stage_and_flushes(self, monkeypatch):
@@ -327,8 +316,7 @@ class TestObservationTypes:
         def node(state):
             return {"doc_type": "contract"}
 
-        assert _node_output(node({"doc_id": "1", "stage": "classified"})) == {"doc_type": "contract"}
-        # The span output is the node's own update, without the audit visit.
+        assert node({"doc_id": "1", "stage": "classified"}) == {"doc_type": "contract"}
         assert outputs == [{"doc_type": "contract", "stage": "classified"}]
         assert flushes == [1]
 

@@ -106,28 +106,6 @@ def oracle_routing():
         yield
 
 
-# The archive checks taxonomy ``confidence`` ships off (graph/routing.py): a judge ``complete``,
-# an arbiter ``accept_with_caveats`` and a judge that saw the whole source all archive again.
-LEGACY_APPROVAL_ROUTE = {
-    "judge_complete_archives": True,
-    "arbiter_accept_archives": True,
-    "judge_clears_low_confidence": True,
-}
-
-
-@pytest.fixture
-def approvals_archive(monkeypatch):
-    """Route as before the archive checks, for tests of a mechanism that sits behind an approval."""
-    import copy
-
-    import pipeline.config as config
-
-    cfg = copy.deepcopy(config.load_config())
-    cfg.setdefault("confidence", {}).update(LEGACY_APPROVAL_ROUTE)
-    monkeypatch.setattr(config, "load_config", lambda: cfg)
-    return cfg
-
-
 @pytest.fixture
 def temp_base_dir():
     previous_base_dir = os.environ.get("MAILROOM_BASE_DIR")
@@ -181,27 +159,6 @@ def broken_specialist_pin():
     finally:
         mp.undo()
         frozen.load_specialist_v1.cache_clear()
-
-
-@pytest.fixture
-def migrated_audit_db(temp_base_dir, monkeypatch):
-    """Take the explicit unified-audit migration on the default test database.
-
-    The migration is an operator step in this storage layer (startup never runs
-    it without ``MAILROOM_AUDIT_MIGRATE=1``), so a test that exercises the
-    unified row takes it exactly like a deployment does. Depends on
-    ``temp_base_dir`` so the database URL is already pointed at the test's base
-    directory when the migration creates/migrates the file. ``DATABASE_URL`` is
-    pinned to that SQLite file so a developer's real ``DATABASE_URL`` can never
-    be migrated by a test.
-    """
-    import asyncio
-
-    from storage import audit_migrate
-
-    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{temp_base_dir / 'mailroom.db'}")
-
-    return asyncio.run(audit_migrate.migrate_audit_log())
 
 
 @pytest.fixture(autouse=True)

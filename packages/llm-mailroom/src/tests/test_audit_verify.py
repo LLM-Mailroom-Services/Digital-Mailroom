@@ -606,48 +606,6 @@ async def test_io_sha_mismatch_fails_trace_io(audit_db):
     assert {f["kind"] for f in report.trace_io.failures} == {"io_sha_mismatch"}
 
 
-async def test_sql_sink_io_with_non_ascii_text_verifies(audit_db):
-    """T15 (#229): the sink and the verifier must hash non-ASCII I/O identically."""
-    from audit.sinks.sql import SqlSink
-    from audit.verify import verify_audit_db
-
-    prompt, completion = "Klägerin Müller \u2014 §12 \U0001f4c4", "Ergebnis: Zusage \u2713"
-    ref = await asyncio.to_thread(SqlSink().record_io, "visit-nonascii", "doc-v", prompt, completion)
-    assert ref == "visit-nonascii"
-
-    report = await verify_audit_db()
-
-    assert report.trace_io.checked == 1
-    assert report.trace_io.failures == []
-    assert report.ok is True
-
-
-async def test_trace_io_accepts_the_ascii_escaped_digest_stored_before_the_shared_helper(audit_db):
-    """Digests written by the unreleased #229 sink escaped non-ASCII; they still verify."""
-    from audit.digests import io_sha256_ascii_escaped
-    from audit.verify import verify_audit_db
-    from storage.audit_log import AuditTraceIORecord
-    from storage.db import async_session
-
-    async with async_session() as session:
-        session.add(AuditTraceIORecord(
-            visit_id="legacy-io", doc_id="doc-v", prompt="Müller", completion="ok",
-            sha256=io_sha256_ascii_escaped("Müller", "ok"),
-        ))
-        await session.commit()
-
-    assert (await verify_audit_db()).trace_io.ok is True
-
-
-def test_digest_helpers_are_shared_between_sink_and_verifier():
-    from audit import digests, verify
-
-    assert verify.io_sha256 is digests.io_sha256
-    assert verify.detail_sha256 is digests.detail_sha256
-    # A lone surrogate must not crash a node: the digest is total.
-    assert len(digests.io_sha256("\ud800", None)) == 64
-
-
 async def test_recovered_row_detail_sha_checked(audit_db):
     from audit.verify import detail_sha256, verify_audit_db
     from audit.writer import write_terminal_row
@@ -783,51 +741,3 @@ def test_verify_script_doc_mode_reads_only_the_requested_chain(tmp_path, monkeyp
 
     assert requested == ["doc-b"]
     assert "1 chain(s) checked, 0 broken" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(
-    ("field", "claim"),
-    [("stage", "extraction"), ("attempt_no", 99), ("attempt_no", "1")],
-)
-async def test_parent_reference_stage_and_attempt_no_must_match_the_subrow(audit_db, field, claim):
-    """A parent reference whose stage or attempt_no disagrees with its sub-row fails, as in the diagnostics reader.
-
-    The reference is part of the parent's hashed detail, so the parent hash is recomputed and only
-    the reference/sub-row agreement is broken.
-    """
-    from audit.verify import verify_audit_db
-    from audit.writer import get_row, hash_entry, write_terminal_row
-
-    await write_terminal_row(_row("doc-p", attempts=[_attempt(1, stage="classification", tag="p")]))
-    row = await get_row("doc-p")
-    detail = dict(row["detail"])
-    detail["attempts"] = [dict(ref) for ref in detail["attempts"]]
-    assert detail["attempts"][0]["stage"] == "classification"
-    detail["attempts"][0][field] = claim
-    digest = hash_entry(
-        prev_hash=row["prev_hash"], doc_id="doc-p", entry_id=row["entry_id"], event=row["event"],
-        detail=detail, matter_id=row["matter_id"], actor=row["actor"], timestamp=row["timestamp"],
-    )
-    with sqlite3.connect(audit_db) as conn:
-        conn.execute(
-            "UPDATE audit_log SET detail = ?, entry_hash = ? WHERE doc_id = 'doc-p'",
-            (json.dumps(detail), digest),
-        )
-
-    report = await verify_audit_db()
-
-    assert report.main.ok is True
-    assert report.subrows.ok is False
-    assert [f for f in report.subrows.failures if f["kind"] == "reference_envelope_mismatch"] == [
-        {"kind": "reference_envelope_mismatch", "parent_id": row["entry_id"],
-         "attempt_id": row["sub_rows"][0]["attempt_id"], "field": field}
-    ]
-
-
-async def test_an_untampered_reference_has_no_envelope_mismatch(audit_db):
-    from audit.verify import verify_audit_db
-    from audit.writer import write_terminal_row
-
-    await write_terminal_row(_row("doc-ok", attempts=[_attempt(1, tag="ok"), _attempt(2, tag="ok2")]))
-    report = await verify_audit_db()
-    assert report.subrows.ok is True

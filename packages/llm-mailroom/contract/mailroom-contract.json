@@ -1,5 +1,5 @@
 {
-  "contract_version": "2.0.0",
+  "contract_version": "1.0.0",
   "pipeline_version": "0.9.3",
   "trace_name": "document-pipeline",
   "graph": {
@@ -14,11 +14,6 @@
       {
         "id": "archive",
         "span": "archive-document",
-        "observation_type": "span"
-      },
-      {
-        "id": "audit_failed",
-        "span": "audit-failed",
         "observation_type": "span"
       },
       {
@@ -80,41 +75,6 @@
         "id": "review_classify",
         "span": "classify-document",
         "observation_type": "agent"
-      },
-      {
-        "id": "score_common",
-        "span": "score-common",
-        "observation_type": "evaluator"
-      },
-      {
-        "id": "score_contract",
-        "span": "score-contract",
-        "observation_type": "evaluator"
-      },
-      {
-        "id": "score_corporate_record",
-        "span": "score-corporate-record",
-        "observation_type": "evaluator"
-      },
-      {
-        "id": "score_correspondence",
-        "span": "score-correspondence",
-        "observation_type": "evaluator"
-      },
-      {
-        "id": "score_generic",
-        "span": "score-generic",
-        "observation_type": "evaluator"
-      },
-      {
-        "id": "score_insurance_claim",
-        "span": "score-insurance-claim",
-        "observation_type": "evaluator"
-      },
-      {
-        "id": "score_merger_agreement",
-        "span": "score-merger-agreement",
-        "observation_type": "evaluator"
       }
     ],
     "edges": [
@@ -162,12 +122,6 @@
       },
       {
         "source": "archive",
-        "target": "__end__",
-        "conditional": false,
-        "label": null
-      },
-      {
-        "source": "audit_failed",
         "target": "__end__",
         "conditional": false,
         "label": null
@@ -240,15 +194,15 @@
       },
       {
         "source": "compile_report",
-        "target": "human_review",
+        "target": "catalog_write",
         "conditional": true,
         "label": null
       },
       {
         "source": "compile_report",
-        "target": "score_common",
+        "target": "human_review",
         "conditional": true,
-        "label": "catalog_write"
+        "label": null
       },
       {
         "source": "extract",
@@ -288,7 +242,7 @@
       },
       {
         "source": "human_review",
-        "target": "audit_failed",
+        "target": "__end__",
         "conditional": true,
         "label": "failed"
       },
@@ -411,78 +365,6 @@
         "target": "review_classify",
         "conditional": true,
         "label": null
-      },
-      {
-        "source": "score_common",
-        "target": "score_contract",
-        "conditional": true,
-        "label": null
-      },
-      {
-        "source": "score_common",
-        "target": "score_corporate_record",
-        "conditional": true,
-        "label": null
-      },
-      {
-        "source": "score_common",
-        "target": "score_correspondence",
-        "conditional": true,
-        "label": null
-      },
-      {
-        "source": "score_common",
-        "target": "score_generic",
-        "conditional": true,
-        "label": null
-      },
-      {
-        "source": "score_common",
-        "target": "score_insurance_claim",
-        "conditional": true,
-        "label": null
-      },
-      {
-        "source": "score_common",
-        "target": "score_merger_agreement",
-        "conditional": true,
-        "label": null
-      },
-      {
-        "source": "score_contract",
-        "target": "catalog_write",
-        "conditional": false,
-        "label": null
-      },
-      {
-        "source": "score_corporate_record",
-        "target": "catalog_write",
-        "conditional": false,
-        "label": null
-      },
-      {
-        "source": "score_correspondence",
-        "target": "catalog_write",
-        "conditional": false,
-        "label": null
-      },
-      {
-        "source": "score_generic",
-        "target": "catalog_write",
-        "conditional": false,
-        "label": null
-      },
-      {
-        "source": "score_insurance_claim",
-        "target": "catalog_write",
-        "conditional": false,
-        "label": null
-      },
-      {
-        "source": "score_merger_agreement",
-        "target": "catalog_write",
-        "conditional": false,
-        "label": null
       }
     ]
   },
@@ -492,26 +374,17 @@
     "arbitrate-classification": "agent",
     "arbitrate-verdict": "agent",
     "archive-document": "span",
-    "audit-failed": "span",
     "classify-document": "agent",
     "compile-report": "agent",
     "document-pipeline": "chain",
     "extract-fields": "agent",
     "extract-image-text": "retriever",
     "intake-document": "span",
-    "intake-llm-prep": "span",
     "intake-ml-triage": "span",
     "judge-verify": "evaluator",
     "normalize-intake": "span",
     "pipeline-result": "generation",
     "route-for-review": "span",
-    "score-common": "evaluator",
-    "score-contract": "evaluator",
-    "score-corporate-record": "evaluator",
-    "score-correspondence": "evaluator",
-    "score-generic": "evaluator",
-    "score-insurance-claim": "evaluator",
-    "score-merger-agreement": "evaluator",
     "transcribe-pdf": "retriever",
     "write-catalog": "span"
   },
@@ -731,9 +604,7 @@
     "configs": [
       {
         "name": "amount_exactness",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "class_correct",
@@ -741,198 +612,114 @@
       },
       {
         "name": "classification_attempts",
-        "data_type": "NUMERIC",
-        "min_value": 0.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "classification_confidence",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "classification_correct",
         "data_type": "CATEGORICAL",
         "categories": [
-          {
-            "label": "correct",
-            "value": 1.0
-          },
-          {
-            "label": "ambiguous",
-            "value": 0.5
-          },
-          {
-            "label": "incorrect",
-            "value": 0.0
-          }
+          "correct",
+          "ambiguous",
+          "incorrect"
         ]
       },
       {
         "name": "classification_quality",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "completeness",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "completeness_label",
         "data_type": "CATEGORICAL",
         "categories": [
-          {
-            "label": "complete",
-            "value": 1.0
-          },
-          {
-            "label": "partial",
-            "value": 0.5
-          },
-          {
-            "label": "incomplete",
-            "value": 0.0
-          }
+          "complete",
+          "partial",
+          "incomplete"
         ]
       },
       {
         "name": "confidence_calibration_error",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "content_topic_accuracy",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "content_topic_f1_macro",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "determination_consistency",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
-      },
-      {
-        "name": "deterministic_verdict",
-        "data_type": "CATEGORICAL",
-        "categories": [
-          {
-            "label": "CORRECT",
-            "value": 1.0
-          },
-          {
-            "label": "PARTIAL",
-            "value": 0.5
-          },
-          {
-            "label": "MISS",
-            "value": 0.0
-          }
-        ]
+        "data_type": "NUMERIC"
       },
       {
         "name": "entity_list_f1",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "entity_list_precision",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "entity_list_recall",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "estimated_cost_usd",
-        "data_type": "NUMERIC",
-        "min_value": 0.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "expected_field_presence",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_attempts",
-        "data_type": "NUMERIC",
-        "min_value": 0.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_category_presence",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_confidence",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_correctness",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_correctness_label",
         "data_type": "CATEGORICAL",
         "categories": [
-          {
-            "label": "accurate",
-            "value": 1.0
-          },
-          {
-            "label": "partial",
-            "value": 0.5
-          },
-          {
-            "label": "inaccurate",
-            "value": 0.0
-          }
+          "accurate",
+          "partial",
+          "inaccurate"
         ]
       },
       {
         "name": "extraction_f1",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_f2",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_field_score",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_hallucination_rate",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_needs_judge_review",
@@ -940,27 +727,19 @@
       },
       {
         "name": "extraction_overall_score",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_overall_verified_precision",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_precision",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "extraction_recall",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "guardrail_triggered",
@@ -968,31 +747,23 @@
       },
       {
         "name": "intake_changed_rate",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "intake_collapsed_blanks",
-        "data_type": "NUMERIC",
-        "min_value": 0.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "intake_hyphen_unwraps",
-        "data_type": "NUMERIC",
-        "min_value": 0.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "intake_messy_rate",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "intake_prep_completeness",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "judge_notes",
@@ -1000,26 +771,19 @@
       },
       {
         "name": "legalbench_accuracy",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "legalbench_calibration_error",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "legalbench_macro_f1",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "legalbench_n_questions",
-        "data_type": "NUMERIC",
-        "min_value": 0.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "legalbench_task",
@@ -1027,38 +791,27 @@
       },
       {
         "name": "llm_call_count",
-        "data_type": "NUMERIC",
-        "min_value": 0.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "maud_category_accuracy",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "maud_clause_presence",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "maud_question_accuracy",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "maud_question_macro_accuracy",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "maud_valid_class_rate",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "parse_error",
@@ -1070,14 +823,7 @@
       },
       {
         "name": "run_duration_seconds",
-        "data_type": "NUMERIC",
-        "min_value": 0.0
-      },
-      {
-        "name": "schema_adherence",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "schema_valid",
@@ -1085,15 +831,11 @@
       },
       {
         "name": "sentiment_accuracy",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "sentiment_f1_macro",
-        "data_type": "NUMERIC",
-        "min_value": 0.0,
-        "max_value": 1.0
+        "data_type": "NUMERIC"
       },
       {
         "name": "stage_completed",
@@ -1109,10 +851,12 @@
       },
       {
         "name": "total_tokens",
-        "data_type": "NUMERIC",
-        "min_value": 0.0
+        "data_type": "NUMERIC"
       }
-    ]
+    ],
+    "langfuse_aliases": {
+      "extraction_overall_verified_precision": "extraction_verified_precision"
+    }
   },
   "confidence": {
     "high": 0.97,
@@ -1123,9 +867,6 @@
     "judge_max_passes": 3,
     "judge_rejudge_retry": false,
     "keep_best_attempt": false,
-    "judge_complete_archives": false,
-    "arbiter_accept_archives": false,
-    "judge_clears_low_confidence": false,
     "conflict_threshold": 0.3,
     "by_class": {
       "contract": {
@@ -1136,18 +877,15 @@
       "merger_agreement": {
         "high": 0.98,
         "low": 0.9,
-        "judge_band_high": 0.9,
-        "arbiter_retry_max": 1,
-        "judge_max_passes": 2,
-        "auto_archive": false
+        "judge_band_high": 0.97
       },
       "insurance_claim": {
-        "high": 0.95,
+        "high": 0.98,
         "low": 0.9,
         "judge_band_high": 0.97
       },
       "corporate_record": {
-        "high": 0.95,
+        "high": 0.96,
         "low": 0.86,
         "judge_band_high": 0.94
       },

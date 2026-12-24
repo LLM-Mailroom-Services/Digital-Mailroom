@@ -131,53 +131,6 @@ def test_native_calls_send_backend_reasoning(gateway, monkeypatch, mocker, metho
     assert completion.call_args.kwargs["model"] == client.resolve_agent_model("sorter").model
 
 
-_FIRST_IMPORT_UNDER_PATCH = """
-import sys
-from unittest.mock import patch
-
-import llm.client
-
-assert "agents.base" not in sys.modules, "this check needs agents.base unimported"
-fake = lambda name: (None, "mock-model")
-# The order the mock pilots use (run_pilot, run_hf_pilot, run_calibration_sweep,
-# stress_test, ...): llm.client is patched first, so the agents.base patch is
-# what first imports agents.base.
-with patch("llm.client.get_llm", side_effect=fake), patch("agents.base.get_llm", side_effect=fake):
-    pass
-
-import agents.base
-
-with patch("llm.client.get_llm", return_value=(None, "served")):
-    print(agents.base.get_llm("sorter")[1])
-"""
-
-
-def test_agents_resolve_the_live_get_llm_after_a_first_import_under_patch():
-    """Importing agents.base while llm.client.get_llm is patched must not pin the mock.
-
-    The mock pilots patch ``llm.client.get_llm`` and then ``agents.base.get_llm``;
-    when that second patch is the first import of ``agents.base``, a name-bound
-    ``from llm.client import get_llm`` captured the first mock, and the exit
-    "restored" it for the rest of the process. Every later agent in the same
-    pytest worker then reported ``mock-model`` (the CI failure of
-    ``test_native_calls_send_backend_reasoning`` under ``--dist worksteal``).
-    A fresh interpreter makes the first import order deterministic.
-    """
-    import os
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    src = Path(client.__file__).resolve().parents[1]
-    result = subprocess.run(
-        [sys.executable, "-c", _FIRST_IMPORT_UNDER_PATCH],
-        capture_output=True, text=True, timeout=120, cwd=src,
-        env={**os.environ, "PYTHONPATH": str(src)},
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().splitlines()[-1] == "served"
-
-
 @pytest.fixture
 def langchain_agent():
     from langchain_agents.base_agent import BaseAgent
@@ -430,47 +383,3 @@ async def test_health_probe_failure_retains_resolved_provider(gateway, mocker, f
         base_url="http://gateway.test:4000/v1", api_key="test-gateway-key", timeout=5.0, max_retries=0,
     )
     sdk.return_value.chat.completions.create.assert_not_called()
-
-
-@pytest.mark.parametrize("tier,images_sent", [("vision", True), ("fast", False)])
-def test_recorded_prompt_omits_page_image_data(gateway, monkeypatch, mocker, tier, images_sent):
-    """The request carries the page images; the prompt recorded for the audit visit does not (T14)."""
-    import json
-
-    from agents.base import BaseAgent
-    from pipeline.limits import reset_run_usage, run_calls
-
-    class Agent(BaseAgent):
-        agent_name = "sorter"
-
-        def system_prompt(self):
-            return "Return a json object."
-
-    monkeypatch.setenv("MAILROOM_GATEWAY_TIERS", f"sorter={tier}")
-    mocker.patch.object(client, "OpenAI")
-    mocker.patch.object(client, "instrument_client", side_effect=lambda obj: obj)
-    agent = Agent()
-    page = "data:image/png;base64," + "QUJD" * 64
-    completion = mocker.patch("agents.base.retry_chat_completion", return_value=SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=2),
-    ))
-    reset_run_usage()
-    assert agent._call_llm("Document text", pages=[page, page]) == "ok"
-    sent = completion.call_args.kwargs["messages"][1]["content"]
-    assert (sent == [
-        {"type": "text", "text": "Document text"},
-        {"type": "image_url", "image_url": {"url": page}},
-        {"type": "image_url", "image_url": {"url": page}},
-    ]) is images_sent  # the image bytes still go to the model
-    (call,) = run_calls()
-    assert "base64" not in call["prompt"] and "QUJD" not in call["prompt"]
-    recorded = json.loads(call["prompt"])[1]["content"]
-    if images_sent:
-        assert recorded == [
-            {"type": "text", "text": "Document text"},
-            {"type": "image_url", "omitted": True},
-            {"type": "image_url", "omitted": True},
-        ]
-    else:
-        assert recorded == "Document text"

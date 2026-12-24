@@ -2940,8 +2940,10 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "pytest-mock" },
     { name = "seaborn" },
+    { name = "setuptools" },
     { name = "squarify" },
     { name = "the-mailroom" },
+    { name = "wheel" },
 ]
 
 [package.metadata]
@@ -2963,8 +2965,10 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=0.23" },
     { name = "pytest-mock", specifier = ">=3.12" },
     { name = "seaborn", specifier = ">=0.13" },
+    { name = "setuptools", specifier = ">=68" },
     { name = "squarify", specifier = ">=0.4" },
     { name = "the-mailroom", editable = "packages/The-Mailroom" },
+    { name = "wheel", specifier = ">=0.43" },
 ]
 
 [[package]]

@@ -14,8 +14,6 @@ from langgraph.graph import StateGraph
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command, interrupt
 
-from audit.trace import record_visit
-
 from graph.state import DocumentState
 # Wires taxonomy.yaml into llm-dojo-scoring at import time (#192): without it
 # field scoring / judge gating run on package defaults, not the calibrated map.
@@ -144,9 +142,6 @@ def reset_compiled_graph():
         # the same lock, so a concurrent get_compiled_graph() cannot install a new graph's
         # rules between the drop and the clear and lose them.
         decision_points.clear_rules()
-        from graph import decision_slots
-
-        decision_slots.clear_rules()
 
 
 def _ensure_dirs():
@@ -385,7 +380,7 @@ def _enrich_contract_result(result: dict | None, state: dict) -> dict:
     try:
         from langchain_agents.doc_inventories import enrich_extraction
 
-        payload = enrich_extraction(
+        return enrich_extraction(
             payload,
             doc_type=doc_type,
             extract_class=extract_class,
@@ -393,16 +388,7 @@ def _enrich_contract_result(result: dict | None, state: dict) -> dict:
         )
     except Exception:
         logger.exception("contract_inventory_enrich_failed")
-    # After the inventory step, so a CMS table token on claim_type is already `health` (#280).
-    # Runs even when that step failed: a value that folds onto no token is left for the
-    # routing check (#285), which parks it.
-    try:
-        from pipeline.label_vocab import canonicalize_labels
-
-        payload = canonicalize_labels(doc_type, payload)
-    except Exception:
-        logger.exception("label_canonicalize_failed")
-    return payload
+        return payload
 
 
 def _specialist_extractor_map():
@@ -573,8 +559,8 @@ def intake_node(state: DocumentState) -> dict[str, Any]:
        (messy / over-sorter-budget): TRIAGE (advisory read), CLEAN
        (structural repair, re-normalized), PREPARE (section map) — sliding
        windows, never truncated.
-    4. Write the processing manifest and catalog record, and note ``ingested``
-       on this node's audit visit with the file hash and size (A-1/A-7).
+    4. Write the processing manifest + catalog record + the ``ingested``
+       compliance audit event (A-1/A-7).
 
     The intake work product is what the sorter depends on: the advisory
     triage rides ``state.intake_prep`` and is fed to ``classify`` as a labeled
@@ -749,7 +735,13 @@ def intake_node(state: DocumentState) -> dict[str, Any]:
     # hash (sha256) + size so post-archive substitution is detectable.
     file_hash = _file_sha256(file_path)
     ingest_detail = {"file_sha256": file_hash, "size_bytes": _file_size(file_path)}
-    record_visit("ingested", actor="pipeline", detail=ingest_detail)
+    _emit_stage_audit(
+        {"doc_id": manifest.doc_id, "matter_id": matter_id, "stage": PipelineStage.PROCESSING.value,
+         "original_filename": file_path.name},
+        "ingested",
+        actor="pipeline",
+        detail=ingest_detail,
+    )
     # Carry the hash in state so archive verification + provenance persistence
     # can compare against it (A-7).
     intake_state = {
@@ -772,7 +764,6 @@ def intake_node(state: DocumentState) -> dict[str, Any]:
         "retry_count": 0,
         "conflict_detected": False,
         "boss_conflict_fingerprint": None,
-        "boss_context_records": None,
         "error_message": None if text_ok else f"Could not extract text from {file_path.suffix} file",
         "file_sha256": file_hash,
         "size_bytes": _file_size(file_path),
@@ -792,12 +783,6 @@ def intake_node(state: DocumentState) -> dict[str, Any]:
 
 
 def classify_node(state: DocumentState) -> dict[str, Any]:
-    """Classify the document and note successful decisions on the audit visit.
-
-    Empty text and non-transient errors return a low-confidence review result;
-    transient provider errors return a retryable state without consuming a
-    classification attempt.
-    """
     doc_text = state.get("doc_text", "")
     if not doc_text or not doc_text.strip():
         logger.warning("empty_doc_text_classify", doc_id=state.get("doc_id"))
@@ -953,7 +938,7 @@ def classify_node(state: DocumentState) -> dict[str, Any]:
     }
     # A-1: the classification decision (incl. guardrail issues) is part of the
     # compliance record.
-    record_visit("classified", actor="sorter",
+    _emit_stage_audit({**state, **result}, "classified", actor="sorter",
                       detail={"attempts": attempts, "guardrail_issues": guard["issues"] or None})
     return result
 
@@ -1198,9 +1183,7 @@ def _call_decision_backend(backend, doc_text, doc_types, catalogs, handoff=None)
     return _run_bounded(lambda: backend(doc_text, doc_types, catalogs))
 
 
-def _review_extraction(
-    state: DocumentState, doc_type: str, result: dict[str, Any], attempt: int | None = None
-) -> dict[str, Any] | None:
+def _review_extraction(state: DocumentState, doc_type: str, result: dict[str, Any]) -> dict[str, Any] | None:
     """Ask the registered extraction gate about ``result``; ``None`` when no gate is registered.
 
     The handoff carries the sorter's subclass (``doc_subclass``, else the contract
@@ -1217,9 +1200,7 @@ def _review_extraction(
     # The first non-blank of the sorter's subclass and the contract subtype.
     subclass = next((v.strip() for v in (state.get("doc_subclass"), state.get("contract_subtype"))
                      if isinstance(v, str) and v.strip()), None)
-    # ``attempt`` ties the answer to the extraction it judged: a decision slot reads it only
-    # while ``extraction_attempts`` still names that attempt (graph/decision_slots.gate_view).
-    record: dict[str, Any] = {"doc_subclass": subclass, "attempt": attempt}
+    record: dict[str, Any] = {"doc_subclass": subclass}
     if result.get("_parse_error"):
         return {**record, "skipped": "parse_error"}
     # Same emptiness rule as guard_extraction: only None / empty containers is no extraction.
@@ -1243,7 +1224,7 @@ def _review_extraction(
     if not isinstance(answer, Mapping):
         return {**record, "error": f"malformed gate answer ({type(answer).__name__})"}
     keep = ("verdict", "key_field_score", "accept_probability", "human_review_probability",
-            "field_support", "fields_asked", "question_set", "model")
+            "field_support", "question_set", "model")
     try:
         fields = {k: answer[k] for k in keep if k in answer}
         # The answer goes into state and the JSON ``extracted`` audit column: keep only
@@ -1526,9 +1507,6 @@ def classification_arbiter_node(state: DocumentState) -> dict[str, Any]:
         "classification_arbiter_decision": decision if accepted else "human_review",
         "classification_arbiter_confidence": confidence,
         "classification_arbiter_reasoning": reasoning,
-        "classification_arbiter_coverage": (
-            result.get("coverage") if isinstance(result.get("coverage"), dict) else None
-        ),
         "transient_error": False,
     }
     logger.info(
@@ -1576,17 +1554,8 @@ def review_classify_node(state: DocumentState) -> dict[str, Any]:
     from pipeline.config import get_review_mode
 
     if get_review_mode(state.get("doc_type")) == "decision_only":
-        from graph import decision_slots
+        return _decision_review_classify(state)
 
-        # Decision slot sorter_reviewer: past its park cap the chat reviewer decides instead.
-        return decision_slots.cap_reviewer_park(
-            state, _decision_review_classify(state), _llm_review_classify
-        )
-    return _llm_review_classify(state)
-
-
-def _llm_review_classify(state: DocumentState) -> dict[str, Any]:
-    """The chat (LLM) sorter reviewer branch of ``review_classify_node``."""
     from agents.sorter_reviewer import SorterReviewerAgent
     from llm.retry import is_transient_error
     from pipeline.config import get_sorter_label_set
@@ -1935,12 +1904,6 @@ def _detect_conflict(state: dict, extracted_data: dict | None) -> tuple[bool, li
 
 
 def extract_node(state: DocumentState) -> dict[str, Any]:
-    """Dispatch to the document specialist and return its guarded extraction.
-
-    Successful attempts note the decision on the audit visit. Transient
-    provider errors return a retryable state without consuming an extraction
-    attempt; other specialist errors become parse-level failures for routing.
-    """
     doc_type = state.get("doc_type", "")
     doc_text = state.get("doc_text", "")
     doc_pages = state.get("doc_pages") or []
@@ -1994,12 +1957,6 @@ def extract_node(state: DocumentState) -> dict[str, Any]:
 
     guard, confidence = apply_extraction_guard(doc_type, result, confidence, attempts=attempts)
 
-    # Decision slot closed_field_resolver (baseline by default): off-list closed labels are
-    # resolved or suggested before conflict detection and the gate see the extraction.
-    from graph import decision_slots
-
-    result, slot_updates = decision_slots.resolve_closed_fields(state, doc_type, result, attempts)
-
     # Deterministic conflict detection against archived matter records: a
     # materially different value for the same schema field (governing law,
     # parties, effective date, amounts) is escalated to the Boss for
@@ -2025,9 +1982,7 @@ def extract_node(state: DocumentState) -> dict[str, Any]:
         else state.get("escalation_reason"),
         "transient_error": False,
     }
-    if slot_updates:
-        result_dict.update(slot_updates)
-    gate = _review_extraction(state, doc_type, result, attempts)
+    gate = _review_extraction(state, doc_type, result)
     if gate is not None:
         result_dict["extraction_gate"] = gate
     # #254: every attempt is recorded, whether or not the best one is later kept.
@@ -2053,7 +2008,9 @@ def extract_node(state: DocumentState) -> dict[str, Any]:
     except Exception:
         pass
     # A-1: record the extraction decision (attempt, guardrail issues, conflict).
-    record_visit("extracted",
+    _emit_stage_audit(
+        {**state, **result_dict},
+        "extracted",
         actor=state.get("doc_type", "specialist"),
         detail={"attempts": attempts, "guardrail_issues": guard["issues"] or None,
                 "conflict_detected": bool(conflict_detected),
@@ -2244,10 +2201,6 @@ def retry_extract_node(state: DocumentState) -> dict[str, Any]:
 
     guard, confidence = apply_extraction_guard(doc_type, result, confidence, attempts=attempts)
 
-    from graph import decision_slots
-
-    # The closed-field resolver runs before conflict detection, as in extract_node.
-    result, slot_updates = decision_slots.resolve_closed_fields(state, doc_type, result, attempts)
     conflict_detected, conflict_details = _detect_conflict(state, result)
 
     logger.info(
@@ -2270,9 +2223,7 @@ def retry_extract_node(state: DocumentState) -> dict[str, Any]:
         else state.get("escalation_reason"),
         "transient_error": False,
     }
-    if slot_updates:
-        updates.update(slot_updates)
-    gate = _review_extraction(state, doc_type, result, attempts)
+    gate = _review_extraction(state, doc_type, result)
     if gate is not None:
         updates["extraction_gate"] = gate
     updates["extraction_attempt_history"] = attempt_history.record_attempt(
@@ -2292,59 +2243,7 @@ def _clean_fields_for_judge(extracted: dict | None) -> dict:
     }
 
 
-def _judge_failed_windows(verdict: Mapping[str, Any] | None) -> list[int]:
-    """1-based windows of one judge pass whose output did not parse (``[]`` when none or no pass)."""
-    coverage = (verdict or {}).get("coverage") or {}
-    return [int(i) for i in coverage.get("failed_windows") or []]
-
-
-def _judge_coverage(result: Mapping[str, Any], accuracy: Mapping[str, Any] | None) -> dict[str, Any]:
-    """What the judge read on this document: windows total and checked, calls and tokens.
-
-    ``windows_checked`` is the fewest windows any pass that ran checked, so a document counts
-    as covered only when every pass read every window. A judge that reports no coverage
-    (an older or substitute judge) is recorded as having checked nothing.
-    """
-    passes = [p.get("coverage") for p in (result, accuracy) if p is not None]
-    passes = [c for c in passes if isinstance(c, Mapping)]
-    if not passes or len(passes) < (2 if accuracy is not None else 1):
-        return {"windows_total": 0, "windows_checked": 0, "calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
-    return {
-        "windows_total": max(int(c.get("windows_total") or 0) for c in passes),
-        "windows_checked": min(int(c.get("windows_checked") or 0) for c in passes),
-        "calls": sum(int(c.get("calls") or 0) for c in passes),
-        "prompt_tokens": sum(int(c.get("prompt_tokens") or 0) for c in passes),
-        "completion_tokens": sum(int(c.get("completion_tokens") or 0) for c in passes),
-    }
-
-
 def judge_verify_node(state: DocumentState) -> dict[str, Any]:
-    """In-pipeline completeness judge; see ``_judge_verify``.
-
-    Window results kept for a node retry (``agents.source_windows``) are dropped as soon as
-    the node returns anything but a transient error.
-    """
-    from agents.source_windows import forget_document, resume_cache
-    from graph import decision_slots
-
-    # Decision slot judge_replacement (baseline by default): the gate's per-field answer on
-    # this attempt is the verdict, and no LLM judge runs. Without one the LLM judge runs.
-    extra: dict[str, Any] = {}
-    if judge_should_run(state):
-        replaced, extra = decision_slots.gate_judge_update(state)
-        if replaced is not None:
-            return replaced
-    scope = str(state.get("doc_id") or "")
-    with resume_cache(scope):
-        update = _judge_verify(state)
-    if not update.get("transient_error"):
-        forget_document(str(state.get("doc_text") or ""), scope)
-        if extra:
-            update = {**update, **extra}
-    return update
-
-
-def _judge_verify(state: DocumentState) -> dict[str, Any]:
     """KANBAN-063 (Lane B): in-pipeline completeness judge.
 
     Reuses the offline-battle-tested ``CompletenessJudge`` rubric against the
@@ -2352,7 +2251,7 @@ def _judge_verify(state: DocumentState) -> dict[str, Any]:
     `partial`/`incomplete` go to the arbiter, hard failure escalates
     fail-safe). Gated by `_judge_gate` — most documents never see this call.
     """
-    from agents.judge import CompletenessJudge
+    from agents.judge import JUDGE_SOURCE_CHARS, CompletenessJudge
     from llm.retry import is_transient_error
 
     if not judge_should_run(state):
@@ -2372,10 +2271,9 @@ def _judge_verify(state: DocumentState) -> dict[str, Any]:
             doc_type=doc_type, extracted=extracted, doc_text=doc_text
         )
         # Completeness says nothing about accuracy: a complete verdict must also
-        # hold up against the source before it counts. A window whose verdict did not
-        # parse is not a verdict (below), so it skips this pass too.
+        # hold up against the source before it counts.
         accuracy = None
-        if result.get("completeness_label") == "complete" and not _judge_failed_windows(result):
+        if result.get("completeness_label") == "complete":
             accuracy = judge.judge_extraction_correctness(
                 doc_type=doc_type, extracted=extracted, doc_text=doc_text
             )
@@ -2403,26 +2301,6 @@ def _judge_verify(state: DocumentState) -> dict[str, Any]:
             "transient_error": False,
         }
 
-    coverage = _judge_coverage(result, accuracy)
-    failed = _judge_failed_windows(result) + _judge_failed_windows(accuracy)
-    if failed:
-        # A window whose verdict did not parse was never judged. Its placeholder
-        # "incomplete" is not evidence about the extraction, and a retry would not
-        # change it, so the document is not archivable: fail closed to a person (#277).
-        logger.error(
-            "judge_window_unchecked",
-            doc_id=state.get("doc_id"),
-            failed_windows=failed,
-            windows_total=coverage["windows_total"],
-        )
-        return {
-            "judge_verdict": "judge_error",
-            "judge_coverage": coverage,
-            "escalation_reason": "judge could not check every part of the document "
-            f"(window {', '.join(str(i) for i in failed)} of {coverage['windows_total']} "
-            "returned no usable verdict) — routing to human review",
-            "transient_error": False,
-        }
     label = result.get("completeness_label", "incomplete")
     score = float(result.get("completeness", 0.0))
     findings = [str(result.get("reasoning", ""))] if result.get("reasoning") else []
@@ -2434,22 +2312,13 @@ def _judge_verify(state: DocumentState) -> dict[str, Any]:
             findings.append(str(accuracy["reasoning"]))
         if accuracy_label != "accurate":
             label = "partial" if accuracy_label == "partial" else "incomplete"
-        # The judge vouches for the document only when every window of it was checked,
-        # in both passes, and came back clean. Coverage a judge did not report is none.
-        source_verified = (
-            label == "complete"
-            and coverage["windows_total"] > 0
-            and coverage["windows_checked"] == coverage["windows_total"]
-        )
+        # A judge that saw only part of the document cannot vouch for all of it.
+        source_verified = label == "complete" and len(doc_text) <= JUDGE_SOURCE_CHARS
     logger.info(
         "judge_verified",
         doc_id=state.get("doc_id"),
         label=label,
         score=score,
-        windows_checked=coverage["windows_checked"],
-        windows_total=coverage["windows_total"],
-        prompt_tokens=coverage["prompt_tokens"],
-        completion_tokens=coverage["completion_tokens"],
     )
     try:
         from observability.scores import emit_in_pipeline_judge_scores
@@ -2469,14 +2338,12 @@ def _judge_verify(state: DocumentState) -> dict[str, Any]:
         "judge_score": score,
         "judge_findings": findings,
         "judge_source_verified": source_verified,
-        "judge_coverage": coverage,
         "judge_pass_count": int(state.get("judge_pass_count") or 0) + 1,
         "transient_error": False,
     }
     # #254: the verdict belongs to the attempt just judged (the latest).
     history = attempt_history.record_verdict(
-        state, verdict=label, score=score, findings=findings, source_verified=source_verified,
-        coverage=coverage,
+        state, verdict=label, score=score, findings=findings, source_verified=source_verified
     )
     if history is not None:
         verdict_update[attempt_history.HISTORY_KEY] = history
@@ -2484,24 +2351,12 @@ def _judge_verify(state: DocumentState) -> dict[str, Any]:
 
 
 def arbiter_node(state: DocumentState) -> dict[str, Any]:
-    """Lane B arbitration; see ``_arbiter``. Drops the retry resume cache once the node is done."""
-    from agents.source_windows import forget_document, resume_cache
-
-    scope = str(state.get("doc_id") or "")
-    with resume_cache(scope):
-        update = _arbiter(state)
-    if not update.get("transient_error"):
-        forget_document(str(state.get("doc_text") or ""), scope)
-    return update
-
-
-def _arbiter(state: DocumentState) -> dict[str, Any]:
     """KANBAN-063 (Lane B): arbitration on a failed judge verdict.
 
     Bounded decisions only (accept_with_caveats / retry with fix-list up to
     ``arbiter_retry_max`` / human_review). Any arbiter failure escalates
-    fail-safe. Successful decisions are noted on this node's audit visit and
-    later copied onto the terminal manifest (archive or review/failed).
+    fail-safe. Decisions are audited immediately and later copied onto the
+    terminal manifest (archive or review/failed).
     """
     from agents.arbiter import ArbiterAgent
     from llm.retry import is_transient_error
@@ -2548,7 +2403,6 @@ def _arbiter(state: DocumentState) -> dict[str, Any]:
         "arbiter_decision": decision,
         "arbiter_reasoning": reasoning,
         "arbiter_handoff": handoff_summary,
-        "arbiter_coverage": result.get("coverage") if isinstance(result.get("coverage"), dict) else None,
         "transient_error": False,
     }
     if decision == "retry_extraction":
@@ -2574,7 +2428,9 @@ def _arbiter(state: DocumentState) -> dict[str, Any]:
         decision=decision,
         retry_count=updates.get("arbiter_retry_count", state.get("arbiter_retry_count", 0)),
     )
-    record_visit("arbiter_decided",
+    _emit_stage_audit(
+        {**state, **updates},
+        "arbiter_decided",
         actor="arbiter",
         detail={
             "decision": decision,
@@ -2850,13 +2706,6 @@ def human_review_node(state: DocumentState) -> dict[str, Any]:
     logger.info("human_review_required", doc_id=doc_id, reason=esc_reason)
 
     causes = collect_review_causes(state)
-    # #217: trace-driven views read why a document went to review from the trace metadata.
-    try:
-        from observability import tracing
-
-        tracing.set_trace_metadata({"review_causes": list(causes)})
-    except Exception:
-        logger.warning("review_causes_trace_metadata_failed", doc_id=doc_id, exc_info=True)
     cause_line = format_causes(causes)
     if cause_line:
         if esc_reason and cause_line not in str(esc_reason):
@@ -2874,8 +2723,6 @@ def human_review_node(state: DocumentState) -> dict[str, Any]:
         "_review": {
             **_review_evidence_fields(state, causes),
             **({"review_entered_at": entered_at.isoformat()} if entered_at else {}),
-            # Decision slot field_review (baseline by default): the few fields to check.
-            **({"review_focus": focus} if (focus := _review_focus(state)) else {}),
         },
     }
     if file_path_str:
@@ -2934,7 +2781,9 @@ def human_review_node(state: DocumentState) -> dict[str, Any]:
         "file_path": str(dest) if dest is not None else file_path_str,
     }
     if newly_parked:
-        record_visit("routed_to_review",
+        _emit_stage_audit(
+            {**state, **parked},
+            "routed_to_review",
             actor="pipeline",
             detail={
                 "reason": esc_reason,
@@ -3027,7 +2876,6 @@ def human_review_node(state: DocumentState) -> dict[str, Any]:
             "conflict_detected": False,
             "conflict_details": [],
             "boss_conflict_fingerprint": None,
-            "boss_context_records": None,
             "file_path": str(dest) if dest is not None else file_path_str,
             "checkpoint_thread_id": thread_id or None,
             "transient_error": False,
@@ -3060,7 +2908,6 @@ def human_review_node(state: DocumentState) -> dict[str, Any]:
             "conflict_detected": False,
             "conflict_details": [],
             "boss_conflict_fingerprint": None,
-            "boss_context_records": None,
             "file_path": str(dest) if dest is not None else file_path_str,
             "checkpoint_thread_id": thread_id or None,
             "transient_error": False,
@@ -3221,11 +3068,6 @@ def _finalize_human_rejection(
 
 
 def boss_escalation_node(state: DocumentState) -> dict[str, Any]:
-    """Adjudicate with archived matter context and note the decision on the audit visit.
-
-    Transient provider errors return a retryable state; other adjudication
-    errors default to human review.
-    """
     from agents.boss import BossAgent
 
     boss = BossAgent()
@@ -3291,13 +3133,11 @@ def boss_escalation_node(state: DocumentState) -> dict[str, Any]:
         # Bind the ruling to the conflict it ruled on: routing treats a later
         # conflict as adjudicated only when its fingerprint matches this one.
         "boss_conflict_fingerprint": conflict_fingerprint(state.get("conflict_details")),
-        # routing.after_boss parks an approval made without any matter record.
-        "boss_context_records": len(matter_context),
         "transient_error": False,
     }
     # A-1: Boss adjudication is part of the compliance record ("who decided
     # what, based on what").
-    record_visit("boss_adjudicated", actor="boss",
+    _emit_stage_audit({**state, **result}, "boss_adjudicated", actor="boss",
                       detail={"decision": decision, "reasoning": reasoning,
                               "context_records": len(matter_context)})
     return result
@@ -3437,9 +3277,6 @@ def _lane_b_manifest_fields(state: Mapping[str, Any] | dict) -> dict[str, Any]:
         "judge_verdict": state.get("judge_verdict"),
         "judge_score": state.get("judge_score"),
         "judge_findings": list(findings) if findings else None,
-        "judge_coverage": state.get("judge_coverage") or None,
-        "arbiter_coverage": state.get("arbiter_coverage") or None,
-        "classification_arbiter_coverage": state.get("classification_arbiter_coverage") or None,
     }
 
 
@@ -3462,17 +3299,6 @@ def _reviewer_cause_tokens() -> frozenset[str]:
             REVIEWER_LOW_CONFIDENCE,
         }
     )
-
-
-def _review_focus(state: Mapping[str, Any]) -> list[dict[str, Any]] | None:
-    """``decision_slots.review_focus``, never raising into the review park."""
-    from graph import decision_slots
-
-    try:
-        return decision_slots.review_focus(state)
-    except Exception:  # noqa: BLE001 - an annotation must not stop a park
-        logger.warning("review_focus_failed", doc_id=state.get("doc_id"), exc_info=True)
-        return None
 
 
 def _review_evidence_fields(
@@ -3499,7 +3325,6 @@ def archive_node(state: DocumentState) -> dict[str, Any]:
     The manifest and catalog row carry any reviewer evidence from the state
     (``with_review_evidence``), so an approved or auto-accepted document keeps
     both reviewers' opinions and causes after it leaves the review bin.
-    Writes the terminal audit row and returns its metrics with the archived stage.
     """
     from pipeline.review_resolve import with_review_evidence
 
@@ -3586,22 +3411,6 @@ def archive_node(state: DocumentState) -> dict[str, Any]:
         update_only=True,
     )
 
-    # Unified audit row (spec §5.3): the document's one row, built from the
-    # final state and its trace. The per-event ``archived`` entry above stays
-    # until the readers move to rows (roadmap M11).
-    audit_metrics = _terminal_audit_row(
-        {**state, "doc_id": manifest.doc_id, "stage": PipelineStage.ARCHIVED.value},
-        event="archived",
-        actor="archivist",
-        terminal_node="archive",
-        refs={
-            "archive_path": str(archive_path),
-            "manifest_path": (audit_entry.detail or {}).get("manifest_path"),
-            "sidecar_path": (audit_entry.detail or {}).get("archive_sidecar"),
-            "file_sha256": (audit_entry.detail or {}).get("file_sha256"),
-        },
-    )
-
     logger.info("pipeline_complete", doc_id=manifest.doc_id, archive=str(archive_path))
     # Completion echo (HUB-037): Gmail-intake documents get the outcome
     # (archive entry + audit chain) replied onto their source email thread.
@@ -3615,46 +3424,7 @@ def archive_node(state: DocumentState) -> dict[str, Any]:
 
     dispatch_relations_scan(manifest.model_dump(mode="json"))
     _maybe_export_warehouse(manifest.doc_id)
-    return {"stage": PipelineStage.ARCHIVED.value, "audit_metrics": audit_metrics}
-
-
-def _terminal_audit_row(state: dict, *, event: str, actor: str, terminal_node: str | None = None,
-                        refs: dict | None = None) -> dict | None:
-    """Write a terminal audit row and return its metrics, even if writing fails.
-
-    A metrics computation error is logged and returns ``None`` for the metrics;
-    row writing is best-effort.
-    """
-    from audit.row import EVENT_STAGE, row_metrics, write_row
-
-    try:
-        metrics = row_metrics(state, stage=EVENT_STAGE.get(event, state.get("stage") or ""))
-    except Exception:
-        logger.exception("audit_row_metrics_failed", doc_id=state.get("doc_id"), event_name=event)
-        metrics = None
-    write_row(state, event=event, actor=actor, refs=refs, metrics=metrics, terminal_node=terminal_node)
-    return metrics
-
-
-def audit_failed_node(state: DocumentState) -> dict[str, Any]:
-    """Terminal node of every stop edge (spec §5.1): writes the document's ``failed`` row.
-
-    The node that stopped the run already moved the file and saved the
-    manifest; this only records the outcome.
-    """
-    from schemas.manifest import PipelineStage
-
-    metrics = _terminal_audit_row(
-        {**state, "stage": PipelineStage.FAILED.value},
-        event="failed",
-        actor="pipeline",
-        terminal_node="audit_failed",
-    )
-    if state.get("review_decision") == "rejected":
-        # A rejection exported when it flipped the catalog to ``failed`` (``_finalize_human_rejection``),
-        # before this row existed: export again so the cold store carries the row.
-        _maybe_export_warehouse(state.get("doc_id", ""))
-    return {"stage": PipelineStage.FAILED.value, "audit_metrics": metrics}
+    return {"stage": PipelineStage.ARCHIVED.value}
 
 
 def _maybe_export_warehouse(doc_id: str) -> None:
@@ -3670,22 +3440,30 @@ def _maybe_export_warehouse(doc_id: str) -> None:
 
 
 def _run_coro(coro):
-    """Run a coroutine factory from sync code on the process-wide storage loop.
+    """Run a coroutine from a sync context: a fresh loop in this thread, or,
+    when a loop is already running in this thread, a fresh loop in a helper
+    thread.
 
-    Graph nodes execute from the watcher's daemon threads (no loop) and from
-    the API's ``asyncio.to_thread`` (a loop running in another thread). Both
-    now submit to ONE long-lived loop (``storage.loop_bridge``), so all sync
-    callers share a single SQLAlchemy engine instead of paying a fresh loop,
-    engine and set of SQLite connections per call. ``MAILROOM_DB_SHARED_LOOP=0``
-    restores the old ``asyncio.run`` per call.
-
-    No timeout: a write under ``storage.db.run_write_with_retry`` can
-    legitimately take ~30 s, and a timeout raised after the write had
-    committed logged a false error.
+    `asyncio.get_event_loop()` is deprecated when no loop is running, and
+    graph nodes execute both from the watcher's daemon threads (no loop) and
+    from the API's `asyncio.to_thread` (a running loop in another thread), so
+    both branches are needed.
     """
-    from storage.loop_bridge import run_sync
+    import asyncio
 
-    return run_sync(coro)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro())
+    import concurrent.futures
+
+    # get_running_loop() only sees a loop running in THIS thread; blocking on
+    # a future scheduled onto it would deadlock, so use a helper thread.
+    # No timeout: the ``with`` block waits for the thread anyway, and a write
+    # under ``storage.db.run_write_with_retry`` can legitimately take ~30 s.
+    # A timeout here raised after the write had committed, logging a false error.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro()).result()
 
 
 def _file_sha256(path) -> str:
@@ -3738,6 +3516,48 @@ def _write_audit_log(entry):
         _run_coro(_write)
     except Exception:
         logger.exception("audit_log_write_error")
+
+
+def _emit_stage_audit(state: dict, event: str, actor: str = "pipeline", detail: dict | None = None) -> None:
+    """Append a hash-chained audit entry for a stage transition (audit A-1).
+
+    Before this, only the archivist and review decisions produced audit
+    entries — classify/extract/retries/guardrails/Boss/review-routing/failures
+    existed only in state + Langfuse. This gives every stage transition a
+    chained, durable record so the compliance log answers "what decisions were
+    made about this document, and when".
+
+    Best-effort by design (an audit-write failure must never fail the run),
+    but unlike the old swallow, the failure is logged with the event name so
+    an operator can detect a gap (AUDIT_GAP).
+    """
+    doc_id = state.get("doc_id")
+    if not doc_id:
+        return
+    try:
+        from schemas.audit import build_audit_entry
+
+        entry = build_audit_entry(
+            doc_id=doc_id,
+            matter_id=state.get("matter_id", "DEFAULT"),
+            event=event,
+            actor=actor,
+            detail={
+                **(detail or {}),
+                "stage": state.get("stage"),
+                "doc_type": state.get("doc_type"),
+                "contract_subtype": state.get("contract_subtype"),
+            "doc_subclass": state.get("doc_subclass"),
+                "classification_confidence": state.get("classification_confidence"),
+                "extraction_confidence": state.get("extraction_confidence"),
+                "escalation_reason": state.get("escalation_reason"),
+                "run_attempt": state.get("run_attempt"),
+            },
+            prev_hash=_latest_audit_hash(doc_id),
+        )
+        _write_audit_log(entry)
+    except Exception:
+        logger.warning("audit_gap", event=event, doc_id=doc_id, exc_info=True)
 
 
 def _persist_scores(state: dict, scores: dict):
@@ -3824,8 +3644,8 @@ def _resolved_models(state: dict) -> str:
 
 
 def _prompt_versions(state: dict) -> str:
-    """Prompt versions bound during the run (best-effort; under the Langfuse
-    opt-in managed prompts link generations; vendored agents use their versioned prompts)."""
+    """Prompt versions bound during the run (best-effort; Langfuse-managed
+    prompts link generations; vendored agents use their versioned prompts)."""
     try:
         from llm.prompts import _bound_prompt_versions
 
@@ -3889,7 +3709,6 @@ def _touch_heartbeat(state: dict) -> None:
 
 
 def build_graph(checkpointer=None):
-    """Compile the document graph with scoring before catalog write and audit rows at terminal nodes."""
     if checkpointer is None:
         checkpointer = _build_checkpointer()
 
@@ -3908,15 +3727,8 @@ def build_graph(checkpointer=None):
     slots = decision_points.prepare_slots()
     decision_points.install_rules(slots)
 
-    # Decision-model slots (taxonomy ``decision_slots:``, every slot baseline by default):
-    # validated now; with every slot baseline no node is wrapped and no rule registered.
-    from graph import decision_slots
-
-    slot_cfg = decision_slots.get_slots()
-    decision_slots.install_rules(slot_cfg)
-
     def _dp(node: str, fn):
-        return decision_slots.wrap_node(node, decision_points.wrap_node(node, fn, slots), slot_cfg)
+        return decision_points.wrap_node(node, fn, slots)
 
     workflow = StateGraph(DocumentState)
 
@@ -3939,26 +3751,11 @@ def build_graph(checkpointer=None):
         "classification_arbiter",
         traced_node("arbitrate-classification")(_bounded(_dp("classification_arbiter", classification_arbiter_node))),
     )
-    workflow.add_node("human_review", traced_node("route-for-review")(_bounded(decision_slots.wrap_human_review(decision_points.wrap_human_review(human_review_node, slots), slot_cfg))))
+    workflow.add_node("human_review", traced_node("route-for-review")(_bounded(decision_points.wrap_human_review(human_review_node, slots))))
     workflow.add_node("boss_escalation", traced_node("adjudicate-conflict")(_bounded(_dp("boss_escalation", boss_escalation_node))))
     workflow.add_node("compile_report", traced_node("compile-report")(_bounded(_dp("compile_report", compile_report_node))))
     workflow.add_node("catalog_write", traced_node("write-catalog")(_bounded(catalog_write_node)))
     workflow.add_node("archive", traced_node("archive-document")(_bounded(archive_node)))
-    # Not _bounded on purpose: the terminal "failed" row must be written even when the
-    # run deadline or token budget has just been spent.
-    workflow.add_node("audit_failed", traced_node("audit-failed")(audit_failed_node))
-    # Unified audit row (spec 5.1): the report is scored before it is catalogued. Nodes only;
-    # their edges are declared in route_spec.scoring_topology().
-    from graph.scoring_nodes import add_scoring_nodes
-
-    add_scoring_nodes(workflow, wrap=lambda span, fn: traced_node(span)(_bounded(fn)))
-
-    # Fail at runtime graph construction if a decorator drifts from the
-    # provider-neutral contract; export checks use the same assertion.
-    from graph.contract import node_row
-
-    for node_id, spec in workflow.nodes.items():
-        node_row(node_id, getattr(spec.runnable, "func", spec.runnable))
 
     # Edge topology is declared once, in graph/route_spec.py (ROUTE_SPECS / PLAIN_EDGES):
     # validated against the nodes above, then wired. Routers keep their names and logic.
@@ -4020,51 +3817,13 @@ def _abort_review_evidence(state: dict, doc_id: str | None) -> dict[str, Any]:
     }
 
 
-def _checkpoint_values(graph, config, unapplied: list[dict] | None = None) -> dict:
-    """The last checkpointed state of this run (its trace and decisions), or ``{}``.
-
-    ``unapplied`` are the visits of nodes that raised (see
-    ``tracing.collect_unapplied_visits``); the checkpoint never saw them, so they
-    are added to the returned ``audit_trace``.
-    """
-    try:
-        snapshot = graph.get_state(config)
-        values = getattr(snapshot, "values", None)
-        checkpoint = dict(values) if isinstance(values, dict) else {}
-    except Exception:
-        checkpoint = {}
-    if unapplied:
-        checkpoint["audit_trace"] = [*(checkpoint.get("audit_trace") or []), *unapplied]
-    return checkpoint
-
-
-def _append_unapplied_visits(graph, config, unapplied: list[dict]) -> None:
-    """Add the visits of a node that paused in ``interrupt()`` to the parked checkpoint.
-
-    The node's own update (and so its visit) is dropped when it pauses; the same
-    ``update_state`` append that records a review decision on a parked document
-    (``audit.events``) puts it back. Best-effort: a pause is never failed by it.
-    """
-    if not unapplied:
-        return
-    try:
-        graph.update_state(config, {"audit_trace": list(unapplied)})
-    except Exception:
-        logger.warning("audit_visit_unrecorded", exc_info=True)
-
-
-def _finalize_aborted(
-    initial_state: dict, reason: str, *, failure_class: str | None = None, checkpoint: dict | None = None
-) -> dict:
+def _finalize_aborted(initial_state: dict, reason: str, *, failure_class: str | None = None) -> dict:
     """Turn a run that hit a hard limit (or crashed) into a failed result.
 
     Moves the file to the failed bin with a manifest noting the abort, and
     returns a result dict that still carries doc/attempt fields so the run is
     scored (run_aborted=1) and visible in the catalog instead of stranding in
     processing/. ``failure_class`` distinguishes timeout vs auth vs I/O.
-    ``checkpoint`` supplies the last trace and decisions for the failed audit
-    row; only the abort's own outcome fields (stage, error, failure class) are
-    laid over it, never the rest of ``initial_state``.
     """
     from pipeline.bins import move_to_failed, save_manifest
     from schemas.manifest import DocumentManifest, PipelineStage
@@ -4111,13 +3870,6 @@ def _finalize_aborted(
         manifest.escalation_reason = tagged
         state["error_message"] = tagged
         state["escalation_reason"] = tagged
-    # What the abort itself decided. Only these keys are laid over the checkpoint
-    # for the audit row: the rest of ``state`` is the run's initial-state defaults
-    # (``doc_type=None``, counters at 0) and must not hide what the run had decided.
-    abort_outcome = {k: state[k] for k in ("doc_id", "stage", "run_aborted", "error_message")}
-    if failure_class:
-        abort_outcome["failure_class"] = state["failure_class"]
-        abort_outcome["escalation_reason"] = state["escalation_reason"]
 
     file_path_str = state.get("file_path") or ""
     if file_path_str and not Path(file_path_str).exists():
@@ -4153,21 +3905,19 @@ def _finalize_aborted(
         _write_catalog_record(state, manifest)
     except Exception:
         logger.exception("abort_catalog_write_error", doc_id=manifest.doc_id)
-    # An unmigrated audit database cannot take the unified failed row below, so the abort also
-    # keeps the per-event ``run_aborted`` entry it always had (no-op once migrated).
-    from audit.legacy_events import emit_stage_event
-
-    emit_stage_event(
-        {**state, "doc_id": manifest.doc_id}, "run_aborted", actor="pipeline",
-        detail={"reason": reason, "failure_class": failure_class or "unexpected"},
-    )
-    # Unified audit row (spec §5.3): the failed row, from the last checkpoint
-    # (its trace and decisions) overlaid with the abort outcome.
-    state["audit_metrics"] = _terminal_audit_row(
-        {**state, **(checkpoint or {}), **abort_outcome}, event="failed", actor="pipeline"
-    )
+    # A-1: a failed/aborted run is a compliance-record event (previously only
+    # archived/reviewed runs left audit entries).
+    try:
+        _emit_stage_audit(
+            state,
+            "run_aborted",
+            actor="pipeline",
+            detail={"reason": reason, "failure_class": failure_class or "unexpected"},
+        )
+    except Exception:
+        logger.exception("abort_audit_write_error", doc_id=manifest.doc_id)
     # Completion echo (HUB-037): failed Gmail-intake runs report on-thread
-    # too.
+    # too — AFTER the run_aborted audit entry so the trail is complete.
     from pipeline.gmail_intake import dispatch_intake_echo
 
     dispatch_intake_echo(manifest.model_dump(mode="json"))
@@ -4435,8 +4185,7 @@ def _execute_run(
 
     ``invoke_input`` + ``thread_id`` resume a paused ``interrupt()`` via
     ``Command(resume=...)``. An interrupt pause is a successful review park,
-    not an aborted run. Terminal audit metrics are reused for emitted scores
-    when available, and scoring-block scores are emitted separately.
+    not an aborted run.
     """
     import os
     from pipeline import limits
@@ -4468,7 +4217,6 @@ def _execute_run(
     deadline = started_at + float(limits.get_deadline_seconds())
     limits.reset_run_usage()
     limits.set_run_deadline(deadline)
-    limits.set_run_started(started_at)
     thread_id = (
         thread_id
         or initial_state.get("checkpoint_thread_id")
@@ -4523,20 +4271,6 @@ def _execute_run(
 
     oracle_routing = oracle_routing_enabled()
     trace_metadata["oracle_routing"] = oracle_routing
-    # A/B arms of the confidence thresholds (MAILROOM_CONFIDENCE_PROFILE) must be
-    # told apart in the traces; an unknown profile name fails the run here.
-    from pipeline.config import confidence_profile_name
-
-    trace_metadata["confidence_profile"] = confidence_profile_name()
-    # Active prompt set (llm/prompt_sets/catalog.yaml), so an A/B result set says
-    # which prompts produced it.
-    from llm.prompt_sets import active_prompt_set, prompt_ids
-
-    from llm.prompts import prompt_source
-
-    trace_metadata["prompt_set"] = active_prompt_set()
-    trace_metadata["prompt_source"] = prompt_source()
-    trace_metadata["prompt_ids"] = prompt_ids()
     if oracle_routing and ground_truth:
         _warn_oracle_routing_once(run_id)
     public_gt = _public_ground_truth(ground_truth)
@@ -4591,12 +4325,8 @@ def _execute_run(
         if invoke_input is None:
             payload = initial_state
         _run_log.bind_contextvars(trace_id=state_trace_id)
-        # A node that raises or pauses in ``interrupt()`` returns no update, so
-        # LangGraph drops its visit; the collector hands those visits back here.
-        unapplied: list[dict] = []
         try:
-            with tracing.collect_unapplied_visits() as unapplied:
-                result = graph.invoke(payload, config)
+            result = graph.invoke(payload, config)
         except GraphInterrupt:
             result = {**initial_state, "__interrupt__": True}
         except (limits.RunDeadlineExceeded, limits.RunBudgetExceeded) as exc:
@@ -4614,7 +4344,6 @@ def _execute_run(
                 initial_state,
                 classified["reason"],
                 failure_class=classified["failure_class"],
-                checkpoint=_checkpoint_values(graph, config, unapplied),
             )
         except Exception as exc:
             from pipeline.failures import classify_run_failure
@@ -4629,10 +4358,8 @@ def _execute_run(
                 initial_state,
                 classified["reason"],
                 failure_class=classified["failure_class"],
-                checkpoint=_checkpoint_values(graph, config, unapplied),
             )
         if _result_is_interrupted(result):
-            _append_unapplied_visits(graph, config, unapplied)
             result = _paused_review_result(result, initial_state, thread_id, state_trace_id)
         elif result.get("stage") in {PipelineStage.ARCHIVED.value, PipelineStage.FAILED.value}:
             _discard_checkpoints(graph, thread_id)
@@ -4647,26 +4374,10 @@ def _execute_run(
         # failure to the watcher (the run itself succeeded).
         try:
             metrics = pipeline_scores.compute_run_metrics(result, started_at, time.time())
-            row_scores = result.get("audit_metrics")
-            score_values = pipeline_scores.emit_pipeline_scores(
-                _model_scoring_view(result),
-                metrics,
-                # The terminal node already computed these for the audit row:
-                # emit the same numbers (``subclass_correct`` is row-only).
-                precomputed=(
-                    {k: v for k, v in row_scores.items() if k != "subclass_correct"}
-                    if isinstance(row_scores, dict) else None
-                ),
-            )
+            score_values = pipeline_scores.emit_pipeline_scores(_model_scoring_view(result), metrics)
             _persist_scores(result, score_values)
         except Exception:
             logger.exception("post_run_scoring_failed", doc_id=result.get("doc_id"))
-        # The row's scoring block under its registered names (unified audit row spec §7).
-        try:
-            pipeline_scores.emit_scoring_scores(
-                result.get("scoring"), result.get("extraction_adherence"), trace_id=result.get("trace_id"))
-        except Exception:
-            logger.exception("scoring_block_emit_failed", doc_id=result.get("doc_id"))
         # A-10: persist end-to-end provenance (doc → run → trace → prompt →
         # model → cost) to the catalog row so the chain is reconstructable even
         # with tracing off (the live-DB audit found trace_id empty 60/60).
@@ -4821,7 +4532,6 @@ def run_pipeline(
         "retry_count": 0,
         "conflict_detected": False,
         "boss_conflict_fingerprint": None,
-        "boss_context_records": None,
         "file_path": str(file_path),
         "doc_text": "",
         "doc_pages": [],
@@ -5008,7 +4718,6 @@ def _resolve_rejection(manifest, review_file: Path, payload: dict) -> dict[str, 
     )
     if thread_id:
         _discard_checkpoints(graph, thread_id)
-    _stateless_reject_audit_row(manifest, outcome["file_path"], label if isinstance(label, dict) else None)
     logger.info("review_stateless_reject", doc_id=manifest.doc_id)
     return {
         "doc_id": manifest.doc_id,
@@ -5017,78 +4726,6 @@ def _resolve_rejection(manifest, review_file: Path, payload: dict) -> dict[str, 
         "review_decision": "rejected",
         "file_path": outcome["file_path"],
     }
-
-
-def _stateless_reject_audit_row(manifest, file_path: str, label: dict | None) -> None:
-    """Write the ``failed`` row of a rejection that has no live checkpoint (spec §5.1, §5.3).
-
-    The live rejection reaches ``audit_failed`` through the graph. After a restart the
-    checkpoint is gone, so this builds the same row from what the manifest kept: the
-    parked decisions and the reviewer's rejection as a ``human_review`` visit, then the
-    ``audit_failed`` terminal node. The parked trace is lost with the checkpoint, so the
-    row says ``trace_incomplete`` rather than inventing it. Best-effort like every audit
-    write: ``write_row`` never raises and marks the manifest.
-    """
-    import contextvars
-    import time
-    from datetime import datetime, timezone
-
-    from audit.trace import visit
-    from pipeline.bins import load_manifest
-    from pipeline.limits import reset_run_usage, set_run_started
-
-    doc_id = manifest.doc_id
-    try:
-        # Reload: ``_finalize_human_rejection`` just saved the failed stage, reason and label.
-        current = load_manifest(doc_id) or manifest
-        state = _stateless_reject_state(current, file_path, label)
-        now = datetime.now(timezone.utc)
-        state["audit_trace"] = [visit("human_review", state, {"review_decision": state["review_decision"]},
-                                       started_at=now, ended_at=now)]
-
-        def write() -> None:
-            # This rejection made no LLM call and took no time of its own: account it from a fresh run, in an
-            # isolated context, so the previous document's usage and start time (still retained on this
-            # thread) never reach its metrics.
-            reset_run_usage()
-            set_run_started(time.time())
-            _terminal_audit_row(state, event="failed", actor="pipeline", terminal_node="audit_failed")
-
-        contextvars.copy_context().run(write)
-    except Exception:
-        # The file, catalog and manifest are already final: a row that cannot be built must not turn
-        # a completed rejection into a 500.
-        logger.exception("audit_row_build_failed", doc_id=doc_id, event_name="failed")
-    # ``_finalize_human_rejection`` exported before this row existed; export again with it.
-    _maybe_export_warehouse(doc_id)
-
-
-def _stateless_reject_state(current, file_path: str, label: dict | None) -> dict[str, Any]:
-    """The state of a stateless rejection's ``failed`` row, from the manifest ``_finalize_human_rejection`` saved."""
-    doc_id = current.doc_id
-    state: dict[str, Any] = {
-        "doc_id": doc_id,
-        "matter_id": current.matter_id,
-        "original_filename": current.original_filename,
-        "stage": PipelineStage.FAILED.value,
-        "review_decision": "rejected",
-        "escalation_reason": current.escalation_reason,
-        "trace_id": current.trace_id,
-        "doc_type": current.doc_type,
-        "contract_subtype": current.contract_subtype,
-        "doc_subclass": getattr(current, "doc_subclass", None),
-        "classification_confidence": current.classification_confidence,
-        "classification_attempts": current.classification_attempts,
-        "extracted_data": current.extracted_data,
-        "extraction_confidence": current.extraction_confidence,
-        "extraction_attempts": current.extraction_attempts,
-        "file_path": file_path,
-        "file_sha256": (_file_sha256(file_path) if file_path else "") or None,
-        "trace_incomplete": True,
-        **_manifest_evidence_state(current),
-        **({"human_label": label} if label is not None else {}),
-    }
-    return state
 
 
 def _run_human_applied_stateless(manifest, review_file: Path, payload: dict) -> dict[str, Any]:
@@ -5129,7 +4766,6 @@ def _run_human_applied_stateless(manifest, review_file: Path, payload: dict) -> 
         "retry_count": 0,
         "conflict_detected": False,
         "boss_conflict_fingerprint": None,
-        "boss_context_records": None,
         "file_path": str(review_file),
         "doc_text": "",
         "doc_pages": [],
@@ -5257,7 +4893,6 @@ def resume_from_review(
         "retry_count": 0,
         "conflict_detected": False,
         "boss_conflict_fingerprint": None,
-        "boss_context_records": None,
         "file_path": str(queued),
         "doc_text": doc_text,
         "doc_pages": doc_pages,

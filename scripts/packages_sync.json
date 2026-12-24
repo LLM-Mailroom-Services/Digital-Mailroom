@@ -9,8 +9,8 @@
     },
     "llm-dojo-scoring": {
       "branch": "main",
-      "synced_at": "2026-11-04T17:15:24Z",
-      "synced_sha": "35656e31d74f784a99434e870583ce9c8b0ff840",
+      "synced_at": "2026-12-24T01:52:49Z",
+      "synced_sha": "7d69bbda9d1f2bfee1e3d78b5bca0a97dcb8df1e",
       "url": "https://github.com/Exios66/llm-dojo-scoring.git"
     },
     "llm-mailroom": {

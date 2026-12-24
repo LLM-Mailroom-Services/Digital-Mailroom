@@ -893,23 +893,58 @@ class TestRewrittenUpstream(TestCursorSquashImport):
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], new[-1])
 
-    def test_r4_guard_runs_even_when_the_cursor_is_not_an_ancestor(self):
+    def squashed_source(self):
+        """The source squashed U1 and U2 into one commit; returns the hub's cursor (U1)."""
         # hub history as in production: the package arrived by `subtree add --squash`
         shutil.rmtree(self.mono)
         git(self.tmp, "init", "-q", "-b", "main", str(self.mono), check=True)
         git(self.mono, "commit", "-q", "--allow-empty", "-m", "root", check=True)
         git(self.mono, "subtree", "add", "--squash", f"--prefix=packages/{PKG}", str(self.origin), "main", check=True)
         u1, _ = self.pr223_shape(hub_conflict=False)
-        git(self.mono, "fetch", "-q", str(self.src), "main")
         (self.src / "notes.txt").write_text("n1\n")
         git(self.src, "add", "-A", check=True)
         git(self.src, "commit", "-m", "U3", check=True)
         git(self.src, "reset", "-q", "--soft", "HEAD~2", check=True)  # one commit U1 -> U2'
         git(self.src, "commit", "-m", "U2'", check=True)
         self.rewrite(drop_u1=True)
-        extra = ["--legacy-merge"] if "--legacy-merge" in SCRIPT.read_text() else []
-        res = self.run_script("pull", "--squash", *extra, "--package", PKG, "--json", env_extra=self.origin_env)
-        self.assertEqual(res.returncode, 5)
+        return u1
+
+    def legacy_pull(self):
+        return self.run_script("pull", "--squash", "--legacy-merge", "--package", PKG, "--json",
+                               env_extra=self.origin_env)
+
+    STALE = [{"path": f"packages/{PKG}/flat.py", "kind": "stale"}]
+
+    def test_r4_guard_runs_even_when_the_cursor_is_not_an_ancestor(self):
+        u1 = self.squashed_source()
+        git(self.mono, "fetch", "-q", str(self.src), u1, check=True)  # old cursor objects present
+        res = self.legacy_pull()
+        self.assertEqual(res.returncode, 5, res.stderr + res.stdout)
+        self.assertEqual(self.json_record(res)["parity_violations"], self.STALE)
+        self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u1)
+
+    def test_r5_guard_uses_the_recorded_tree_when_the_cursor_commit_is_gone(self):
+        u1 = self.squashed_source()
+        tree = sha_of(self.src, f"{u1}^{{tree}}")
+        # the tree's objects without the commit: import the tree under a new commit
+        keep = git(self.src, "commit-tree", tree, "-m", "content only", check=True).stdout.strip()
+        git(self.src, "branch", "keep", keep, check=True)
+        git(self.mono, "fetch", "-q", str(self.src), "keep", check=True)
+        self.assertNotEqual(git(self.mono, "cat-file", "-e", u1).returncode, 0)
+        man = self.read_manifest(); man["packages"][PKG]["synced_tree"] = tree
+        (self.tmp / "manifest.json").write_text(json.dumps(man))
+        res = self.legacy_pull()
+        self.assertEqual(res.returncode, 5, res.stderr + res.stdout)
+        self.assertEqual(self.json_record(res)["parity_violations"], self.STALE)
+        self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u1)
+
+    def test_r6_an_import_the_guard_cannot_judge_is_refused_before_it_starts(self):
+        u1 = self.squashed_source()  # fresh clone: neither the cursor nor its tree is here
+        pre = sha_of(self.mono)
+        res = self.legacy_pull()
+        self.assertEqual(res.returncode, 5, res.stderr + res.stdout)
+        self.assertIn("parity guard", self.json_record(res)["remediation"])
+        self.assertEqual(sha_of(self.mono), pre)
         self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u1)
 
 

@@ -165,7 +165,8 @@ echo "exit=$?"
 | exit 4 | git/internal error | stop, paste the output into the card |
 | exit 5 with `PARITY VIOLATION` | the import does not match the source at paths the hub never changed | undo it (`git reset --hard <pre-pull sha>`); never hand-fix the listed paths. Re-run on git >= 2.40 with a valid cursor |
 | `using <sha>, the upstream commit with an identical tree` | the source rewrote its history; the driver found the same content under a new commit id | nothing: the import continues with an exact base |
-| exit 5 with `refusing the import` | the cursor is not on the source's history and no source commit has its tree | point `synced_sha` at the source commit the hub content came from. `--legacy-merge` lets `git subtree pull` pick the base instead; the parity guard still runs |
+| exit 5 with `refusing the import` | the cursor is not on the source's history and no source commit has its tree | point `synced_sha` at the source commit the hub content came from. `--legacy-merge` lets `git subtree pull` pick the base instead; the parity guard still checks the result |
+| exit 5 with `the parity guard cannot check this import` | this clone has neither the old cursor commit nor its recorded tree, so a wrong import could not be noticed | fetch that commit from an older clone, or point `synced_sha` at the source commit the hub content came from, then retry |
 
 **Step 4 — on conflict, import through a PR branch.**
 

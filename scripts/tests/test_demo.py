@@ -95,11 +95,26 @@ class DemoTest(unittest.TestCase):
 
     def test_a_failed_download_says_what_to_do(self):
         # The pipeline's own message when Hugging Face is unreachable or rate-limits the request.
-        refusal = "RuntimeError: cannot resolve revision 'v9.3' of x/y (HfHubHTTPError: 429) - refusing to load"
-        rc, _, err = self.run_main(FakePipeline(pilot_rc=1, pilot_err=refusal))
+        for refusal in (
+            "RuntimeError: cannot resolve revision 'v9.3' of x/y (HfHubHTTPError: 429) - refusing to load",
+            "Traceback (most recent call last):\n  ...\nhttpx.HTTPStatusError: Client error '429 Too Many Requests' "
+            "for url 'https://huggingface.co/datasets/x/y/resolve/v9.3/train.parquet'\nFor more information check: "
+            "https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/429\n",
+            "Traceback (most recent call last):\n  ...\nhttpx.ConnectError: [Errno -2] Name or service not known\n",
+        ):
+            with self.subTest(refusal[-60:]):
+                rc, _, err = self.run_main(FakePipeline(pilot_rc=1, pilot_err=refusal))
+                self.assertEqual(rc, 1)
+                self.assertIn("wait a minute and try again", err)
+                self.assertNotIn("Error", err)
+
+    def test_a_document_that_errored_fails_the_demo_and_says_why(self):
+        # run_pilot.py exits 0 and writes a row without a stage when one document raises.
+        broken = {"filename": "b.txt", "status": "error", "error": "ValueError: bad page"}
+        rc, out, err = self.run_main(FakePipeline(samples=[SAMPLES[0], broken]))
         self.assertEqual(rc, 1)
-        self.assertIn("wait a minute and try again", err)
-        self.assertNotIn("RuntimeError", err)
+        self.assertIn("b.txt: ValueError: bad page", err)
+        self.assertNotIn("Recorded steps", out)
 
     def test_the_work_folder_is_removed_unless_kept(self):
         made = []

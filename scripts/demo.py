@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -112,7 +113,9 @@ def table(samples: list[dict], paths: list[list[str]]) -> str:
 def run(work: Path) -> int:
     print("Running five documents, one per type, through the pipeline (about 15 seconds)...\n")
     done = run_script("run_pilot.py", ["--mock", "--dataset", "hf", "--per-class", "1"], work)
-    if done.returncode != 0 and "cannot resolve revision" in done.stderr:
+    # The model is a stand-in, so the only thing the run fetches is the sample documents:
+    # a failed revision lookup or any httpx error means that download failed.
+    if done.returncode != 0 and re.search(r"cannot resolve revision|^httpx\.\w+:", done.stderr, re.M):
         raise DemoError(
             "the sample documents could not be downloaded from Hugging Face.\n"
             "Check your internet connection, or wait a minute and try again: the site limits frequent requests."
@@ -120,6 +123,9 @@ def run(work: Path) -> int:
     if done.returncode != 0:
         raise DemoError(f"the pipeline stopped with exit code {done.returncode}:\n{done.stderr[-800:]}")
     samples = load_report(work)
+    errors = [f"{s.get('filename') or 'a document'}: {s.get('error')}" for s in samples if s.get("status") == "error"]
+    if errors:  # the pipeline itself still exits 0, and the table below needs every document
+        raise DemoError("the pipeline could not process every document:\n" + "\n".join(errors))
     print(table(samples, audit_paths(work / "mailroom.db")))
     outcomes = Counter(s.get("stage") or "unknown" for s in samples)
     print("\n" + ", ".join(f"{n} {name}" for name, n in outcomes.most_common()) + ". No model was called.")

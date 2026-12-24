@@ -60,8 +60,10 @@ conflict leaves the worktree untouched (exit 3, or the branch flow with
 ancestor of the tip: the driver then uses the upstream commit whose tree is
 identical to the cursor's (or to the recorded ``synced_tree``) as the base. If
 there is none, the import is refused (exit 5) and nothing changes.
-``--legacy-merge`` opts in to ``git subtree pull``, which picks its own base;
-the parity guard below still runs.
+``--legacy-merge`` opts in to ``git subtree pull``, which picks its own base.
+The parity guard below still has to judge the result, so it needs the old
+cursor commit or its recorded tree in this clone; without either, the import is
+refused (exit 5) before anything changes.
 
 Parity guard (DMR-117, both import paths): every path the hub left alone
 since the cursor (hub blob == cursor blob) must equal the source tip after the
@@ -919,10 +921,11 @@ def import_parity_violations(package: str, cursor: str | None, pre_head: str, ti
                   (the doubled-hunk class)
     Hub-ahead paths (hub blob != cursor blob) are ownership questions, so they
     are reported by ``hub_ahead_paths`` and not judged here. Gitignored
-    heavy-asset prunes are exempt. Without a usable cursor, nothing can be
-    judged and the list is empty (the caller says so).
+    heavy-asset prunes are exempt. ``cursor`` may be a commit or a tree
+    (``parity_base``). An empty list also means "nothing to compare with" when
+    it is None, so callers must rule that out with ``unjudgeable`` first.
     """
-    if not cursor or not rev_exists(cursor) or not rev_exists(tip):
+    if not cursor or not tree_of(cursor) or not rev_exists(tip):
         return []
     prefix = f"packages/{package}"
     c_map, u_map = tree_map(cursor), tree_map(tip)
@@ -942,7 +945,7 @@ def import_parity_violations(package: str, cursor: str | None, pre_head: str, ti
 
 def hub_ahead_paths(package: str, cursor: str | None, pre_head: str) -> list[str]:
     """Paths the hub changed since the cursor (need an ownership review)."""
-    if not cursor or not rev_exists(cursor):
+    if not cursor or not tree_of(cursor):
         return []
     prefix = f"packages/{package}"
     c_map, h_map = tree_map(cursor), tree_map(pre_head, prefix)
@@ -966,6 +969,25 @@ def cursor_usable(cursor: str | None, tip: str) -> str | None:
 def tree_of(rev: str) -> str | None:
     r = git(["rev-parse", "--verify", "--quiet", f"{rev}^{{tree}}"])
     return r.stdout.strip() if r.returncode == 0 else None
+
+
+def parity_base(cursor: str | None, synced_tree: str | None) -> str | None:
+    """What the hub last imported: the cursor commit, or its recorded tree when a
+    rewritten source left this clone without the commit. None = neither is here."""
+    return next((rev for rev in (cursor, synced_tree) if rev and tree_of(rev)), None)
+
+
+def unjudgeable(cursor: str | None, base: str | None) -> str | None:
+    """Why the parity guard cannot judge an import, or None when it can.
+
+    A package that never had a cursor has no earlier import to compare with, so
+    that case is allowed.
+    """
+    if base or not cursor:
+        return None
+    return (f"the parity guard cannot check this import: neither the sync cursor {cursor[:12]} nor its "
+            "recorded tree is in this clone. Fetch that commit (git fetch <url> <sha>, or from an older "
+            "clone), or point synced_sha at the source commit the hub content came from")
 
 
 def remap_cursor(cursor: str | None, synced_tree: str | None, tip: str) -> str | None:
@@ -1097,7 +1119,16 @@ def finish_import(args: argparse.Namespace, manifest: dict, package: str, url: s
         emit(rec)
         return E_GIT
     # Blob comparison only: it needs the cursor's objects, not its ancestry.
-    violations = import_parity_violations(package, cursor, pre_head, tip)
+    base = parity_base(cursor, (manifest.get("packages", {}).get(package) or {}).get("synced_tree"))
+    blind = unjudgeable(cursor, base)
+    if blind:
+        rec = base_record(args.command, package)
+        rec.update({"exit_code": E_VERIFY, "error_class": ERROR_CLASS[E_VERIFY], "upstream_tip": tip[:12],
+                    "remediation": f"{blind}. Undo the import ({undo}); the cursor was NOT advanced"})
+        emit(rec)
+        warn(f"!! {package}: {blind}")
+        return E_VERIFY
+    violations = import_parity_violations(package, base, pre_head, tip)
     if violations:
         for v in violations:
             warn(f"!! {package}: PARITY VIOLATION (DMR-117): {v['path']} is {v['kind']} — the hub "
@@ -1261,6 +1292,15 @@ def cmd_pull(args: argparse.Namespace) -> int:
                 warn(f"!! {package}: refusing the import: {why_not}; nothing was changed")
                 worst = max(worst, E_VERIFY)
                 continue
+            blind = unjudgeable(cursor, parity_base(cursor, entry.get("synced_tree")))
+            if blind:
+                rec = base_record(args.command, package)
+                rec.update({"exit_code": E_VERIFY, "error_class": ERROR_CLASS[E_VERIFY],
+                            "upstream_tip": head[:12], "remediation": blind})
+                emit(rec)
+                warn(f"!! {package}: refusing the import: {blind}; nothing was changed")
+                worst = max(worst, E_VERIFY)
+                continue
             warn(f"!! {package}: --legacy-merge: {why_not}; using `git subtree pull --squash`. "
                  "Review the import diff by hand against the source tip.")
         pre_head = git(["rev-parse", "HEAD"]).stdout.strip()
@@ -1345,7 +1385,8 @@ def cmd_pull(args: argparse.Namespace) -> int:
             )
         # Aborted cleanly — the worktree is back on the pre-pull state.
         if args.open_pr:
-            rc, rec = pr_branch_flow(args, package, url, head, cs, cursor=cursor)
+            rc, rec = pr_branch_flow(args, package, url, head, cs, cursor=cursor,
+                                     synced_tree=(entries.get(package) or {}).get("synced_tree"))
             emit(rec)
             if rc == E_OK:
                 render_conflict_summary(package, head, cs, aborted=True, pr_url=rec["pr_url"])
@@ -1431,7 +1472,8 @@ def pr_body(package: str, url: str, head: str, cs: dict, resolve: str) -> str:
 
 
 def pr_branch_flow(args: argparse.Namespace, package: str, url: str, head: str,
-                   cs: dict, *, cursor: str | None = None) -> tuple[int, dict]:
+                   cs: dict, *, cursor: str | None = None,
+                   synced_tree: str | None = None) -> tuple[int, dict]:
     """Import the upstream tip onto a PR branch (`pull --open-pr`).
 
     Precondition: main clean + the conflicting merge aborted (cmd_pull verified
@@ -1515,8 +1557,7 @@ def pr_branch_flow(args: argparse.Namespace, package: str, url: str, head: str,
         merged = subprocess.CompletedProcess([], 0)
     else:
         warn(f"!! {package}: legacy history merge (no usable cursor or git < 2.40) — git picks the "
-             "merge base, and stale paths are possible; the DMR-117 parity guard runs only "
-             "with a usable cursor")
+             "merge base, and stale paths are possible; the DMR-117 parity guard checks the result")
         merged = git_foreground(
             ["merge", "--no-ff", "-m", msg, "-s", "recursive",
              f"-Xsubtree=packages/{package}", f"-X{args.resolve}", "FETCH_HEAD"],
@@ -1560,7 +1601,11 @@ def pr_branch_flow(args: argparse.Namespace, package: str, url: str, head: str,
              f"(ours {d['ours']}, theirs {d['theirs']}) — review before merging this import")
     record["resolution_divergences"] = divergences
     # DMR-117: every path the hub left alone since the cursor must equal the source tip.
-    violations = import_parity_violations(package, cursor, pre_head, theirs)
+    base = parity_base(cursor, synced_tree)
+    blind = unjudgeable(cursor, base)
+    if blind:
+        return teardown(E_VERIFY, f"!! {package}: {blind} — not pushing", blind)
+    violations = import_parity_violations(package, base, pre_head, theirs)
     record["parity_violations"] = violations
     if violations:
         for v in violations:
@@ -1569,7 +1614,7 @@ def pr_branch_flow(args: argparse.Namespace, package: str, url: str, head: str,
                                   f"{len(violations)} path(s) the hub never changed — not pushing",
                         "re-run on a git >= 2.40 with a valid cursor (cursor-based squash import), "
                         "or fix the listed paths on the branch")
-    ahead = hub_ahead_paths(package, cursor, pre_head)
+    ahead = hub_ahead_paths(package, base, pre_head)
     record["hub_ahead_paths"] = ahead
     followups = integration_followups(package)
     record["integration_followups"] = followups

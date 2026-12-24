@@ -8,6 +8,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { LANES } = require("../lib/gh.js");
 
 const html = fs.readFileSync(process.env.BOARD_INDEX || path.join(__dirname, "..", "index.html"), "utf8");
 const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).find((s) => s.includes("window.__kanban"));
@@ -71,6 +72,7 @@ function server({ fail = [], gate = {} } = {}) {
   const db = { cards: [card()], get: () => [200, { cards: db.cards.map((c) => ({ ...c })), canWrite: true }] };
   db.api = async (method, url, body, headers) => {
     if (method === "GET") { const [s, j] = db.get(); return [s, s === 200 ? { ...j, canWrite: headers["X-Board-Key"] === "right" } : j]; }
+    if (body.lane !== undefined && !LANES.some((l) => l.id === body.lane)) return [400, { error: "invalid lane" }]; // as the API does
     if (gate[body.lane]) await gate[body.lane];
     if (method === "PATCH") {
       if (fail.includes(body.lane)) return [502, { error: "github down" }];
@@ -93,17 +95,17 @@ const deferred = () => { let open; const p = new Promise((r) => { open = r; }); 
   await check("a saved move keeps the new lane", async () => {
     const db = server();
     const page = await load(db.api);
-    page.k.moveCard("DMR-001", "in_progress");
+    page.k.moveCard("DMR-001", "in-progress");
     await settle();
-    assert.strictEqual(page.lane(), "in_progress");
-    assert.strictEqual(db.cards[0].lane, "in_progress");
-    assert.ok(page.toasts().some((t) => t.includes("moved to")));
+    assert.strictEqual(page.lane(), "in-progress");
+    assert.strictEqual(db.cards[0].lane, "in-progress");
+    assert.ok(page.toasts().some((t) => t.includes("moved to In Progress")), page.toasts().join());
   });
 
   await check("a failed move returns to the old lane and is not announced as moved", async () => {
-    const page = await load(server({ fail: ["in_progress"] }).api);
-    page.k.moveCard("DMR-001", "in_progress");
-    assert.strictEqual(page.lane(), "in_progress", "the move shows immediately");
+    const page = await load(server({ fail: ["in-progress"] }).api);
+    page.k.moveCard("DMR-001", "in-progress");
+    assert.strictEqual(page.lane(), "in-progress", "the move shows immediately");
     await settle();
     assert.strictEqual(page.lane(), "assigned");
     assert.ok(page.toasts().some((t) => t.includes("save failed")));
@@ -112,23 +114,23 @@ const deferred = () => { let open; const p = new Promise((r) => { open = r; }); 
 
   await check("a late failure does not undo a newer move that was saved", async () => {
     const [slow, release] = deferred();
-    const db = server({ fail: ["in_progress"], gate: { in_progress: slow } });
+    const db = server({ fail: ["in-progress"], gate: { "in-progress": slow } });
     const page = await load(db.api);
-    page.k.moveCard("DMR-001", "in_progress");
-    page.k.moveCard("DMR-001", "needs_attention");
+    page.k.moveCard("DMR-001", "in-progress");
+    page.k.moveCard("DMR-001", "needs-attention");
     await settle();
     release();
     await settle();
-    assert.strictEqual(db.cards[0].lane, "needs_attention");
-    assert.strictEqual(page.lane(), "needs_attention");
+    assert.strictEqual(db.cards[0].lane, "needs-attention");
+    assert.strictEqual(page.lane(), "needs-attention");
   });
 
   await check("two overlapping failed moves end on the saved lane", async () => {
     const [slow, release] = deferred();
-    const db = server({ fail: ["in_progress", "needs_attention"], gate: { needs_attention: slow } });
+    const db = server({ fail: ["in-progress", "needs-attention"], gate: { "needs-attention": slow } });
     const page = await load(db.api);
-    page.k.moveCard("DMR-001", "in_progress");
-    page.k.moveCard("DMR-001", "needs_attention");
+    page.k.moveCard("DMR-001", "in-progress");
+    page.k.moveCard("DMR-001", "needs-attention");
     await settle();
     db.get = () => [503, { error: "rate limited", rateLimited: true }]; // the follow-up read fails too
     release();
@@ -191,6 +193,48 @@ const deferred = () => { let open; const p = new Promise((r) => { open = r; }); 
     const writes = page.calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.url}`);
     assert.deepStrictEqual(writes, ["PATCH /api/board/DMR-001"]);
     assert.strictEqual(db.cards[0].title, "new title");
+  });
+
+  await check("a slow read sent before unlocking does not lock the board again", async () => {
+    const [slow, release] = deferred();
+    const db = server();
+    let reads = 0;
+    const page = await load(async (...req) => {
+      const answer = await db.api(...req);
+      if (req[0] === "GET" && ++reads === 1) await slow; // the page's first read, without a key
+      return answer;
+    }, { key: null, prompt: "right" });
+    await page.click("#btnWriteMode");
+    assert.strictEqual(page.state.canWrite, true);
+    release();
+    await settle();
+    assert.strictEqual(page.state.canWrite, true);
+  });
+
+  await check("a slow read does not undo a move made while it was on its way", async () => {
+    // The save finishes before the old read arrives, or is still running when it does.
+    for (const saveFinishesFirst of [true, false]) {
+      const [slowRead, releaseRead] = deferred();
+      const [slowSave, releaseSave] = deferred();
+      const db = server({ gate: { done: slowSave } });
+      let hold = false;
+      const page = await load(async (...req) => {
+        const answer = await db.api(...req);
+        if (req[0] === "GET" && hold) { hold = false; await slowRead; }
+        return answer;
+      });
+      hold = true;
+      page.k.refreshBoard();
+      await settle();
+      page.k.moveCard("DMR-001", "done");
+      for (const release of saveFinishesFirst ? [releaseSave, releaseRead] : [releaseRead, releaseSave]) {
+        release();
+        await settle();
+        assert.strictEqual(page.lane(), "done", `save finishes first: ${saveFinishesFirst}`);
+      }
+      assert.strictEqual(db.cards[0].lane, "done");
+      assert.strictEqual(page.calls.at(-1).method, "GET", "the skipped read is repeated");
+    }
   });
 
   if (!process.exitCode) console.log(`\n${passed} checks passed`);

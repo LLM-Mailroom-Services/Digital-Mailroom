@@ -25,7 +25,7 @@ Four models sorted the same 1,000 labeled documents (public filings, public emai
 
 The default model matched the best accuracy at a sixth of the cost of the most expensive one. These are development results, not a final exam: 483 of the 1,000 documents had been used in earlier tuning.
 
-Sorting is the part that works well. **The full pipeline is not ready to run unattended.** In end-to-end tests on 180 documents, 38% to 52% went to a person, depending on the set of fields it was asked for. About 16% of the documents it filed on its own fell below the project's quality bar. [Results](docs/RESULTS.md) has the details, the sources and what has not worked.
+Sorting is the part that works well. **The full pipeline is not ready to run unattended.** In end-to-end tests on 180 documents, 38% to 52% went to a person, depending on the set of fields it was asked for. Of the documents it filed on its own, about 16% fell below the project's quality bar on the fields both setups share. With the full set, counting every field, it was 36% (34 of 94). [Results](docs/RESULTS.md) has the details, the sources and what has not worked.
 
 ## How it works
 

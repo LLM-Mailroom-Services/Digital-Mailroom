@@ -32,9 +32,9 @@ invocation**.
 | local-mailroom-sandbox | `uv run pytest packages/local-mailroom-sandbox/tests -q` | 1514 pass / 12 skip | ~1:45 |
 | The-Mailroom | `uv run pytest packages/The-Mailroom/tests -q` | 506 pass / 2 skip | ~22 s |
 | mailroom-corpus-eda | `uv run pytest packages/mailroom-corpus-eda/tests -q` | 337 pass / 19 skip | ~10 s |
-| hub governance tooling | `python3 -m unittest discover scripts/tests` | 108 pass | ~33 s |
+| hub governance tooling | `python3 -m unittest discover scripts/tests` | 109 pass | ~33 s |
 | board-site API | `(cd board-site && node tests/api.test.js)` | 36 checks | <1 s |
-| board-site page | `(cd board-site && node tests/page.test.js)` | 9 checks | <1 s |
+| board-site page | `(cd board-site && node tests/page.test.js)` | 11 checks | <1 s |
 | board-site deploy filter | `(cd board-site && node tests/ignore-build.test.js)` | 6 checks | ~1 s |
 
 All five core suites were green on 2026-10-23 after DMR-098. Before it, The-Mailroom

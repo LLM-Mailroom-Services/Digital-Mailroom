@@ -93,8 +93,9 @@ defines the same gates for CI: `check` + the label audit + the doc-class taxonom
 (`scripts/taxonomy_parity.py`, HUB-019 §65A — fails when the canonical
 five-class surfaces disagree; also triggered by changes to the taxonomy
 surfaces themselves) on every change to `governance/`, `scripts/`, or
-`.github/`. It is currently switched off in the repository settings, so run the
-checks locally.
+`.github/`. It also runs `scripts/audit_references.py` and
+`scripts/release_chain.py check`. It is currently switched off in the repository
+settings, so run all five locally.
 
 The Projects v2 mirror (the *mailroom-hub board* project with
 Lane/Owner/Card fields) needs a one-time interactive scope grant:

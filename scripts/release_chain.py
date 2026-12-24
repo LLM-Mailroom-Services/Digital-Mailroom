@@ -313,6 +313,7 @@ def _relink_footer(new_version: str, previous: str | None) -> None:
         f"[Unreleased]: {base}/compare/{TAG_PREFIX}{new_version}...HEAD",
         f"[{new_version}]: {base}/{own_link}",
     ]
+    text = re.sub(rf"^\[{re.escape(new_version)}\]:.*\n?", "", text, flags=re.MULTILINE)
     text, replaced = re.subn(
         r"^\[Unreleased\]:.*$", "\n".join(links), text, count=1, flags=re.MULTILINE
     )

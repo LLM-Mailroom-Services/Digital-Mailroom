@@ -83,6 +83,22 @@ class RelinkFooterTest(unittest.TestCase):
             ],
         )
 
+    def test_existing_link_for_the_new_version_is_replaced(self):
+        before = (
+            "# Changelog\n\n"
+            f"[Unreleased]: {BASE}/compare/v0.2.0...HEAD\n"
+            f"[0.3.0]: {BASE}/releases/tag/v0.3.0\n"
+            f"[0.2.0]: {BASE}/compare/v0.1.0...v0.2.0\n"
+        )
+        self.assertEqual(
+            footer(self.relink(before, "0.3.0", "0.2.0")),
+            [
+                f"[Unreleased]: {BASE}/compare/v0.3.0...HEAD",
+                f"[0.3.0]: {BASE}/compare/v0.2.0...v0.3.0",
+                f"[0.2.0]: {BASE}/compare/v0.1.0...v0.2.0",
+            ],
+        )
+
 
 class CommittedFooterTest(unittest.TestCase):
     def test_every_release_has_one_link_ending_at_its_own_tag(self):

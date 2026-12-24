@@ -1859,24 +1859,45 @@
                 el.className = 'sync-badge ' + (state || '');
             }
 
+            // Saves in flight per card: { count, overlapped, confirmed }.
+            // `confirmed` is the card as last known to be on the server.
+            const savesInFlight = new Map();
+            let saveEvents = 0; // goes up when a save starts and when it ends
+            let rereadAfterSaves = false;
+            let readsSent = 0;
+            let newestRead = 0; // the newest read whose answer has been used
+
             /** Re-read the board. Resolves to false when the read failed. */
             async function refreshBoard() {
                 let reached = false;
+                const read = ++readsSent;
+                const savesBefore = saveEvents;
+                const keySent = localStorage.getItem(WRITE_KEY_ITEM);
                 setSyncBadge('syncing', '⟳ syncing…');
                 try {
                     const data = await apiFetch('GET', '/api/board');
-                    state.cards = data.cards || [];
+                    if (read < newestRead) return true; // a newer answer is already shown
+                    newestRead = read;
+                    // Access counts only for the key in use now, not one entered or
+                    // forgotten while this read was on its way.
+                    if (keySent === localStorage.getItem(WRITE_KEY_ITEM)) {
+                        state.canWrite = data.canWrite === true && !!keySent;
+                        applyWriteMode();
+                    }
+                    // A save that ran during this read makes its cards out of date:
+                    // keep what is shown and read again once no save is running.
+                    if (savesInFlight.size) rereadAfterSaves = true;
+                    else if (saveEvents !== savesBefore) return refreshBoard();
+                    else state.cards = data.cards || [];
                     state.offlineError = null;
                     state.loading = false;
                     state.lastSyncedAt = Date.now();
                     state.generatedAt = data.generatedAt || null;
                     state.repo = data.repo || null;
-                    // A read sent before the board was locked must not unlock it again.
-                    state.canWrite = data.canWrite === true && !!localStorage.getItem(WRITE_KEY_ITEM);
                     reached = true;
-                    applyWriteMode();
                     setSyncBadge('live', `● LIVE · ${state.cards.length} cards`);
                 } catch (err) {
+                    if (read < newestRead) return true;
                     console.warn('board unreachable:', err);
                     if (err.rateLimited) {
                         state.offlineError = err.message || 'GitHub rate limited';
@@ -1928,10 +1949,6 @@
                 };
             }
 
-            // Saves in flight per card: { count, overlapped, confirmed }.
-            // `confirmed` is the card as last known to be on the server.
-            const savesInFlight = new Map();
-
             function putCard(card) {
                 const idx = state.cards.findIndex((c) => c.id === card.id);
                 if (idx >= 0) state.cards[idx] = card;
@@ -1943,6 +1960,7 @@
                 const saves = savesInFlight.get(cardId) || { count: 0, overlapped: false, confirmed: prev };
                 savesInFlight.set(cardId, saves);
                 saves.count += 1;
+                saveEvents += 1;
                 if (saves.count > 1) saves.overlapped = true;
                 let fresh = null;
                 let failure = null;
@@ -1952,6 +1970,7 @@
                     failure = err;
                 }
                 saves.count -= 1;
+                saveEvents += 1;
                 const last = saves.count === 0;
                 if (last) savesInFlight.delete(cardId);
                 if (fresh && fresh.id) {
@@ -1970,7 +1989,11 @@
                 if (failure) showToast(`❌ ${cardId} save failed: ${failure.message}`, 'error');
                 else showToast(`✅ ${cardId} saved to GitHub`, 'success');
                 // Overlapping saves can land in any order: read back what the server kept.
-                if (last && saves.overlapped) await refreshBoard();
+                if (last && saves.overlapped) rereadAfterSaves = true;
+                if (rereadAfterSaves && !savesInFlight.size) {
+                    rereadAfterSaves = false;
+                    await refreshBoard();
+                }
                 return failure ? undefined : fresh;
             }
 

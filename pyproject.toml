@@ -45,6 +45,13 @@ dev = [
     "the-mailroom",
 ]
 
+[tool.uv]
+# The members pin different exact Modal SDKs in their optional deploy extras
+# (mailroom[deploy] 1.6.2, mailroom-sandbox[all] 1.6.4). One lockfile can hold
+# only one, so the hub resolves to the SDK the sandbox deploy contract verifies.
+# The members' own published pins are unchanged.
+override-dependencies = ["modal==1.6.4"]
+
 [tool.uv.sources]
 llm-dojo-scoring = { workspace = true }
 mailroom = { workspace = true }

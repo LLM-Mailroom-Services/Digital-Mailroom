@@ -1,2 +1,8 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# GitHub language statistics: count source code, not generated reports or copies.
+packages/mailroom-corpus-eda/reports/** linguist-generated=true
+packages/local-mailroom-sandbox/reports/** linguist-generated=true
+packages/llm-mailroom/tree.html linguist-generated=true
+packages/*/vendor/** linguist-vendored=true

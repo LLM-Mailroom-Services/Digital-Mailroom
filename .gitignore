@@ -67,6 +67,9 @@ data/runtime/
 data/pipeline/
 data/archive/
 
+# Browser-automation session files
+.playwright-mcp/
+
 # Vercel serverless functions (board-site deploy root)
 .vercel/
 .vercel

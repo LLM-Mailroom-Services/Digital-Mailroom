@@ -301,27 +301,23 @@ def _stamp_changelog(version: str, today: str) -> None:
 
 
 def _relink_footer(new_version: str, previous: str | None) -> None:
+    """Point [Unreleased] past the new tag and link the new version to its own changes."""
     text = CHANGELOG.read_text(encoding="utf-8")
     base = "https://github.com/LLM-Mailroom-Services/Digital-Mailroom"
-    old_unreleased = f"[Unreleased]: {base}/compare/{TAG_PREFIX}{previous}...HEAD" if previous else f"[Unreleased]: {base}/compare/{TAG_PREFIX}{new_version}...HEAD"
-    new_unreleased = f"[Unreleased]: {base}/compare/{TAG_PREFIX}{new_version}...HEAD"
-    links = [new_unreleased]
-    if previous:
-        links.append(f"[{previous}]: {base}/compare/{TAG_PREFIX}{previous}...{TAG_PREFIX}{new_version}")
-    if old_unreleased in text:
-        text = text.replace(old_unreleased, "\n".join(links), 1)
-    else:
-        # footer missing or malformed — rebuild from the first link line
-        text = re.sub(
-            r"^\[Unreleased\]:.*$",
-            "\n".join(links),
-            text,
-            count=1,
-            flags=re.MULTILINE,
-        )
-    release_link = f"[{new_version}]: {base}/releases/tag/{TAG_PREFIX}{new_version}"
-    if f"[{new_version}]:" not in text:
-        text = text.rstrip("\n") + f"\n{release_link}\n"
+    own_link = (
+        f"compare/{TAG_PREFIX}{previous}...{TAG_PREFIX}{new_version}"
+        if previous
+        else f"releases/tag/{TAG_PREFIX}{new_version}"
+    )
+    links = [
+        f"[Unreleased]: {base}/compare/{TAG_PREFIX}{new_version}...HEAD",
+        f"[{new_version}]: {base}/{own_link}",
+    ]
+    text, replaced = re.subn(
+        r"^\[Unreleased\]:.*$", "\n".join(links), text, count=1, flags=re.MULTILINE
+    )
+    if not replaced:  # no footer yet
+        text = text.rstrip("\n") + "\n\n" + "\n".join(links) + "\n"
     CHANGELOG.write_text(text, encoding="utf-8")
 
 

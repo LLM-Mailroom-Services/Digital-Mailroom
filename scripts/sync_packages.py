@@ -56,8 +56,12 @@ single-parent squash commit carrying ``git-subtree-dir``/``git-subtree-split``
 trailers. It never pulls upstream history into the hub log and does not rely
 on git-subtree's trailer scan, which a squash-merged hub PR can break. A
 conflict leaves the worktree untouched (exit 3, or the branch flow with
---open-pr). Without a usable cursor (none recorded, missing, or not an
-ancestor of the tip) the driver says so and falls back to ``git subtree pull``.
+--open-pr). When the source rewrote its history the cursor is no longer an
+ancestor of the tip: the driver then uses the upstream commit whose tree is
+identical to the cursor's (or to the recorded ``synced_tree``) as the base. If
+there is none, the import is refused (exit 5) and nothing changes.
+``--legacy-merge`` opts in to ``git subtree pull``, which picks its own base;
+the parity guard below still runs.
 
 Parity guard (DMR-117, both import paths): every path the hub left alone
 since the cursor (hub blob == cursor blob) must equal the source tip after the
@@ -959,6 +963,31 @@ def cursor_usable(cursor: str | None, tip: str) -> str | None:
     return None
 
 
+def tree_of(rev: str) -> str | None:
+    r = git(["rev-parse", "--verify", "--quiet", f"{rev}^{{tree}}"])
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def remap_cursor(cursor: str | None, synced_tree: str | None, tip: str) -> str | None:
+    """Newest commit on ``tip``'s history whose tree equals the cursor's tree.
+
+    A rewritten source history (author/email rewrite, rebase) changes commit ids
+    but not content, so a tree-identical commit is exactly the same merge base.
+    ``synced_tree`` (recorded with the cursor) covers a fresh clone, where the
+    old commit no longer exists anywhere. None = no such commit: the caller
+    must refuse, never guess.
+    """
+    want = (tree_of(cursor) if cursor else None) or synced_tree
+    if not want:
+        return None
+    r = git(["log", "--format=%H %T", tip])
+    for line in r.stdout.splitlines() if r.returncode == 0 else []:
+        sha, _, tree = line.partition(" ")
+        if tree == want:
+            return sha
+    return None
+
+
 def branch_flow_start_ok() -> str | None:
     """None when HEAD is the main tip (local or origin), else the reason.
 
@@ -1067,8 +1096,8 @@ def finish_import(args: argparse.Namespace, manifest: dict, package: str, url: s
         rec.update({"remediation": f"remove packages/{package}/.github/workflows by hand: {exc}"})
         emit(rec)
         return E_GIT
-    usable = cursor_usable(cursor, tip) is None
-    violations = import_parity_violations(package, cursor, pre_head, tip) if usable else []
+    # Blob comparison only: it needs the cursor's objects, not its ancestry.
+    violations = import_parity_violations(package, cursor, pre_head, tip)
     if violations:
         for v in violations:
             warn(f"!! {package}: PARITY VIOLATION (DMR-117): {v['path']} is {v['kind']} — the hub "
@@ -1102,6 +1131,7 @@ def finish_import(args: argparse.Namespace, manifest: dict, package: str, url: s
         "url": url,
         "branch": DEFAULT_BRANCH,
         "synced_sha": tip,
+        "synced_tree": tree_of(tip),
         "synced_at": utc_now(),
     }
     save_manifest(manifest)
@@ -1184,6 +1214,7 @@ def cmd_pull(args: argparse.Namespace) -> int:
                 "url": url,
                 "branch": DEFAULT_BRANCH,
                 "synced_sha": head,
+                "synced_tree": tree_of(head),
                 "synced_at": utc_now(),
             }
             save_manifest(manifest)
@@ -1211,9 +1242,27 @@ def cmd_pull(args: argparse.Namespace) -> int:
             if why_not is None:
                 worst = max(worst, explicit_squash_pull(args, manifest, package, url, head, cursor))
                 continue
-            warn(f"!! {package}: cursor-based squash import unavailable ({why_not}); falling back "
-                 "to `git subtree pull --squash`. The DMR-117 parity guard cannot run without a "
-                 "usable cursor: review the import diff by hand against the source tip.")
+            entry = entries.get(package) or {}
+            remapped = remap_cursor(cursor, entry.get("synced_tree"), head)
+            if remapped:
+                warn(f"!! {package}: {why_not}; using {remapped[:12]}, the upstream commit with an "
+                     "identical tree, as the merge base")
+                worst = max(worst, explicit_squash_pull(args, manifest, package, url, head, remapped))
+                continue
+            if not args.legacy_merge:
+                rec = base_record(args.command, package)
+                rec.update({"exit_code": E_VERIFY, "error_class": ERROR_CLASS[E_VERIFY],
+                            "upstream_tip": head[:12],
+                            "remediation": f"{why_not}, and no upstream commit has the cursor's tree. "
+                                           "Point synced_sha at the source commit the hub content "
+                                           "came from (compare trees), or pass --legacy-merge to "
+                                           "let `git subtree pull` pick the merge base"})
+                emit(rec)
+                warn(f"!! {package}: refusing the import: {why_not}; nothing was changed")
+                worst = max(worst, E_VERIFY)
+                continue
+            warn(f"!! {package}: --legacy-merge: {why_not}; using `git subtree pull --squash`. "
+                 "Review the import diff by hand against the source tip.")
         pre_head = git(["rev-parse", "HEAD"]).stdout.strip()
         info(
             f"== git subtree pull --prefix packages/{package} {url} {DEFAULT_BRANCH}"
@@ -1511,8 +1560,7 @@ def pr_branch_flow(args: argparse.Namespace, package: str, url: str, head: str,
              f"(ours {d['ours']}, theirs {d['theirs']}) — review before merging this import")
     record["resolution_divergences"] = divergences
     # DMR-117: every path the hub left alone since the cursor must equal the source tip.
-    violations = (import_parity_violations(package, cursor, pre_head, theirs)
-                  if cursor_usable(cursor, theirs) is None else [])
+    violations = import_parity_violations(package, cursor, pre_head, theirs)
     record["parity_violations"] = violations
     if violations:
         for v in violations:
@@ -2223,6 +2271,7 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
             "url": url,
             "branch": DEFAULT_BRANCH,
             "synced_sha": head,
+            "synced_tree": tree_of(head),
             "synced_at": now,
         }
         save_manifest(manifest)
@@ -2259,6 +2308,8 @@ def main(argv: list[str] | None = None) -> int:
     add_common(pull)
     pull.add_argument("--squash", action="store_true", help="squash upstream history on import")
     pull.add_argument("--allow-dirty", action="store_true", help="bypass the clean-worktree guard")
+    pull.add_argument("--legacy-merge", action="store_true",
+                      help="let git subtree pick the merge base when the sync cursor is unusable")
     pull_group = pull.add_mutually_exclusive_group()
     pull_group.add_argument(
         "--open-pr", "--pr", dest="open_pr", action="store_true",

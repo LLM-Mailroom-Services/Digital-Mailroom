@@ -846,6 +846,73 @@ class TestCursorSquashImport(SyncScriptTest):
         self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u2)
 
 
+class TestRewrittenUpstream(TestCursorSquashImport):
+    """The source rewrote its history: same trees, new commit ids."""
+
+    def rewrite(self, *, drop_u1=False):
+        """Re-create main with new ids (new author date); optionally squash U1 away."""
+        shas = git(self.src, "rev-list", "--reverse", "main").stdout.split()
+        parent, out = None, []
+        for sha in shas[:-2] + ([] if drop_u1 else [shas[-2]]) + [shas[-1]]:
+            tree = sha_of(self.src, f"{sha}^{{tree}}")
+            args = ["commit-tree", tree, "-m", f"rewritten {sha[:7]}"] + (["-p", parent] if parent else [])
+            parent = git(self.src, *args, check=True).stdout.strip()
+            out.append(parent)
+        git(self.src, "push", "-f", "origin", f"{parent}:refs/heads/main", check=True)
+        return out
+
+    def test_r1_identical_tree_remap_imports_the_exact_tip(self):
+        self.pr223_shape(hub_conflict=False)
+        new = self.rewrite()
+        git(self.mono, "fetch", "-q", str(self.src), "main")  # old cursor objects present
+        res = self.run_script("pull", "--squash", "--package", PKG, "--json", env_extra=self.origin_env)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertIn(new[-2][:12], res.stderr)
+        self.assertEqual(self.pkg_tree(self.mono, "HEAD"), git(self.mono, "rev-parse", f"{new[-1]}^{{tree}}").stdout.strip())
+        self.assertFalse((self.mono / f"packages/{PKG}/flat.py").exists())
+        self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], new[-1])
+
+    def test_r2_no_identical_tree_is_refused_and_changes_nothing(self):
+        u1, _ = self.pr223_shape(hub_conflict=False)
+        self.rewrite(drop_u1=True)
+        git(self.mono, "fetch", "-q", str(self.src), "main")
+        pre = sha_of(self.mono)
+        res = self.run_script("pull", "--squash", "--package", PKG, "--json", env_extra=self.origin_env)
+        self.assertEqual(res.returncode, 5, res.stderr + res.stdout)
+        self.assertIn("--legacy-merge", self.json_record(res)["remediation"])
+        self.assertEqual(sha_of(self.mono), pre)
+        self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u1)
+
+    def test_r3_fresh_clone_remaps_from_the_recorded_tree(self):
+        u1, _ = self.pr223_shape(hub_conflict=False)
+        tree = sha_of(self.src, f"{u1}^{{tree}}")
+        new = self.rewrite()
+        man = self.read_manifest(); man["packages"][PKG]["synced_tree"] = tree
+        (self.tmp / "manifest.json").write_text(json.dumps(man))
+        res = self.run_script("pull", "--squash", "--package", PKG, "--json", env_extra=self.origin_env)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], new[-1])
+
+    def test_r4_guard_runs_even_when_the_cursor_is_not_an_ancestor(self):
+        # hub history as in production: the package arrived by `subtree add --squash`
+        shutil.rmtree(self.mono)
+        git(self.tmp, "init", "-q", "-b", "main", str(self.mono), check=True)
+        git(self.mono, "commit", "-q", "--allow-empty", "-m", "root", check=True)
+        git(self.mono, "subtree", "add", "--squash", f"--prefix=packages/{PKG}", str(self.origin), "main", check=True)
+        u1, _ = self.pr223_shape(hub_conflict=False)
+        git(self.mono, "fetch", "-q", str(self.src), "main")
+        (self.src / "notes.txt").write_text("n1\n")
+        git(self.src, "add", "-A", check=True)
+        git(self.src, "commit", "-m", "U3", check=True)
+        git(self.src, "reset", "-q", "--soft", "HEAD~2", check=True)  # one commit U1 -> U2'
+        git(self.src, "commit", "-m", "U2'", check=True)
+        self.rewrite(drop_u1=True)
+        extra = ["--legacy-merge"] if "--legacy-merge" in SCRIPT.read_text() else []
+        res = self.run_script("pull", "--squash", *extra, "--package", PKG, "--json", env_extra=self.origin_env)
+        self.assertEqual(res.returncode, 5)
+        self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u1)
+
+
 class TestFeederCiExclusion(SyncScriptTest):
     """DMR-118: feeder CI (workflows, dependabot config) never enters the hub.
 

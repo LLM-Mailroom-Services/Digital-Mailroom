@@ -164,7 +164,8 @@ echo "exit=$?"
 | exit 1 | network problem | retry once, then report |
 | exit 4 | git/internal error | stop, paste the output into the card |
 | exit 5 with `PARITY VIOLATION` | the import does not match the source at paths the hub never changed | undo it (`git reset --hard <pre-pull sha>`); never hand-fix the listed paths. Re-run on git >= 2.40 with a valid cursor |
-| `cursor-based squash import unavailable (...)` | no usable cursor: the driver fell back to `git subtree pull` | the guard could not run: compare the package tree with the source tip by hand (Step 1) before trusting it |
+| `using <sha>, the upstream commit with an identical tree` | the source rewrote its history; the driver found the same content under a new commit id | nothing: the import continues with an exact base |
+| exit 5 with `refusing the import` | the cursor is not on the source's history and no source commit has its tree | point `synced_sha` at the source commit the hub content came from. `--legacy-merge` lets `git subtree pull` pick the base instead; the parity guard still runs |
 
 **Step 4 — on conflict, import through a PR branch.**
 
@@ -235,8 +236,6 @@ split. The cursor-based import does not depend on those trailers, but plain
 `Squashed 'packages/<name>/' changes from A..B` commit in main's history, and a
 squash-merge discards it, so the next pull starts from an older base and
 produces spurious conflicts (as happened with The-Mailroom on 2026-10-23).
-Main reads BLOCKED on the phantom `ci` check (DMR-080); `--admin` is the
-known workaround.
 
 **Step 6 — verify vendors after a llm-dojo-scoring, llm-mailroom or sandbox import.**
 The sandbox vendors the first two packages. A sandbox import can reintroduce

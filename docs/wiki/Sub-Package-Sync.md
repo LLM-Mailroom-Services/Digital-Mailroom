@@ -77,17 +77,21 @@ contained. `snapshot` refuses cursor advancement past missing source blobs
 After imports, preserve documented hub-only heavy-asset exclusions without
 changing authoritative package behavior.
 
-**Feeder CI stays in the feeder (DMR-118).** Each standalone repository's
-`.github/workflows/` and `.github/dependabot.yml` gate that repository only.
-GitHub never runs them from `packages/<name>/.github/`, and Digital-Mailroom
-has no hub-specific checks, so imports never bring them in. Every import path
-strips them: the squash import leaves them out of the merge, and a
-history-merge import removes them in one follow-up `sync: drop feeder CI`
-commit. The parity guard, cursor-gap and `snapshot` checks do not count them
-as missing. Other `.github/` content (PR and release templates) is ordinary
-package content. A plain `push` is refused while the feeder carries CI, because
-the split would delete it; use `push --patch`, which builds on the feeder tip
-and keeps it. `scripts/tests` fails if any `packages/*/` feeder CI is tracked.
+**Feeder-only files stay in the feeder (DMR-118, DMR-124).** Each standalone
+repository's `.github/workflows/` and `.github/dependabot.yml` gate that
+repository only. GitHub never runs them from `packages/<name>/.github/`, and
+Digital-Mailroom has no hub-specific checks, so imports never bring them in. The
+same goes for a package's own `uv.lock`: this workspace installs from the root
+`uv.lock` only, so a copy under `packages/` would only go stale and raise
+security alerts for versions nobody installs here. Every import path strips
+these files: the squash import leaves them out of the merge, and a history-merge
+import removes them in one follow-up `sync: drop feeder-only files` commit. If
+the source later changes one, the hub's removal wins and the import goes on. The
+parity guard, cursor-gap and `snapshot` checks do not count them as missing.
+Other `.github/` content (PR and release templates) is ordinary package content.
+A plain `push` is refused while the feeder carries any of them, because the
+split would delete them; use `push --patch`, which builds on the feeder tip and
+keeps them. `scripts/tests` fails if one is tracked under `packages/*/`.
 
 A conflicted pull aborts to its pre-pull state by default. Recovery options
 `--keep-conflicts`/`--allow-dirty` are explicit; interrupted MERGE_HEAD state
@@ -239,7 +243,7 @@ produces spurious conflicts (as happened with The-Mailroom on 2026-10-23).
 **Step 6 — verify vendors after a llm-dojo-scoring, llm-mailroom or sandbox import.**
 The sandbox vendors the first two packages. A sandbox import can reintroduce
 its standalone snapshots over newer hub-generated copies, even when the source
-change only updates a lockfile. The-Mailroom and mailroom-corpus-eda are not
+change is small. The-Mailroom and mailroom-corpus-eda are not
 vendored; skip this step for them.
 
 ```bash
@@ -272,9 +276,8 @@ new errors.
 
 ### Where a dependency bump really lands
 
-- **Python lockfiles.** A package's own `uv.lock` (e.g.
-  `packages/local-mailroom-sandbox/uv.lock`) is a SOURCE file: it only changes
-  through the source repo + `pull`. The hub's own resolution is the ROOT
+- **Python lockfiles.** A package's own `uv.lock` lives in its source repository
+  and is not imported (DMR-124). The hub's own resolution is the ROOT
   `uv.lock`; it is hub-owned and is bumped here with
   `uv lock --upgrade-package <pkg>` (then `uv lock --check`), as its own card
   and commit. An import normally does not change the root lock (it can if the imported
@@ -295,8 +298,8 @@ new errors.
   && npm ci && npm run build && npm audit`) or the package suite. If a major
   sneaks in, fix it in the source repo first (an `overrides`/constraint PR),
   never in the hub, then re-run the import.
-- A bump already present in the source lock (check the version in the package
-  `uv.lock`) is obsolete: close the dependabot PR instead of merging.
+- A bump already present in the source lock (check the version in the source
+  repository's `uv.lock`) is obsolete: close the dependabot PR instead of merging.
 
 ## Legacy outbound tooling
 

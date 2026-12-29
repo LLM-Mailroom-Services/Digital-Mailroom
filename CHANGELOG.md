@@ -114,6 +114,12 @@ and is recorded there, not here.
   pins in the imported sandbox until its next import.
   `scripts/tests/test_dependency_security.py` fails if the lock falls back, and
   lists the four packages whose advisories are still open.
+- DMR-124: the hub no longer carries the packages' own `uv.lock` files. The
+  workspace installs from the root `uv.lock` only, so the copies under
+  `packages/llm-dojo-scoring` and `packages/local-mailroom-sandbox` were unused
+  and raised security alerts for versions nobody installs here. They stay in
+  their source repositories. `scripts/sync_packages.py` treats them like feeder
+  CI (DMR-118): imports leave them out, and a tree guard keeps them out.
 
 ## [0.10.0] - 2026-10-24
 ### Dependencies

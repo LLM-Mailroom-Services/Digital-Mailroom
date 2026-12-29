@@ -469,6 +469,28 @@ def conflict_state() -> dict | None:
     return {"paths": paths}
 
 
+def resolve_feeder_only_conflicts(package: str, cs: dict) -> bool:
+    """Finish a merge whose ONLY conflicts are feeder-only files (DMR-124).
+
+    The hub removed those files on purpose, so a source change to one shows up
+    as modify/delete on every history merge; the removal always wins. Any other
+    conflicted path leaves the merge untouched for the normal conflict handling.
+    """
+    prefix = f"packages/{package}/"
+    paths = [p["path"] for p in cs["paths"]]
+    if not all(p.startswith(prefix) and is_feeder_only(p[len(prefix):]) for p in paths):
+        return False
+    r = git(["rm", "-f", "-q", "--", *paths])
+    if r.returncode == 0:
+        r = git(["commit", "--no-edit", "-q"])
+    if r.returncode != 0:
+        warn(f"!! could not resolve feeder-only conflicts: {r.stderr.strip()}")
+        return False
+    for path in paths:
+        warn(f"   kept out feeder-only file: {path}")
+    return True
+
+
 def abort_merge() -> bool:
     r = git(["merge", "--abort"])
     if r.returncode != 0:
@@ -569,60 +591,65 @@ def tree_map(rev: str, prefix: str | None = None) -> dict[str, tuple[str, str]]:
 
 
 # --------------------------------------------------------------------------- #
-# DMR-118: feeder CI stays in the feeder repos
+# Feeder-only files stay in the feeder repos
 #
-# Each standalone repo's GitHub automation (workflows, dependabot config) gates
-# THAT repo only. Under packages/<pkg>/.github/ GitHub never runs it, so in the
-# hub it is dead weight that reads as if Digital-Mailroom had those checks.
-# Every import strips it, no gap/parity/containment check counts it, and a plain
-# `subtree push` that would delete it from the feeder is refused.
+# DMR-118, feeder CI: each standalone repo's GitHub automation (workflows,
+# dependabot config) gates THAT repo only. Under packages/<pkg>/.github/ GitHub
+# never runs it, so in the hub it is dead weight that reads as if
+# Digital-Mailroom had those checks.
+# DMR-124, the package's own uv.lock: the workspace resolves from the ROOT
+# uv.lock only, so nothing here installs from the copy, yet it goes stale and
+# raises security alerts for versions the hub never installs.
+# Every import strips these files, no gap/parity/containment check counts them,
+# and a plain `subtree push` that would delete them from the feeder is refused.
 # --------------------------------------------------------------------------- #
 
-FEEDER_CI_PREFIXES = (".github/workflows/",)
-FEEDER_CI_FILES = frozenset({".github/dependabot.yml", ".github/dependabot.yaml"})
+FEEDER_ONLY_PREFIXES = (".github/workflows/",)
+FEEDER_ONLY_FILES = frozenset({".github/dependabot.yml", ".github/dependabot.yaml", "uv.lock"})
 
 
-def is_feeder_ci(path: str) -> bool:
+def is_feeder_only(path: str) -> bool:
     """True for a package-relative (or feeder-root) path the hub never imports."""
-    return path in FEEDER_CI_FILES or any(path.startswith(p) for p in FEEDER_CI_PREFIXES)
+    return path in FEEDER_ONLY_FILES or any(path.startswith(p) for p in FEEDER_ONLY_PREFIXES)
 
 
-def feeder_ci_paths(treeish: str, prefix: str | None = None) -> set[str]:
-    """Feeder CI paths in ``treeish`` (relative to ``prefix`` when given)."""
-    return {p for p in tree_map(treeish, prefix) if is_feeder_ci(p)}
+def feeder_only_paths(treeish: str, prefix: str | None = None) -> set[str]:
+    """Feeder-only paths in ``treeish`` (relative to ``prefix`` when given)."""
+    return {p for p in tree_map(treeish, prefix) if is_feeder_only(p)}
 
 
-def hub_feeder_ci_paths(rev: str = "HEAD") -> list[str]:
-    """Tracked ``packages/*/`` feeder CI paths at ``rev`` (should be empty)."""
+def hub_feeder_only_paths(rev: str = "HEAD") -> list[str]:
+    """Tracked ``packages/*/`` feeder-only paths at ``rev`` (should be empty)."""
     out = []
     for path in tree_map(rev, "packages"):
         _pkg, _, rel = path.partition("/")
-        if rel and is_feeder_ci(rel):
+        if rel and is_feeder_only(rel):
             out.append(f"packages/{path}")
     return sorted(out)
 
 
-def drop_feeder_ci_commit(package: str, *, reason: str) -> str | None:
-    """Remove feeder CI under ``packages/<package>`` with one commit.
+def drop_feeder_only_commit(package: str, *, reason: str) -> str | None:
+    """Remove feeder-only files under ``packages/<package>`` with one commit.
 
     Used after a history-merge import, which cannot filter paths. Returns the
     commit sha, or None when there was nothing to remove.
     """
-    paths = sorted(feeder_ci_paths("HEAD", f"packages/{package}"))
+    paths = sorted(feeder_only_paths("HEAD", f"packages/{package}"))
     if not paths:
         return None
     full = [f"packages/{package}/{p}" for p in paths]
     r = git(["rm", "-q", "--", *full])
     if r.returncode != 0:
-        raise RuntimeError(f"git rm (feeder CI) failed: {r.stderr.strip()}")
+        raise RuntimeError(f"git rm (feeder-only files) failed: {r.stderr.strip()}")
     r = git(["commit", "-q", "-m",
-             f"sync: drop feeder CI from packages/{package} ({reason})\n\n"
-             "DMR-118: feeder workflows and dependabot config gate the standalone "
-             "repository only; the hub does not carry them.\n\n" + "\n".join(full)])
+             f"sync: drop feeder-only files from packages/{package} ({reason})\n\n"
+             "Feeder workflows, dependabot config (DMR-118) and the package's own uv.lock "
+             "(DMR-124) serve the standalone repository only; the hub does not carry "
+             "them.\n\n" + "\n".join(full)])
     if r.returncode != 0:
-        raise RuntimeError(f"git commit (feeder CI) failed: {r.stderr.strip()}")
+        raise RuntimeError(f"git commit (feeder-only files) failed: {r.stderr.strip()}")
     for path in full:
-        warn(f"   dropped feeder CI: {path}")
+        warn(f"   dropped feeder-only file: {path}")
     return git(["rev-parse", "HEAD"]).stdout.strip()
 
 
@@ -640,8 +667,8 @@ def unimported_upstream_paths(upstream_tip: str, package: str) -> dict[str, str]
     """
     tip_tree = tree_map(upstream_tip)
     pkg_tree = tree_map("HEAD", f"packages/{package}")
-    # DMR-118: feeder CI is never imported, so its absence is not a gap.
-    missing = [p for p in tip_tree if p not in pkg_tree and not is_feeder_ci(p)]
+    # DMR-118/124: feeder-only files are never imported, so their absence is not a gap.
+    missing = [p for p in tip_tree if p not in pkg_tree and not is_feeder_only(p)]
     ignored: set[str] = set()
     if missing:
         probe = git(
@@ -667,8 +694,8 @@ def upstream_content_not_imported(upstream_tip: str, package: str) -> dict[str, 
     tip_tree = tree_map(upstream_tip)
     pkg_tree = tree_map("HEAD", f"packages/{package}")
     for path, blob in tip_tree.items():
-        if is_feeder_ci(path):
-            continue  # DMR-118
+        if is_feeder_only(path):
+            continue  # DMR-118/124
         current = pkg_tree.get(path)
         if current is not None and current != blob:
             gaps[path] = "modified"
@@ -837,11 +864,11 @@ def explicit_base_merge(package: str, cursor: str, tip: str, resolve: str | None
     # No prune here: like `git subtree pull`, the import brings every source path.
     # A path the hub already removed (the HUB-018 heavy-asset prune) is a hub-side
     # deletion against the cursor, so the three-way merge keeps it removed.
-    # DMR-118: feeder CI is left out of both synthetic sides, so it can never
-    # conflict, and stripped from the result (it also drops copies the hub
-    # still carries from before DMR-118).
-    base_tree = graft_package_tree(ours_rev, package, f"{cursor}^{{tree}}", feeder_ci_paths(cursor))
-    tip_tree = graft_package_tree(ours_rev, package, f"{tip}^{{tree}}", feeder_ci_paths(tip))
+    # DMR-118/124: feeder-only files are left out of both synthetic sides, so they
+    # can never conflict, and stripped from the result (this also drops copies the
+    # hub still carries from before those cards).
+    base_tree = graft_package_tree(ours_rev, package, f"{cursor}^{{tree}}", feeder_only_paths(cursor))
+    tip_tree = graft_package_tree(ours_rev, package, f"{tip}^{{tree}}", feeder_only_paths(tip))
     base_c = commit_tree(base_tree, [], f"DMR-117 synthetic merge base ({package} @ {cursor[:12]})\n")
     tip_c = commit_tree(tip_tree, [base_c], f"DMR-117 synthetic upstream ({package} @ {tip[:12]})\n")
     args = ["merge-tree", "--write-tree", "-z", f"--merge-base={base_c}"]
@@ -853,9 +880,9 @@ def explicit_base_merge(package: str, cursor: str, tip: str, resolve: str | None
         raise RuntimeError(f"git merge-tree failed: {r.stderr.strip()}")
     fields = r.stdout.split("\0")
     tree = fields[0].strip()
-    hub_ci = feeder_ci_paths(tree, f"packages/{package}")
-    if hub_ci:
-        tree = graft_package_tree(tree, package, f"{tree}:packages/{package}", hub_ci)
+    hub_copies = feeder_only_paths(tree, f"packages/{package}")
+    if hub_copies:
+        tree = graft_package_tree(tree, package, f"{tree}:packages/{package}", hub_copies)
     stages: dict[str, set[int]] = {}
     for entry in fields[1:]:
         if not entry:
@@ -926,8 +953,8 @@ def import_parity_violations(package: str, cursor: str | None, pre_head: str, ti
     ignored = ignored_untracked(package, (set(c_map) | set(u_map)) - set(h_map), pre_head)
     out: list[dict] = []
     for path in sorted(set(c_map) | set(u_map) | set(h_map) | set(r_map)):
-        if path in ignored or is_feeder_ci(path):
-            continue  # HUB-018 prune / DMR-118 feeder CI
+        if path in ignored or is_feeder_only(path):
+            continue  # HUB-018 prune / DMR-118/124 feeder-only files
         c, u, h, r = c_map.get(path), u_map.get(path), h_map.get(path), r_map.get(path)
         if h != c or r == u:
             continue
@@ -944,7 +971,7 @@ def hub_ahead_paths(package: str, cursor: str | None, pre_head: str) -> list[str
     c_map, h_map = tree_map(cursor), tree_map(pre_head, prefix)
     ignored = ignored_untracked(package, set(c_map) - set(h_map), pre_head)
     return sorted(f"{prefix}/{p}" for p in set(c_map) | set(h_map)
-                  if p not in ignored and not is_feeder_ci(p) and c_map.get(p) != h_map.get(p))
+                  if p not in ignored and not is_feeder_only(p) and c_map.get(p) != h_map.get(p))
 
 
 def cursor_usable(cursor: str | None, tip: str) -> str | None:
@@ -1061,10 +1088,10 @@ def finish_import(args: argparse.Namespace, manifest: dict, package: str, url: s
     """
     undo = f"git reset --hard {pre_head[:12]}"
     try:
-        drop_feeder_ci_commit(package, reason=how)  # DMR-118 (no-op after a squash import)
+        drop_feeder_only_commit(package, reason=how)  # DMR-118/124 (no-op after a squash import)
     except RuntimeError as exc:
         rec = base_record(args.command, package)
-        rec.update({"remediation": f"remove packages/{package}/.github/workflows by hand: {exc}"})
+        rec.update({"remediation": f"remove the feeder-only files under packages/{package} by hand: {exc}"})
         emit(rec)
         return E_GIT
     usable = cursor_usable(cursor, tip) is None
@@ -1177,9 +1204,9 @@ def cmd_pull(args: argparse.Namespace) -> int:
             worst = max(worst, E_NETWORK)
             continue
         if rev_exists(head) and not upstream_content_not_imported(head, package):
-            # DMR-118: the gap check ignores feeder CI, so a stale tracked copy
+            # DMR-118/124: the gap check ignores feeder-only files, so a stale tracked copy
             # would survive this fast path; drop it before recording the tip.
-            drop_feeder_ci_commit(package, reason="pull fast path")
+            drop_feeder_only_commit(package, reason="pull fast path")
             entries[package] = {
                 "url": url,
                 "branch": DEFAULT_BRANCH,
@@ -1223,14 +1250,14 @@ def cmd_pull(args: argparse.Namespace) -> int:
         if args.squash:
             cmd.append("--squash")
         result = git_foreground(cmd)
-        if result.returncode == 0:
+        cs = conflict_state() if result.returncode != 0 else None
+        if result.returncode == 0 or (cs and resolve_feeder_only_conflicts(package, cs)):
             # record the tip that was actually merged, not a fresh ls-remote: the
             # source may have moved during the pull (cursor would claim un-imported commits)
             merged_tip = git(["rev-parse", "FETCH_HEAD"]).stdout.strip() or head
             worst = max(worst, finish_import(args, manifest, package, url, merged_tip,
                                              pre_head, cursor, how="subtree pull"))
             continue
-        cs = conflict_state()
         if cs is None:
             # Not a merge conflict: probe whether the network is the cause.
             probe = git(["fetch", "--no-tags", url, DEFAULT_BRANCH])
@@ -1494,9 +1521,9 @@ def pr_branch_flow(args: argparse.Namespace, package: str, url: str, head: str,
         return teardown(E_GIT, f"!! {package}: merge state still present after the branch merge",
                         "inspect git status on the branch")
     try:
-        drop_feeder_ci_commit(package, reason="DMR-064 branch flow")  # DMR-118
+        drop_feeder_only_commit(package, reason="DMR-064 branch flow")  # DMR-118/124
     except RuntimeError as exc:
-        return teardown(E_GIT, f"!! {package}: could not drop feeder CI: {exc}",
+        return teardown(E_GIT, f"!! {package}: could not drop feeder-only files: {exc}",
                         "inspect git status on the branch")
     # DMR-070(a): post-resolution divergence audit — every ladder-resolved
     # path is blob-compared against BOTH merge sides. A resolution matching
@@ -1824,7 +1851,10 @@ def patch_push(package: str, url: str, tip: str, *, dry_run: bool,
             # so split the metadata off first, then the mode/type/sha triple.
             meta, rel = entry.split("\t", 1)
             _mode, _type, blob_sha = meta.split(" ", 2)
-            dst = tmp / rel[len(f"packages/{package}/"):]
+            pkg_rel = rel[len(f"packages/{package}/"):]
+            if is_feeder_only(pkg_rel):
+                continue  # DMR-118/124: never overwrite the feeder's own copy
+            dst = tmp / pkg_rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             # cat-file must stay BINARY: blobs are arbitrary bytes and
             # write_bytes rejects the text-mode str output (DMR-054).
@@ -2039,32 +2069,33 @@ def cmd_push(args: argparse.Namespace) -> int:
             worst = max(worst, code)
             continue
         info(f"== git subtree push --prefix packages/{package} {url} {DEFAULT_BRANCH}")
-        # DMR-118: the hub does not carry feeder CI, so a split pushed as the new
-        # feeder tip would delete the feeder's own workflows. --patch rebuilds on
+        # DMR-118/124: the hub does not carry feeder-only files, so a split pushed as
+        # the new feeder tip would delete the feeder's own workflows and uv.lock.
+        # --patch rebuilds on
         # top of the upstream tip and keeps them.
-        ci_tip = fetch_upstream(package)
-        if not ci_tip or not rev_exists(ci_tip):
+        feeder_tip = fetch_upstream(package)
+        if not feeder_tip or not rev_exists(feeder_tip):
             # Fail closed: without the upstream tip we cannot tell whether the
-            # push would delete feeder CI.
+            # push would delete feeder-only files.
             rec = base_record(args.command, package)
             rec.update({"exit_code": E_NETWORK, "error_class": ERROR_CLASS[E_NETWORK],
-                        "remediation": "could not fetch the upstream tip to check for feeder "
-                                       "CI (DMR-118); check connectivity and retry"})
+                        "remediation": "could not fetch the upstream tip to check for feeder-only "
+                                       "files (DMR-118/124); check connectivity and retry"})
             emit(rec)
             warn(f"!! refusing plain subtree push for {package}: could not fetch the upstream "
-                 "tip to check for feeder CI")
+                 "tip to check for feeder-only files")
             worst = max(worst, E_NETWORK)
             continue
-        feeder_ci = sorted(feeder_ci_paths(ci_tip))
-        if feeder_ci:
+        feeder_only = sorted(feeder_only_paths(feeder_tip))
+        if feeder_only:
             rec = base_record(args.command, package)
             rec.update({"exit_code": E_GIT, "error_class": ERROR_CLASS[E_GIT],
-                        "feeder_ci_paths": feeder_ci,
+                        "feeder_only_paths": feeder_only,
                         "remediation": "re-run with --patch: a plain subtree push would delete "
-                                       "the feeder's own CI, which the hub does not carry (DMR-118)"})
+                                       "files the hub does not carry: the feeder's CI and uv.lock (DMR-118/124)"})
             emit(rec)
             warn(f"!! refusing plain subtree push for {package}: the upstream carries "
-                 f"{len(feeder_ci)} feeder CI file(s) ({', '.join(feeder_ci[:3])}) that the hub "
+                 f"{len(feeder_only)} feeder-only file(s) ({', '.join(feeder_only[:3])}) that the hub "
                  "does not import, and the push would delete them. Re-run with --patch.")
             worst = max(worst, E_GIT)
             continue

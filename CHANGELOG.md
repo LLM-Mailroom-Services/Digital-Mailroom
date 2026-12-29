@@ -23,6 +23,10 @@ and is recorded there, not here.
 
 ### Added
 
+- DMR-090: `scripts/ci.py` runs the governance checks, the lock and vendor
+  checks, `scripts/tests`, the board-site tests and the five package suites with
+  one command, and records the result for a pull request. An optional pre-push
+  hook (`scripts/githooks/pre-push`) runs the gates that a change needs.
 - DMR-121: `docs/RESULTS.md`: what has been measured, how far to trust it, and
   what has not worked, with a link to the source report for every figure.
 - DMR-121: `.github/PULL_REQUEST_TEMPLATE.md`. GitHub never loaded the earlier

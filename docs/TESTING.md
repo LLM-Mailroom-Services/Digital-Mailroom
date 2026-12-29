@@ -32,7 +32,7 @@ invocation**.
 | local-mailroom-sandbox | `uv run pytest packages/local-mailroom-sandbox/tests -q` | 1514 pass / 12 skip | ~1:45 |
 | The-Mailroom | `uv run pytest packages/The-Mailroom/tests -q` | 506 pass / 2 skip | ~22 s |
 | mailroom-corpus-eda | `uv run pytest packages/mailroom-corpus-eda/tests -q` | 337 pass / 19 skip | ~10 s |
-| hub governance tooling | `python3 -m unittest discover scripts/tests` | 109 pass | ~33 s |
+| hub governance tooling | `python3 -m unittest discover scripts/tests` | 226 pass | ~50 s |
 | board-site API | `(cd board-site && node tests/api.test.js)` | 36 checks | <1 s |
 | board-site page | `(cd board-site && node tests/page.test.js)` | 11 checks | <1 s |
 | board-site deploy filter | `(cd board-site && node tests/ignore-build.test.js)` | 6 checks | ~1 s |
@@ -50,6 +50,53 @@ snapshot skips mean the real-sample / real-corpus tests do not run in a fresh
 checkout.
 
 **No CI workflow runs any of these suites** — the local run is the gate.
+
+## Local CI runner
+
+`scripts/ci.py` runs the checks on this page with one command and records what
+passed. It uses only the standard library.
+
+```bash
+python scripts/ci.py run --all              # all 16 gates
+python scripts/ci.py run --changed          # only what the changed paths need (the default)
+python scripts/ci.py run --only board-site  # named gates or groups
+python scripts/ci.py status                 # print the last run
+```
+
+| Group | Gates |
+| --- | --- |
+| `governance` | `board-check`, `audit-references`, `taxonomy-parity`, `release-chain`, `labels-audit` |
+| `lock`, `vendor` | `uv lock --check`, `sync_vendor.py --check` |
+| `scripts` | `scripts/tests` |
+| `board-site` | `board-site`, `board-site-page`, `board-site-deploy` |
+| `pytest` | one gate for each of the five packages |
+
+- **Where suites run:** from the package's own directory. 11 sandbox tests open
+  files relative to it, so they fail when that suite starts at the root.
+- **What `--changed` picks:** the changed package's suite, plus the packages
+  that import or vendor it. A change to `pyproject.toml` or `uv.lock` runs the
+  lock check, `scripts/tests` and all five suites. Any other path runs the
+  governance gates and `scripts/tests`.
+- **The record:** each run writes `.ci/last-run.json` and `.ci/last-run.md`,
+  which git ignores. Quote the second one in the PR body.
+- **One run, one commit:** the commit and the state of the working tree are read
+  before the first gate. If a commit lands during the run, the run exits 2.
+- **No paid calls:** the package suites don't see `OPENROUTER_API_KEY` or
+  `OPENAI_API_KEY`, because some of them would use a real key.
+- **Skips give a reason:** `labels-audit` without GitHub credentials and the
+  board-site gates without `node` count as skipped, never as passed.
+- **A stuck gate is stopped** after an hour, with every process it started, and
+  counts as failed. `MAILROOM_CI_GATE_TIMEOUT` sets the limit in seconds.
+  Stopping the runner stops the gate too.
+- **`--report-status`** posts a `ci` commit status on GitHub. Only a complete
+  `--all` run on a clean, pushed commit can post `success`. It is a record by
+  the person who ran it, which GitHub can't verify, and `main` doesn't require it.
+- **Pre-push hook, off by default:** `git config core.hooksPath scripts/githooks`
+  runs `--changed` before each push. `SKIP_CI=1 git push` skips it and says so.
+
+`taxonomy-parity` fails on the current `main` (DMR-119), so a full run is red
+until that import lands. So is a push through the hook that needs the governance
+gates.
 
 ## Historical seven-member measurements (2026-10-21, before DMR-093)
 

@@ -14,6 +14,7 @@
 |:---|:---|:---|
 | [`board_state.py`](board_state.py) | Parse and validate the governance board | `python scripts/board_state.py status` |
 | [`github_labels.py`](github_labels.py) | Label taxonomy audit | `python scripts/github_labels.py audit` |
+| [`ci.py`](ci.py) | Run the local gates and record the result (nothing in GitHub Actions runs the package suites) | `python scripts/ci.py run --changed` (`--all` for every gate) |
 | [`taxonomy_parity.py`](taxonomy_parity.py) | Doc-class taxonomy drift | `python scripts/taxonomy_parity.py` |
 | [`release_chain.py`](release_chain.py) | Hub release chain: changelog ↔ semver tags ↔ hub version (CI gate on release tags) | `python scripts/release_chain.py check` |
 | [`sync_packages.py`](sync_packages.py) | Import committed standalone sources (status/pull/snapshot; `push` is legacy and forbidden for package delivery) | `python scripts/sync_packages.py status` |

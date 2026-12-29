@@ -93,21 +93,26 @@ ISSUE_BARE_RE = re.compile(r"^\s*#(\d+)\s*$")
 # it) when its Evidence names a commit that exists in this repo's history, or a
 # PR link, AND records the test result ("N passed", "green", "tests pass") or
 # says why there is none ("tests: n/a <reason>"). A card that closes with no code
-# says so explicitly ("no-code: <reason>", or the historical MERGED INTO /
-# OVERTAKEN / SUPERSEDED / CLOSED BY THE OWNER / RESOLVED in the repository
-# settings forms). Archive rows dated before the gate are reported as info only:
+# says so explicitly ("no-code: <reason>", or "merged into / superseded by /
+# overtaken by DMR-NNN"). A PR counts only as a link to a pull request of this
+# repository, or "PR #N", and only when a commit in this repo's history ends in
+# "(#N)", the form a squash merge writes. Archive rows dated before the gate are
+# reported as info only:
 # history is append-only and is never rewritten to satisfy a newer rule.
 EVIDENCE_GATE_FROM = "2026-12-29"
 SHA_RE = re.compile(r"(?<![0-9a-fA-F])([0-9a-f]{7,40})(?![0-9a-fA-F])")
-PR_RE = re.compile(r"/pull/\d+|\bPR\s*#\d+")
+PR_RE = re.compile(
+    r"github\.com/LLM-Mailroom-Services/Digital-Mailroom/pull/(\d+)|\bPR\s*#(\d+)",
+    re.IGNORECASE,
+)
 NO_CODE_RE = re.compile(
-    r"\bno-code:|merged into dmr-|\bovertaken\b|\bsuperseded\b|closed by the owner"
-    r"|resolved in the repository settings|\bwon'?t do\b|\bwontfix\b",
+    r"\bno-code:\s*\w|\b(?:merged into|superseded by|overtaken by)\s+DMR-\d+",
     re.IGNORECASE,
 )
 TEST_RESULT_RE = re.compile(
-    r"\b\d+\s+passed\b|\bgreen\b|\btests?\s+pass(ed|es|ing)?\b|\bsuites?\s+pass(ed|es|ing)?\b"
-    r"|\btests?:\s*n/?a\b",
+    r"\b\d+\s+passed\b|(?<!not )(?<!n't )\bgreen\b"
+    r"|\btests?\s+pass(ed|es|ing)?\b|\bsuites?\s+pass(ed|es|ing)?\b"
+    r"|\btests?:\s*n/?a\b[\s:,;(\[—-]*\w",
     re.IGNORECASE,
 )
 
@@ -456,6 +461,12 @@ def commit_exists(sha: str) -> bool:
     return run(["git", "cat-file", "-e", f"{sha}^{{commit}}"]).returncode == 0
 
 
+def pr_merged(number: str) -> bool:
+    """True when a commit in this repo's history ends in "(#N)", as a squash merge of PR N does."""
+    out = run(["git", "log", "--format=%s", "-E", f"--grep=\\(#{number}\\)$"])
+    return out.returncode == 0 and bool(out.stdout.strip())
+
+
 def closure_evidence_gaps(card: Card) -> list[str]:
     """What a done card's Evidence is missing under the DMR-125 law ([] = complete)."""
     text = card.evidence
@@ -463,7 +474,8 @@ def closure_evidence_gaps(card: Card) -> list[str]:
         return []
     gaps = []
     has_commit = any(commit_exists(sha) for sha in SHA_RE.findall(text))
-    if not (has_commit or PR_RE.search(text)):
+    has_pr = any(pr_merged(a or b) for a, b in PR_RE.findall(text))
+    if not (has_commit or has_pr):
         gaps.append("no commit in this repo's history or PR link")
     if not TEST_RESULT_RE.search(text):
         gaps.append('no test result ("N passed" / "green") or "tests: n/a <reason>"')

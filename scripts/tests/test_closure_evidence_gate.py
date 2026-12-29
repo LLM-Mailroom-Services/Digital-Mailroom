@@ -54,7 +54,7 @@ class TestClosureEvidenceGate(unittest.TestCase):
 
     def test_pr_link_plus_tests_na_passes(self):
         card = archived("DMR-905", self.gate,
-                        "DELIVERED in https://github.com/LLM-Mailroom-Services/Digital-Mailroom/pull/300; "
+                        "DELIVERED in https://github.com/LLM-Mailroom-Services/Digital-Mailroom/pull/241; "
                         "tests: n/a (docs only).")
         self.assertEqual(board_state.closure_evidence_findings(state_with(card)), [])
 
@@ -71,6 +71,40 @@ class TestClosureEvidenceGate(unittest.TestCase):
         card = archived("DMR-908", "2026-09-10", "DELIVERED: the docs page.")
         found = board_state.closure_evidence_findings(state_with(card))
         self.assertEqual(codes(found), [("legacy-done-without-evidence", "info", "DMR-908")])
+
+    def test_pr_that_never_merged_does_not_count(self):
+        card = archived("DMR-909", self.gate, "DELIVERED in PR #999999; 12 passed.")
+        found = board_state.closure_evidence_findings(state_with(card))
+        self.assertEqual(codes(found), [("done-without-evidence", "error", "DMR-909")])
+
+    def test_pr_link_to_another_repository_does_not_count(self):
+        card = archived("DMR-910", self.gate, "DELIVERED in https://github.com/example/other/pull/241; 12 passed.")
+        found = board_state.closure_evidence_findings(state_with(card))
+        self.assertEqual(codes(found), [("done-without-evidence", "error", "DMR-910")])
+
+    def test_tests_na_needs_a_reason(self):
+        card = archived("DMR-911", self.gate, f"DELIVERED (commit `{REAL_COMMIT}`); tests: n/a.")
+        found = board_state.closure_evidence_findings(state_with(card))
+        self.assertEqual(codes(found), [("done-without-evidence", "error", "DMR-911")])
+
+    def test_not_green_is_not_a_test_result(self):
+        card = archived("DMR-912", self.gate, f"DELIVERED (commit `{REAL_COMMIT}`); CI not green yet.")
+        found = board_state.closure_evidence_findings(state_with(card))
+        self.assertEqual(codes(found), [("done-without-evidence", "error", "DMR-912")])
+
+    def test_no_code_needs_a_reason(self):
+        card = archived("DMR-913", self.gate, "no-code:")
+        found = board_state.closure_evidence_findings(state_with(card))
+        self.assertEqual(codes(found), [("done-without-evidence", "error", "DMR-913")])
+
+    def test_a_stray_exemption_word_does_not_exempt(self):
+        card = archived("DMR-914", self.gate, "DELIVERED: the old page is not superseded.")
+        found = board_state.closure_evidence_findings(state_with(card))
+        self.assertEqual(codes(found), [("done-without-evidence", "error", "DMR-914")])
+
+    def test_superseded_by_a_named_card_exempts(self):
+        card = archived("DMR-915", self.gate, "Superseded by DMR-0123.")
+        self.assertEqual(board_state.closure_evidence_findings(state_with(card)), [])
 
     def test_live_board_has_no_gated_gaps(self):
         state = board_state.parse_board()

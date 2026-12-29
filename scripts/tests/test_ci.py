@@ -711,6 +711,8 @@ class TestRunEndToEnd(GitFixture):
         self.assertEqual(summary["mode"], "changed")
         self.assertEqual(summary["totals"], {"gates": 4, "pass": 3, "fail": 0, "skip": 1})
         self.assertIn("cannot compute merge-base with missing-base; running ALL gates", err)
+        _, _, err = self.run_ci(["run", "--base", "missing-base", "--only", "board-site", "--json"], fail=False)
+        self.assertNotIn("ALL gates", err)
         self.assertIn("partial run", summary["report"]["refused"])
         self.assertEqual(poster.calls, [])
 
@@ -889,6 +891,29 @@ class TestChangedPaths(GitFixture):
         got = ci.changed_paths(self.work, "origin/main")
         self.assertEqual(got, ["a.txt", "board-site/n.js", "scripts/x.py"])
 
+    def test_a_move_counts_for_the_place_it_left_too(self):
+        # By default git reports only the new path of a renamed file, which would
+        # skip the suite of the package that lost it.
+        _git(self.work, "checkout", "-b", "feat")
+        for name in ("committed", "uncommitted"):
+            (self.work / "old").mkdir(exist_ok=True)
+            (self.work / "old" / f"{name}.py").write_text(f"{name}\n" * 20)
+        _git(self.work, "add", "old")
+        _git(self.work, "commit", "-m", "base")
+        _git(self.work, "push", "origin", "feat:main")
+        _git(self.work, "fetch", "origin")
+        (self.work / "new").mkdir()
+        _git(self.work, "mv", "old/committed.py", "new/committed.py")
+        _git(self.work, "commit", "-m", "move")
+        _git(self.work, "mv", "old/uncommitted.py", "new/uncommitted.py")
+        self.assertEqual(ci.changed_paths(self.work, "origin/main"),
+                         ["new/committed.py", "new/uncommitted.py", "old/committed.py", "old/uncommitted.py"])
+
+    def test_non_ascii_paths_are_not_quoted(self):
+        # Quoted, "packages/... would not be recognised as a package path.
+        (self.work / "caf\u00e9.txt").write_text("x\n")
+        self.assertEqual(ci.changed_paths(self.work, "origin/main"), ["caf\u00e9.txt"])
+
     def test_no_changes_is_empty_list(self):
         self.assertEqual(ci.changed_paths(self.work, "origin/main"), [])
 
@@ -999,6 +1024,7 @@ class TestPrePushExecution(GitFixture):
         (scripts / "ci.py").write_text(
             "import json, os, sys\n"
             "print(json.dumps({'cwd': os.getcwd(), 'argv': sys.argv[1:], 'git_dir': os.environ.get('GIT_DIR')}))\n"
+            "open('late.txt', 'w').close() if os.environ.get('CI_TEST_EDIT') else None\n"
             "sys.exit(int(os.environ.get('CI_TEST_EXIT_CODE', '0')))\n")
         _git(self.work, "add", "scripts/ci.py")
         _git(self.work, "commit", "-m", "recorder")
@@ -1067,6 +1093,13 @@ class TestPrePushExecution(GitFixture):
                 (self.work / name).write_text("not in the pushed commit\n")
                 self.assert_aborted_untested(self.run_hook(cwd=self.work), "would be tested but not pushed")
                 _git(self.work, "stash", "-u")
+
+    def test_files_changed_while_the_gates_ran_abort_the_push(self):
+        with mock.patch.dict(os.environ, {"CI_TEST_EDIT": "1"}):
+            proc = self.run_hook()
+        self.assertEqual(json.loads(proc.stdout)["argv"], ["run", "--changed"])
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("files changed while the gates ran", proc.stderr)
 
     def test_real_push_from_a_linked_worktree(self):
         # In a linked worktree git exports GIT_DIR to the hook; the suites make

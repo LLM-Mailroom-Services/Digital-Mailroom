@@ -54,3 +54,9 @@ if ! python3 scripts/ci.py run --changed </dev/null; then
     echo "pre-push: local CI failed; push aborted (fix the gates or SKIP_CI=1)" >&2
     exit 1
 fi
+
+if [ -n "$(git status --porcelain)" ]; then
+    echo "pre-push: files changed while the gates ran, so the results may not match the pushed commit." >&2
+    echo "pre-push: push aborted (commit or undo the changes and push again, or SKIP_CI=1)" >&2
+    exit 1
+fi

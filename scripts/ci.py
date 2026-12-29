@@ -323,7 +323,7 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
     A command that outlasts GIT_TIMEOUT_S comes back as exit RC_TIMEOUT, which
     every caller treats as a failure. OSError from starting the process propagates.
     """
-    argv = ["git", *args]
+    argv = ["git", "-c", "core.quotePath=false", *args]  # plain non-ASCII paths
     try:
         return subprocess.run(argv, cwd=str(root), capture_output=True, text=True, timeout=GIT_TIMEOUT_S)
     except subprocess.TimeoutExpired:
@@ -359,8 +359,9 @@ def changed_paths(root: Path, base: str) -> Optional[list[str]]:
     if mb.returncode != 0 or not mb.stdout.strip():
         return None
     out: list[str] = []
-    for args in (("diff", "--name-only", f"{mb.stdout.strip()}...HEAD"),
-                 ("diff", "--name-only", "HEAD"),
+    # --no-renames: a moved file also changes the place it left.
+    for args in (("diff", "--name-only", "--no-renames", f"{mb.stdout.strip()}...HEAD"),
+                 ("diff", "--name-only", "--no-renames", "HEAD"),
                  ("ls-files", "--others", "--exclude-standard")):
         proc = _git(root, *args)
         if proc.returncode != 0:
@@ -738,7 +739,8 @@ def cmd_run(args, root: Path, gates: list[Gate], poster: Callable) -> int:
     else:
         paths = changed_paths(root, args.base)
         if paths is None:
-            print(f"ci: cannot compute merge-base with {args.base}; running ALL gates", file=log)
+            if not args.only:  # --only picks its own gates below
+                print(f"ci: cannot compute merge-base with {args.base}; running ALL gates", file=log)
             selected = [g.name for g in gates]
         else:
             wanted = set(map_paths_to_gates(paths))

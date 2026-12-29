@@ -23,6 +23,11 @@ and is recorded there, not here.
 
 ### Added
 
+- DMR-123: `board_state.py check` enforces "No silent completion". A card that
+  reaches `done` on or after 2026-12-29 must name a commit in this repo (or a PR
+  link) and its test result, or close as `no-code: <reason>`; otherwise `check`
+  exits 1 (`done-without-evidence`). Earlier Archive rows are listed as info.
+  The board workflow now fetches full history so any named commit resolves.
 - DMR-121: `docs/RESULTS.md`: what has been measured, how far to trust it, and
   what has not worked, with a link to the source report for every figure.
 - DMR-121: `.github/PULL_REQUEST_TEMPLATE.md`. GitHub never loaded the earlier

@@ -1,5 +1,7 @@
 // PATCH /api/board/[cardId] — write a live kanban card back to its GitHub issue.
 //
+// Needs the X-Board-Key header (lib/gh.js requireWrite).
+//
 // Contract (only changed keys need to be sent):
 //   { lane?, priority?, title?, desc?, evidence?, agents?, archived? }
 //
@@ -8,7 +10,7 @@
 //   priority   -> swap priority/* label
 //   title/desc/evidence -> PATCH issue title + body sections (Card ID/Lane/Priority
 //                 kept; Task/Evidence plan rewritten)
-//   agents     -> set issue assignees
+//   agents     -> rewrite the ### Owner body section (GitHub assignees are never set)
 //   archived:true  -> close the issue (done lane, auto appears in archive)
 //   archived:false -> reopen it
 //
@@ -34,6 +36,7 @@ module.exports = async function handler(req, res) {
 
   try {
     if (req.method !== "PATCH") return sendJson(res, 405, { error: "method not allowed (use PATCH)" });
+    ghx.requireWrite(req);
     const cardId = String((req.url || "").split("?")[0].split("/").pop()).toUpperCase();
     if (!/^DMR-\d{3,}$/.test(cardId)) return sendJson(res, 400, { error: `bad card id ${cardId}` });
 

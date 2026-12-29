@@ -22,6 +22,7 @@
 | Document | Description |
 | :--- | :--- |
 | `../README.md` | Root monorepo README |
+| `RESULTS.md` | What has been measured, with sources and limits |
 | `../CONTRIBUTING.md` | Contributor guide: repo routing, card workflow, testing, commits, PRs |
 | `../SECURITY.md` | Vulnerability reporting, secrets and data handling |
 | `TESTING.md` | Test tiers, per-package commands and the change-type → required-suite matrix |

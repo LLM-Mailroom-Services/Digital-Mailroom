@@ -13,13 +13,13 @@
 | Script | Purpose | Usage |
 |:---|:---|:---|
 | [`board_state.py`](board_state.py) | Parse and validate the governance board | `python scripts/board_state.py status` |
-| [`github_labels.py`](github_labels.py) | Label taxonomy audit (CI gate) | `python scripts/github_labels.py audit` |
-| [`taxonomy_parity.py`](taxonomy_parity.py) | Doc-class taxonomy drift (CI gate) | `python scripts/taxonomy_parity.py` |
-| [`release_chain.py`](release_chain.py) | Hub release chain: changelog ↔ semver tags ↔ hub version (CI gate) | `python scripts/release_chain.py check` |
+| [`github_labels.py`](github_labels.py) | Label taxonomy audit | `python scripts/github_labels.py audit` |
+| [`taxonomy_parity.py`](taxonomy_parity.py) | Doc-class taxonomy drift | `python scripts/taxonomy_parity.py` |
+| [`release_chain.py`](release_chain.py) | Hub release chain: changelog ↔ semver tags ↔ hub version (CI gate on release tags) | `python scripts/release_chain.py check` |
 | [`sync_packages.py`](sync_packages.py) | Import committed standalone sources (status/pull/snapshot; `push` is legacy and forbidden for package delivery) | `python scripts/sync_packages.py status` |
-| [`sync_vendor.py`](sync_vendor.py) | Refresh sandbox vendor snapshots (byte-identical workspace packages) | `python scripts/sync_vendor.py` (`--check` for CI drift gate) |
+| [`sync_vendor.py`](sync_vendor.py) | Refresh sandbox vendor snapshots (byte-identical workspace packages) | `python scripts/sync_vendor.py` (`--check` reports drift) |
 | [`release_notes.py`](release_notes.py) | Render the GitHub Release body from the changelog section | `python scripts/release_notes.py X.Y.Z` |
-| [`audit_references.py`](audit_references.py) | Org-migration reference audit (CI gate) | `python scripts/audit_references.py` |
+| [`audit_references.py`](audit_references.py) | Org-migration reference audit | `python scripts/audit_references.py` |
 | [`deploy_gh_pages.py`](deploy_gh_pages.py) | Deploy core corpus EDA reports to its standalone Pages site | `python scripts/deploy_gh_pages.py --package mailroom-corpus-eda` |
 | [`apply_hub064_board.py`](archive/apply_hub064_board.py) | **Archived (historical)** — HUB-era one-shot, do not run on the DMR board | see `docs/reports/audits/APPLY-HUB-064.md` |
 
@@ -56,7 +56,8 @@ python3 -m unittest discover scripts/tests
 
 - Scripts here are governance/sync tools — package-specific scripts live in their respective `scripts/` directories.
 - All scripts require the monorepo virtualenv (`uv sync`).
-- CI gates run on changes to `governance/`, `scripts/`, or `.github/`.
+- `.github/workflows/board-governance.yml` defines the governance gates for CI but is
+  currently switched off, so run them locally.
 
 DMR-093 retires the feeder-only hub chart generator from main. Its original
 implementation remains in the [complete preserved checkout](https://github.com/LLM-Mailroom-Services/Digital-Mailroom/blob/59c879d9fb4480084e53137e2e9fb25650933944/scripts/gen_interactive_charts.py).

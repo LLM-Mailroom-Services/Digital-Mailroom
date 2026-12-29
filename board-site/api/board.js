@@ -1,5 +1,5 @@
 // GET /api/board — live kanban cards from GitHub issues (labels=kanban).
-// POST /api/board — create a new card (opens a GitHub issue).
+// POST /api/board — create a new card (opens a GitHub issue; needs X-Board-Key).
 //
 // Lane flow: unassigned → assigned → in-progress → needs-attention → done
 // New cards created WITHOUT agents default to "unassigned" (triage queue).
@@ -35,11 +35,13 @@ module.exports = async function handler(req, res) {
         schema: 1,
         generatedAt: new Date().toISOString(),
         repo: ghx.repo(),
+        canWrite: ghx.canWrite(req),
         cards,
       });
     }
 
     if (req.method === "POST") {
+      ghx.requireWrite(req);
       const body = await readBody(req);
       const title = (body.title || "").trim();
       const desc = (body.desc || "").trim();

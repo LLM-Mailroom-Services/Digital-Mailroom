@@ -14,15 +14,15 @@ Images, diagrams, and other assets used in documentation.
 
 | Asset | Used by | Notes |
 | --- | --- | --- |
-| `mailroom-pipeline.svg` | README, wiki | Canonical 13-node pipeline diagram (source of truth) |
-| `mailroom-processing-banner.svg` / `-dark.svg` | README | Six-stage processing banner, light and dark |
+| `mailroom-pipeline.svg` | nothing now | Earlier overview; the current diagram is in `../wiki/Architecture.md` |
+| `mailroom-processing-banner.svg` / `-dark.svg` | nothing now | Early concept sketch; its stages do not match the pipeline |
 | `readme/hero.svg` | README | Animated conveyor hero (SMIL, no scripts) |
-| `readme/constellation.svg` | README | Animated package data-flow map |
-| `readme/stats.svg` | README | "By the numbers" strip, regenerate with `make_stats_svg.py` |
-| `readme/terminal.svg` | README | Typing quickstart terminal, regenerate with `make_terminal_svg.py` |
-| `readme/sorting-floor.gif` | README | Pixel-art sorting loop, regenerate with `uv run --frozen python docs/assets/readme/make_sorting_gif.py` |
+| `readme/constellation.svg` | nothing now | Animated package data-flow map |
+| `readme/stats.svg` | nothing now | "By the numbers" strip, regenerate with `make_stats_svg.py` |
+| `readme/terminal.svg` | nothing now | Typing quickstart terminal, regenerate with `make_terminal_svg.py` |
+| `readme/sorting-floor.gif` | nothing now | Pixel-art sorting loop, regenerate with `uv run --frozen python docs/assets/readme/make_sorting_gif.py` |
 
-Keep the README numbers in `make_stats_svg.py` in step with `AGENTS.md`
+Keep the numbers in `make_stats_svg.py` in step with `AGENTS.md`
 (package count, dataset rows, roster size) when they change.
 
 ## Usage

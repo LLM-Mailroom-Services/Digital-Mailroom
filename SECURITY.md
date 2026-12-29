@@ -29,6 +29,8 @@ that code and hub copies are imported from them.
 - The served board's proxy uses a `GITHUB_TOKEN` (or `MAILROOM_GH_TOKEN`) with
   Issues read/write on this repo only. It never sets GitHub assignees, and the
   token is never shipped to the browser.
+- Reading the served board is public. Creating or editing cards needs the
+  `BOARD_WRITE_KEY` secret; a deployment without it is read-only.
 - Sandbox and pipeline provider keys (HF, OpenRouter, Langfuse, Modal) belong
   in your local `.env` or a `modal.Secret`, never in code, tests or fixtures.
 - If you committed a secret by accident, **rotate it first**, then ask a

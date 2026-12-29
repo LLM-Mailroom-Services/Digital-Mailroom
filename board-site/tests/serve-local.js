@@ -26,6 +26,8 @@ const os = require("node:os");
 process.env.GITHUB_TOKEN = process.env.GITHUB_TOKEN || "serve-local-stub";
 process.env.MAILROOM_GITHUB_REPO = process.env.MAILROOM_GITHUB_REPO
   || "LLM-Mailroom-Services/Digital-Mailroom";
+// The local harness only ever writes to the in-memory stub below.
+process.env.BOARD_WRITE_KEY = process.env.BOARD_WRITE_KEY || "local";
 
 const ghx = require("../lib/gh.js");
 const boardHandler = require("../api/board.js");
@@ -177,7 +179,7 @@ function lanUrls() {
 // ---- --smoke self-check ------------------------------------------------
 function httpGet(port, pathname, opts = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, path: pathname, method: opts.method || "GET", headers: { "content-type": "application/json", "x-mailroom-actor": "serve-local-smoke" } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, path: pathname, method: opts.method || "GET", headers: { "content-type": "application/json", "x-mailroom-actor": "serve-local-smoke", ...(opts.key === null ? {} : { "x-board-key": process.env.BOARD_WRITE_KEY }) } }, (res) => {
       let data = "";
       res.on("data", (c) => { data += c; });
       res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
@@ -221,7 +223,11 @@ async function smoke(port) {
   ok("PATCH /api/board/DMR-001 returns 200", patch.status === 200
     && JSON.parse(patch.body).priority === "low", `status=${patch.status}`);
 
-  // 5. frontend served
+  // 5. the same PATCH without the key -> 401
+  const anon = await httpGet(port, "/api/board/DMR-001", { method: "PATCH", body: { priority: "high" }, key: null });
+  ok("PATCH without the write key returns 401", anon.status === 401, `status=${anon.status}`);
+
+  // 6. frontend served
   const page = await httpGet(port, "/");
   ok("GET / serves the frontend html", page.status === 200
     && page.body.includes("DMR Dispatch Board"));
@@ -253,6 +259,7 @@ if (require.main === module) {
     console.log(`Mailroom dispatch board serving (stub-backed, no GitHub creds)`);
     console.log(`  local  http://127.0.0.1:${port}/   api  /api/board  (GET/POST)  /api/board/DMR-0NN  (PATCH)`);
     for (const lan of lanUrls()) console.log(`  lan    ${lan}${port}/`);
+    console.log(`  write key: ${process.env.BOARD_WRITE_KEY}  (enter it through the Read-only button)`);
     console.log(`Ctrl-C to stop`);
   });
 }

@@ -50,6 +50,8 @@ Hub governance tooling and the served-board API have their own suites:
 ```bash
 python3 -m unittest discover scripts/tests
 (cd board-site && node tests/api.test.js)
+(cd board-site && node tests/page.test.js)
+(cd board-site && node tests/ignore-build.test.js)
 ```
 
 Surgical by default; run a package's FULL suite only for significant

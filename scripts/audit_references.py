@@ -64,6 +64,8 @@ ALLOWLIST = {
         # self-referential usage comment "# no stale Exios66/mailroom-dev
         # references" — not a stale-link defect.
         "docs/TESTING.md",
+        # the glossary defines the historical HUB-0NN prefix by naming its repo.
+        "docs/wiki/Glossary.md",
     ],
     "old-hub-board": [
         "packages/*",

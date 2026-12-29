@@ -69,10 +69,6 @@ Run `check` on clean `main` first; the board can carry pre-existing errors
 (phantom card references, stale cards). Fix only what your change introduced,
 and open a card for the rest.
 
-**Every PR shows `BLOCKED` with a required `ci` check that never reports.**
-A phantom required status context (DMR-080). It is not a test failure, so
-don't chase it in your code.
-
 **I edited a card on the served board and TASKS.md didn't change.**
 The site writes GitHub issues, not TASKS.md. Run
 `python scripts/board_state.py pull-issues` (then `--apply`) to bring lane

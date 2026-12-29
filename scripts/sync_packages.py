@@ -1207,7 +1207,17 @@ def cmd_pull(args: argparse.Namespace) -> int:
         if rev_exists(head) and not upstream_content_not_imported(head, package):
             # DMR-118/124: the gap check ignores feeder-only files, so a stale tracked copy
             # would survive this fast path; drop it before recording the tip.
-            drop_feeder_only_commit(package, reason="pull fast path")
+            try:
+                drop_feeder_only_commit(package, reason="pull fast path")
+            except RuntimeError as exc:
+                # e.g. --allow-dirty over an edited copy: keep the edit and the cursor
+                rec = base_record(args.command, package)
+                rec.update({"exit_code": E_GIT, "error_class": ERROR_CLASS[E_GIT],
+                            "remediation": "remove the feeder-only files under "
+                                           f"packages/{package} by hand: {exc}"})
+                emit(rec)
+                worst = max(worst, E_GIT)
+                continue
             entries[package] = {
                 "url": url,
                 "branch": DEFAULT_BRANCH,

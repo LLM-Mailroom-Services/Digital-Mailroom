@@ -1048,6 +1048,21 @@ class TestFeederOnlyExclusion(SyncScriptTest):
         self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u1)
         self.assertEqual(git(self.mono, "status", "--porcelain").stdout.strip(), "")
 
+    def test_j4_pull_fast_path_keeps_an_edited_copy_and_reports_it(self):
+        self.add_upstream_ci()
+        self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
+        lock = self.mono / f"packages/{PKG}/uv.lock"
+        lock.write_text("version = 0\n")
+        git(self.mono, "add", "-A", check=True)
+        git(self.mono, "commit", "-m", "stale lock", check=True)
+        lock.write_text("uncommitted edit\n")
+        cursor = self.read_manifest()["packages"][PKG]
+        res = self.run_script("pull", "--allow-dirty", "--package", PKG, "--json", env_extra=self.origin_env)
+        self.assertEqual(res.returncode, 4, res.stderr + res.stdout)
+        self.assertIn("by hand", self.json_record(res)["remediation"])
+        self.assertEqual(lock.read_text(), "uncommitted edit\n")
+        self.assertEqual(self.read_manifest()["packages"][PKG], cursor)
+
     def test_k_is_feeder_only_table(self):
         mod = _load_sync_module()
         for path in (".github/workflows/ci.yml", ".github/workflows/sub/x.yaml",

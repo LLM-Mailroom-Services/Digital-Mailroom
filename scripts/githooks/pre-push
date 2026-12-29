@@ -1,0 +1,62 @@
+#!/bin/sh
+# DMR-090: opt-in pre-push hook -- runs the local CI gates for what changed.
+# Enable:   git config core.hooksPath scripts/githooks
+# Bypass:   SKIP_CI=1 git push ...   (loud; the bypass is never silent)
+# Disable:  git config --unset core.hooksPath
+#
+# The gates test the checkout, so the push must be the commit checked out here,
+# without uncommitted edits. Git lists what is being pushed on stdin, one line
+# each: <local ref> <local sha> <remote ref> <remote sha>.
+
+if [ "${SKIP_CI:-}" = "1" ]; then
+    echo "pre-push: !!! SKIP_CI=1 -- local CI gates BYPASSED for this push !!!" >&2
+    exit 0
+fi
+
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+head=$(git rev-parse --verify HEAD) || exit 1
+
+pushed=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$local_sha" in
+        "") continue ;;
+        *[!0]*) ;;
+        *) continue ;;  # all zeros: deleting a remote ref, nothing to test
+    esac
+    pushed=1
+    # ^{commit} resolves an annotated tag to the commit it points at.
+    commit=$(git rev-parse --verify --quiet "$local_sha^{commit}") || commit=$local_sha
+    if [ "$commit" != "$head" ]; then
+        echo "pre-push: $local_ref is not the commit checked out here, so the gates cannot test it." >&2
+        echo "pre-push: push aborted (check it out and push again, or SKIP_CI=1)" >&2
+        exit 1
+    fi
+done
+
+if [ "$pushed" = 0 ]; then
+    echo "pre-push: nothing to test in this push" >&2
+    exit 0
+fi
+
+if [ -n "$(git status --porcelain)" ]; then
+    echo "pre-push: uncommitted or untracked files would be tested but not pushed." >&2
+    echo "pre-push: push aborted (commit, stash -u or ignore them, or SKIP_CI=1)" >&2
+    exit 1
+fi
+
+# Git exports GIT_DIR and friends to hooks; the test suites create their own
+# repositories and must not inherit them.
+unset $(git rev-parse --local-env-vars)
+
+echo "pre-push: running python3 scripts/ci.py run --changed (SKIP_CI=1 to bypass)" >&2
+if ! python3 scripts/ci.py run --changed </dev/null; then
+    echo "pre-push: local CI failed; push aborted (fix the gates or SKIP_CI=1)" >&2
+    exit 1
+fi
+
+if [ -n "$(git status --porcelain)" ]; then
+    echo "pre-push: files changed while the gates ran, so the results may not match the pushed commit." >&2
+    echo "pre-push: push aborted (commit or undo the changes and push again, or SKIP_CI=1)" >&2
+    exit 1
+fi

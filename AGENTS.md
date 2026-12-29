@@ -262,6 +262,7 @@ python scripts/board_state.py sync-issues       # push board lane labels -> sync
 python scripts/board_state.py pull-issues       # reverse-sync served-board lane moves back into TASKS.md (--apply)
 python scripts/github_labels.py audit           # label taxonomy drift
 python scripts/taxonomy_parity.py               # doc-class taxonomy drift (HUB-019 §65A)
+python scripts/ci.py run --changed              # every local gate the changed paths need (--all for all 16)
 python scripts/release_chain.py status          # hub release-chain snapshot (tags, sections, version)
 python scripts/release_chain.py check           # chain invariants; exit 1 on structural errors (CI gate on release tags)
 python scripts/release_chain.py cut X.Y.Z       # stamp [Unreleased] -> section + bump hub version (dry run; --apply writes)
@@ -447,6 +448,12 @@ historical one-shot behind `tools/feeder-resync/` (2026-09-27). No workflow runs
 `scripts/tests`, or the board-site JS tests. Your local run IS the gate:
 quote the exact pass/skip/fail counts in the card's Evidence and the PR
 body. A green PR check list says nothing about the package suites.
+
+`python scripts/ci.py run --all` runs every gate in one go: the governance
+checks, the lock and vendor checks, `scripts/tests`, the board-site tests and
+the five package suites. `run --changed` runs only the gates that the changed
+paths need. Each run writes `.ci/last-run.md`, a table you can quote. See
+`docs/TESTING.md`, "Local CI runner".
 
 ## Test discipline
 

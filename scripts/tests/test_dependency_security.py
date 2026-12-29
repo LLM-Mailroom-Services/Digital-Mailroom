@@ -3,7 +3,7 @@
 
 Reads the real ``uv.lock``; nothing is installed and nothing is fetched. The
 floors are the first releases that carry the fix, taken from the PyPI advisory
-data on 2026-12-29. Raise them when a newer advisory lands; never lower one to
+data and the projects' own advisories on 2026-12-29. Raise them when a newer advisory lands; never lower one to
 make a lock pass.
 """
 
@@ -22,18 +22,27 @@ UNFIXED = {
 
 # Package -> first release with every published fix.
 FLOORS = {
-    "filelock": "4.3.0",
+    "fastapi": "0.163.2",
+    "filelock": "4.4.2",
+    "httpx2": "2.18.2",
+    "jupyter-server": "2.21.3",
     "jupyterlab": "4.6.4",
+    "langgraph-checkpoint": "4.4.1",
     "langgraph-sdk": "0.4.6",
+    "lxml": "6.2.0",
     "multidict": "6.9.1",
     "notebook": "7.6.3",
     "opentelemetry-api": "1.45.2",
     "pyjwt": "2.15.0",
-    "pypdf": "7.2.0",
+    "pypdf": "7.4.2",
+    "python-dotenv": "1.2.5",
+    "python-multipart": "0.0.36",
     "setuptools": "84.1.0",
-    "soupsieve": "4.0.0",
+    "soupsieve": "4.1.6",
+    "sqlalchemy": "2.1.10",
+    "starlette": "1.11.2",
     "tornado": "6.6.1",
-    "urllib3": "2.8.0",
+    "urllib3": "2.8.1",
 }
 
 
@@ -73,10 +82,10 @@ class TestLockedDependencyAdvisories(unittest.TestCase):
     def test_checker_reports_each_kind_of_violation(self):
         lock = {"package": [
             {"name": "orjson", "version": "3.13.0"},
-            {"name": "pypdf", "version": "6.21.4"},
+            {"name": "pypdf", "version": "7.4.1"},
             {"name": "tornado", "version": "6.6"},
             {"name": "filelock", "version": "4.10.0"},
-            {"name": "soupsieve", "version": "4.0"},
+            {"name": "setuptools", "version": "84.1"},
         ]}
         self.assertEqual([item.split()[0] for item in problems(lock)],
                          ["orjson", "pypdf", "tornado"])

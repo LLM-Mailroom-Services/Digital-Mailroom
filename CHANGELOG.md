@@ -101,11 +101,13 @@ and is recorded there, not here.
 
 ### Security
 
-- DMR-123: refresh `uv.lock` for published advisories. `orjson`, which has no fixed
-  release, is gone: `langgraph-sdk` and `langsmith` now use `meteorjson`, and
-  the root `pyproject.toml` leaves out the Phoenix server that the imported
-  Dojo's optional `tracing` extra still lists. `pypdf`, `tornado`, `pyjwt`,
-  `urllib3`, `jupyterlab` and seven other packages move to fixed releases.
+- DMR-123: refresh `uv.lock` for published advisories. `orjson`, which has no
+  fixed release, is gone: the LangGraph and LangSmith packages now use
+  `meteorjson`, and the root `pyproject.toml` leaves out the Phoenix server that
+  the imported Dojo's optional `tracing` extra still lists. 21 other packages move
+  to fixed releases, including `pypdf`, `fastapi`, `starlette`,
+  `python-multipart`, `sqlalchemy` and `urllib3`. Root overrides lift three exact
+  pins in the imported sandbox until its next import.
   `scripts/tests/test_dependency_security.py` fails if the lock falls back.
 
 ## [0.10.0] - 2026-10-24

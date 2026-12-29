@@ -52,6 +52,14 @@ dev = [
 # three more), so the hub leaves Phoenix out of the lock. Remove this line once the
 # import that drops the extra has landed.
 exclude-dependencies = ["arize-phoenix"]
+# The imported sandbox pins these three exactly, at versions with published
+# advisories or, for the checkpointer, at one that still imports orjson. Drop the
+# overrides once the sandbox import carries the newer pins.
+override-dependencies = [
+    "fastapi>=0.163.2",
+    "langgraph-checkpoint-sqlite>=3.2.0",
+    "python-multipart>=0.0.36",
+]
 
 [tool.uv.sources]
 llm-dojo-scoring = { workspace = true }

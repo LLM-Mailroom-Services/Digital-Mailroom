@@ -706,7 +706,8 @@ def local_ahead_paths(upstream_tip: str, package: str) -> list[str]:
     """Package-side tracked paths absent from or differing at the tip."""
     tip_tree = tree_map(upstream_tip)
     pkg_tree = tree_map("HEAD", f"packages/{package}")
-    return sorted(p for p, blob in pkg_tree.items() if tip_tree.get(p) != blob)
+    return sorted(p for p, blob in pkg_tree.items()
+                  if tip_tree.get(p) != blob and not is_feeder_only(p))  # DMR-118/124
 
 
 def cursor_gap_report(package: str, synced_sha: str | None) -> dict[str, object] | None:

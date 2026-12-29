@@ -1002,6 +1002,17 @@ class TestFeederOnlyExclusion(SyncScriptTest):
         self.assertEqual(git(self.origin, "show", "main:uv.lock").stdout, "version = 1\n")
         self.assertEqual(git(self.origin, "show", "main:a.txt").stdout, "base a\nhub fix\n")
 
+    def test_j1b_patch_push_with_only_a_stale_lock_has_nothing_to_push(self):
+        self.add_upstream_ci()
+        self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
+        (self.mono / f"packages/{PKG}/uv.lock").write_text("version = 0\n")
+        git(self.mono, "add", "-A", check=True)
+        git(self.mono, "commit", "-m", "stale lock", check=True)
+        before = git(self.origin, "rev-parse", "main").stdout.strip()
+        res = self.run_script("push", "--patch", "--package", PKG, "--json", env_extra=self.origin_env)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(git(self.origin, "rev-parse", "main").stdout.strip(), before)
+
     def test_j2_plain_push_fails_closed_when_the_feeder_check_cannot_fetch(self):
         self.add_upstream_ci()
         self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)

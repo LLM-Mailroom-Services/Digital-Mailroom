@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""The committed lockfile stays off dependency versions with known advisories.
+"""The committed lockfile stays off dependency versions with fixable advisories.
 
 Reads the real ``uv.lock``; nothing is installed and nothing is fetched. The
 floors are the first releases that carry the fix, taken from the PyPI advisory
-data and the projects' own advisories on 2026-12-29. Raise them when a newer advisory lands; never lower one to
-make a lock pass.
+data and the projects' own advisories on 2026-12-29. Raise them when a newer
+advisory lands; never lower one to make a lock pass. ``KNOWN_OPEN`` lists the
+advisories that the lock still carries.
 """
 
 import re
@@ -18,6 +19,15 @@ ROOT = Path(__file__).resolve().parents[2]
 # No fixed release exists, so the package must not be locked at all.
 UNFIXED = {
     "orjson": "CVE-2026-111182, CVE-2026-111186, CVE-2026-111189, CVE-2026-120506",
+}
+
+# Still locked although an advisory is open. Each entry says why it cannot move
+# yet. The version is pinned so that an upgrade sends the reader back here.
+KNOWN_OPEN = {
+    "anyio": ("4.14.2", "GHSA-g36m-r6gw-cj73: no fixed release; run_process and open_process are not called here"),
+    "braintrust": ("0.42.0", "GHSA-5w58-f6w5-phvc: fixed in 0.57.0, the sandbox caps it below 0.49; its eval server is not used"),
+    "pillow": ("13.0.0", "CVE-2026-137940: no fixed release; ImageMath is not used"),
+    "transformers": ("5.24.1", "CVE-2026-145808: 5.25.0 needs huggingface-hub 2; its serve command is not used"),
 }
 
 # Package -> first release with every published fix.
@@ -69,9 +79,17 @@ def problems(lock):
 
 
 class TestLockedDependencyAdvisories(unittest.TestCase):
-    def test_committed_lock_has_no_known_vulnerable_version(self):
+    def test_committed_lock_has_no_fixable_advisory(self):
         lock = tomllib.loads((ROOT / "uv.lock").read_text())
         self.assertEqual(problems(lock), [])
+
+    def test_open_advisories_match_the_lock(self):
+        # An upgrade means the entry needs another look: fixed, or still open?
+        lock = tomllib.loads((ROOT / "uv.lock").read_text())
+        locked = {package["name"]: package.get("version") for package in lock["package"]}
+        for name, (version, reason) in KNOWN_OPEN.items():
+            with self.subTest(package=name, reason=reason):
+                self.assertEqual(locked.get(name), version)
 
     def test_floors_still_name_locked_packages(self):
         # A floor for a package that left the lock guards nothing: remove it.

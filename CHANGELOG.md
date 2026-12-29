@@ -108,7 +108,8 @@ and is recorded there, not here.
   to fixed releases, including `pypdf`, `fastapi`, `starlette`,
   `python-multipart`, `sqlalchemy` and `urllib3`. Root overrides lift three exact
   pins in the imported sandbox until its next import.
-  `scripts/tests/test_dependency_security.py` fails if the lock falls back.
+  `scripts/tests/test_dependency_security.py` fails if the lock falls back, and
+  lists the four packages whose advisories are still open.
 
 ## [0.10.0] - 2026-10-24
 ### Dependencies

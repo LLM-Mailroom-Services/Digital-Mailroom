@@ -56,7 +56,8 @@ python3 -m unittest discover scripts/tests
 
 - Scripts here are governance/sync tools — package-specific scripts live in their respective `scripts/` directories.
 - All scripts require the monorepo virtualenv (`uv sync`).
-- CI gates run on changes to `governance/`, `scripts/`, or `.github/`.
+- `.github/workflows/board-governance.yml` defines the governance gates for CI but is
+  currently switched off, so run them locally.
 
 DMR-093 retires the feeder-only hub chart generator from main. Its original
 implementation remains in the [complete preserved checkout](https://github.com/LLM-Mailroom-Services/Digital-Mailroom/blob/59c879d9fb4480084e53137e2e9fb25650933944/scripts/gen_interactive_charts.py).

@@ -54,6 +54,6 @@ Both main measures miss the project's own release targets by a wide margin. Some
 
 ## How answers are scored
 
-[`llm-dojo-scoring`](../packages/llm-dojo-scoring) compares each answer with a known label using fixed rules, so the same answer always gets the same score and two prompts can be compared fairly. No language model grades another one. Each run records the dataset version and code version it used.
+[`llm-dojo-scoring`](../packages/llm-dojo-scoring) compares each answer with a known label using fixed rules, so the same answer always gets the same score and two prompts can be compared fairly. The scorer calls no language model. The pipeline has a model-based judge of its own, which was switched on for the 180-document tests: it helps decide whether a document can be filed, and it does not set these scores. Each run records the dataset version and code version it used.
 
 The labels come from the [dataset](https://huggingface.co/datasets/Lucius-Morningstar/mailroom-dataset): 3,302 documents, of which 323 are set aside for testing. That test set has been looked at before, so it is not an untouched final exam.

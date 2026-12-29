@@ -2,6 +2,8 @@
 
 <img src="docs/assets/readme/hero.svg" alt="The Digital Mailroom: AI agents that sort, read and file legal documents" width="100%"/>
 
+<sub>Master's capstone by Jack J. Burleson and Grant Mooslin, UW–Madison with American Family Insurance</sub>
+
 <br/>
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)

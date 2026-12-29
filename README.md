@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/readme/hero.svg" alt="The Digital Mailroom: envelopes ride a conveyor through intake, classify, extract, report, catalog and archive gates" width="100%"/>
+<img src="docs/assets/readme/hero.svg" alt="The Digital Mailroom: AI agents that sort, read and file legal documents" width="100%"/>
 
 <br/>
 

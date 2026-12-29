@@ -846,12 +846,13 @@ class TestCursorSquashImport(SyncScriptTest):
         self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u2)
 
 
-class TestFeederCiExclusion(SyncScriptTest):
-    """DMR-118: feeder CI (workflows, dependabot config) never enters the hub.
+class TestFeederOnlyExclusion(SyncScriptTest):
+    """DMR-118/124: feeder CI and the package's own uv.lock never enter the hub.
 
-    It gates the standalone repository only; GitHub never runs it from
+    Feeder CI gates the standalone repository only; GitHub never runs it from
     packages/<pkg>/.github/, so in the hub it is dead weight that reads like a
-    hub check.
+    hub check. The workspace resolves from the root uv.lock, so a package's copy
+    is never installed from and only goes stale.
     """
 
     pr223_shape = TestCursorSquashImport.pr223_shape
@@ -862,6 +863,7 @@ class TestFeederCiExclusion(SyncScriptTest):
         (wf / "ci.yml").write_text("name: feeder ci\n")
         (self.src / ".github" / "dependabot.yml").write_text("version: 2\n")
         (self.src / ".github" / "PULL_REQUEST_TEMPLATE.md").write_text("template\n")
+        (self.src / "uv.lock").write_text("version = 1\n")
         for name, text in (extra or {}).items():
             (self.src / name).write_text(text)
         git(self.src, "add", "-A", check=True)
@@ -873,45 +875,84 @@ class TestFeederCiExclusion(SyncScriptTest):
         out = git(self.mono, "ls-files", f"packages/{PKG}").stdout.split()
         return {f[len(f"packages/{PKG}/"):] for f in out}
 
-    def assert_no_feeder_ci(self):
+    def assert_no_feeder_only_files(self):
         files = self.pkg_files()
         self.assertFalse([f for f in files if f.startswith(".github/workflows/")], files)
         self.assertNotIn(".github/dependabot.yml", files)
+        self.assertNotIn("uv.lock", files)
         # other .github content (templates) is ordinary package content
         self.assertIn(".github/PULL_REQUEST_TEMPLATE.md", files)
 
-    def test_g_cursor_squash_import_strips_feeder_ci(self):
+    def test_g_cursor_squash_import_strips_feeder_only_files(self):
         _u1, _u2 = self.pr223_shape(hub_conflict=False)
         # the hub still carries a pre-DMR-118 copy of a feeder workflow
         old = self.mono / f"packages/{PKG}/.github/workflows"
         old.mkdir(parents=True)
         (old / "old.yml").write_text("name: imported before DMR-118\n")
+        # ... and a pre-DMR-124 copy of its lockfile, next to the hub's own
+        (self.mono / f"packages/{PKG}/uv.lock").write_text("version = 0\n")
+        (self.mono / "uv.lock").write_text("hub lock\n")
         git(self.mono, "add", "-A", check=True)
         git(self.mono, "commit", "-m", "old feeder CI copy", check=True)
         u3 = self.add_upstream_ci()
         res = self.run_script("pull", "--squash", "--package", PKG, "--json", env_extra=self.origin_env)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertNotIn("PARITY VIOLATION", res.stderr)
-        self.assert_no_feeder_ci()
+        self.assert_no_feeder_only_files()
         self.assertTrue((self.mono / f"packages/{PKG}/pkg/flat.py").exists())
         self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u3)
+        # only the package's copy goes; the hub's own lock is untouched
+        self.assertEqual(git(self.mono, "show", "HEAD:uv.lock").stdout, "hub lock\n")
         # one squash commit, no separate cleanup commit on this path
         self.assertTrue(git(self.mono, "log", "-1", "--format=%s").stdout.startswith("Squashed"))
         st = self.run_script("status", "--package", PKG, "--json", env_extra=self.origin_env)
         row = json.loads(st.stdout)[0]
         self.assertEqual(row["cursor_gap"], 0, row)
 
-    def test_h_history_merge_pull_drops_feeder_ci_in_a_follow_up_commit(self):
+    def test_h_history_merge_pull_drops_feeder_only_files_in_a_follow_up_commit(self):
         u1 = self.add_upstream_ci(extra={"c.txt": "new upstream file\n"})
         res = self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        self.assert_no_feeder_ci()
+        self.assert_no_feeder_only_files()
         self.assertIn("c.txt", self.pkg_files())
-        self.assertIn("drop feeder CI", git(self.mono, "log", "-1", "--format=%s").stdout)
+        self.assertIn("drop feeder-only files", git(self.mono, "log", "-1", "--format=%s").stdout)
         self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u1)
         self.assertEqual(git(self.mono, "status", "--porcelain").stdout.strip(), "")
 
-    def test_i_branch_flow_strips_feeder_ci(self):
+    def change_upstream_lock(self, extra=None):
+        for name, text in {"uv.lock": "version = 2\n", **(extra or {})}.items():
+            (self.src / name).write_text(text)
+        git(self.src, "add", "-A", check=True)
+        git(self.src, "commit", "-m", "source changes its lock", check=True)
+        git(self.src, "push", "origin", "main", check=True)
+        return sha_of(self.src)
+
+    def test_h2_history_merge_keeps_out_a_lock_the_source_changed(self):
+        self.add_upstream_ci()
+        self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
+        u2 = self.change_upstream_lock(extra={"d.txt": "arrives with the lock change\n"})
+        res = self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assert_no_feeder_only_files()
+        self.assertIn("d.txt", self.pkg_files())
+        self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u2)
+        self.assertEqual(git(self.mono, "status", "--porcelain").stdout.strip(), "")
+
+    def test_h3_a_real_conflict_beside_the_lock_still_aborts(self):
+        u1 = self.add_upstream_ci()
+        self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
+        (self.mono / f"packages/{PKG}/a.txt").write_text("hub edit\n")
+        git(self.mono, "add", "-A", check=True)
+        git(self.mono, "commit", "-m", "hub edit", check=True)
+        before = sha_of(self.mono)
+        self.change_upstream_lock(extra={"a.txt": "source edit\n"})
+        res = self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
+        self.assertEqual(res.returncode, 3, res.stderr + res.stdout)
+        self.assertEqual(sha_of(self.mono), before)
+        self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u1)
+        self.assertEqual(git(self.mono, "status", "--porcelain").stdout.strip(), "")
+
+    def test_i_branch_flow_strips_feeder_only_files(self):
         _u1, u2 = self.pr223_shape(hub_conflict=True)
         u3 = self.add_upstream_ci()
         log = self.tmp / "gh.log"
@@ -922,10 +963,10 @@ class TestFeederCiExclusion(SyncScriptTest):
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         branch = f"sync/{PKG}/import-{u3[:12]}"
         files = git(self.origin, "ls-tree", "-r", "--name-only", branch, f"packages/{PKG}").stdout.split()
-        self.assertFalse([f for f in files if "/.github/workflows/" in f or f.endswith("dependabot.yml")], files)
+        self.assertFalse([f for f in files if "/.github/workflows/" in f or f.endswith(("dependabot.yml", "uv.lock"))], files)
         self.assertIn(f"packages/{PKG}/.github/PULL_REQUEST_TEMPLATE.md", files)
 
-    def test_j_plain_subtree_push_refused_when_feeder_has_ci(self):
+    def test_j_plain_subtree_push_refused_when_feeder_has_its_own_files(self):
         self.add_upstream_ci()
         self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
         (self.mono / f"packages/{PKG}/a.txt").write_text("base a\nhub fix\n")
@@ -935,70 +976,113 @@ class TestFeederCiExclusion(SyncScriptTest):
         res = self.run_script("push", "--package", PKG, "--json", env_extra=self.origin_env)
         self.assertEqual(res.returncode, 4, res.stderr + res.stdout)
         rec = self.json_record(res)
-        self.assertIn(".github/workflows/ci.yml", rec["feeder_ci_paths"])
+        self.assertIn(".github/workflows/ci.yml", rec["feeder_only_paths"])
+        self.assertIn("uv.lock", rec["feeder_only_paths"])
         self.assertIn("--patch", rec["remediation"])
         self.assertEqual(git(self.origin, "rev-parse", "main").stdout.strip(), before)
-        # --patch lands the fix on top of the feeder tip and keeps its CI
+        # --patch lands the fix on top of the feeder tip and keeps its own files
         res = self.run_script("push", "--patch", "--package", PKG, "--json", env_extra=self.origin_env)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         files = git(self.origin, "ls-tree", "-r", "--name-only", "main").stdout.split()
         self.assertIn(".github/workflows/ci.yml", files)
         self.assertIn(".github/dependabot.yml", files)
+        self.assertEqual(git(self.origin, "show", "main:uv.lock").stdout, "version = 1\n")
         self.assertEqual(git(self.origin, "show", "main:a.txt").stdout, "base a\nhub fix\n")
 
-    def test_j2_plain_push_fails_closed_when_the_ci_check_cannot_fetch(self):
+    def test_j1_patch_push_never_overwrites_the_feeders_lock(self):
+        self.add_upstream_ci()
+        self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
+        # a stale copy tracked by hand must not reach the source
+        (self.mono / f"packages/{PKG}/uv.lock").write_text("version = 0\n")
+        (self.mono / f"packages/{PKG}/a.txt").write_text("base a\nhub fix\n")
+        git(self.mono, "add", "-A", check=True)
+        git(self.mono, "commit", "-m", "hub fix and stale lock", check=True)
+        res = self.run_script("push", "--patch", "--package", PKG, "--json", env_extra=self.origin_env)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(git(self.origin, "show", "main:uv.lock").stdout, "version = 1\n")
+        self.assertEqual(git(self.origin, "show", "main:a.txt").stdout, "base a\nhub fix\n")
+
+    def test_j1b_patch_push_with_only_a_stale_lock_has_nothing_to_push(self):
+        self.add_upstream_ci()
+        self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
+        (self.mono / f"packages/{PKG}/uv.lock").write_text("version = 0\n")
+        git(self.mono, "add", "-A", check=True)
+        git(self.mono, "commit", "-m", "stale lock", check=True)
+        before = git(self.origin, "rev-parse", "main").stdout.strip()
+        res = self.run_script("push", "--patch", "--package", PKG, "--json", env_extra=self.origin_env)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(git(self.origin, "rev-parse", "main").stdout.strip(), before)
+
+    def test_j2_plain_push_fails_closed_when_the_feeder_check_cannot_fetch(self):
         self.add_upstream_ci()
         self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
         (self.mono / f"packages/{PKG}/a.txt").write_text("base a\nhub fix\n")
         git(self.mono, "add", "-A", check=True)
         git(self.mono, "commit", "-m", "hub fix", check=True)
         before = git(self.origin, "rev-parse", "main").stdout.strip()
-        # ls-remote still works; only the fetch behind the feeder-CI check fails
+        # ls-remote still works; only the fetch behind the feeder-only check fails
         env = {**self.origin_env, "GIT_CONFIG_COUNT": "1",
                "GIT_CONFIG_KEY_0": "fetch.negotiationAlgorithm",
                "GIT_CONFIG_VALUE_0": "not-an-algorithm"}
         for extra in ((), ("--dry-run",)):
             res = self.run_script("push", *extra, "--package", PKG, "--json", env_extra=env)
             self.assertEqual(res.returncode, 1, res.stderr + res.stdout)  # E_NETWORK
-            self.assertIn("feeder CI", self.json_record(res)["remediation"])
+            self.assertIn("feeder-only files", self.json_record(res)["remediation"])
         self.assertEqual(git(self.origin, "rev-parse", "main").stdout.strip(), before)
 
-    def test_j3_pull_fast_path_drops_a_stale_feeder_ci_copy(self):
+    def test_j3_pull_fast_path_drops_a_stale_feeder_only_copy(self):
         u1 = self.add_upstream_ci()
         self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
-        self.assert_no_feeder_ci()
+        self.assert_no_feeder_only_files()
         # a stale feeder CI copy reaches the hub by hand after the import
         wf = self.mono / f"packages/{PKG}/.github/workflows"
         wf.mkdir(parents=True)
         (wf / "ci.yml").write_text("name: stale copy\n")
+        (self.mono / f"packages/{PKG}/uv.lock").write_text("version = 0\n")
         git(self.mono, "add", "-A", check=True)
         git(self.mono, "commit", "-m", "stale feeder CI copy", check=True)
         res = self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("already contained", res.stderr + res.stdout)
-        self.assert_no_feeder_ci()
+        self.assert_no_feeder_only_files()
         self.assertEqual(self.read_manifest()["packages"][PKG]["synced_sha"], u1)
         self.assertEqual(git(self.mono, "status", "--porcelain").stdout.strip(), "")
 
-    def test_k_is_feeder_ci_table(self):
+    def test_j4_pull_fast_path_keeps_an_edited_copy_and_reports_it(self):
+        self.add_upstream_ci()
+        self.run_script("pull", "--package", PKG, "--json", env_extra=self.origin_env)
+        lock = self.mono / f"packages/{PKG}/uv.lock"
+        lock.write_text("version = 0\n")
+        git(self.mono, "add", "-A", check=True)
+        git(self.mono, "commit", "-m", "stale lock", check=True)
+        lock.write_text("uncommitted edit\n")
+        cursor = self.read_manifest()["packages"][PKG]
+        res = self.run_script("pull", "--allow-dirty", "--package", PKG, "--json", env_extra=self.origin_env)
+        self.assertEqual(res.returncode, 4, res.stderr + res.stdout)
+        self.assertIn("by hand", self.json_record(res)["remediation"])
+        self.assertEqual(lock.read_text(), "uncommitted edit\n")
+        self.assertEqual(self.read_manifest()["packages"][PKG], cursor)
+
+    def test_k_is_feeder_only_table(self):
         mod = _load_sync_module()
         for path in (".github/workflows/ci.yml", ".github/workflows/sub/x.yaml",
-                     ".github/dependabot.yml", ".github/dependabot.yaml"):
-            self.assertTrue(mod.is_feeder_ci(path), path)
+                     ".github/dependabot.yml", ".github/dependabot.yaml", "uv.lock"):
+            self.assertTrue(mod.is_feeder_only(path), path)
         for path in (".github/PULL_REQUEST_TEMPLATE.md", ".github/RELEASE_TEMPLATE.md",
-                     "docs/.github/workflows.md", "workflows/ci.yml", ".github/workflowsX/a"):
-            self.assertFalse(mod.is_feeder_ci(path), path)
+                     "docs/.github/workflows.md", "workflows/ci.yml", ".github/workflowsX/a",
+                     "ui/package-lock.json", "docs/uv.lock", "uv.lock.md"):
+            self.assertFalse(mod.is_feeder_only(path), path)
 
 
-class TestHubCarriesNoFeederCi(unittest.TestCase):
-    """DMR-118 tree guard: the real hub tracks no packages/*/ feeder CI."""
+class TestHubCarriesNoFeederOnlyFiles(unittest.TestCase):
+    """DMR-118/124 tree guard: the real hub tracks no packages/*/ feeder-only file."""
 
-    def test_hub_tree_has_no_feeder_ci(self):
+    def test_hub_tree_has_no_feeder_only_files(self):
         if not (REPO_ROOT / ".git").exists():
             self.skipTest("not a git checkout")
         mod = _load_sync_module()
-        self.assertEqual(mod.hub_feeder_ci_paths("HEAD"), [],
-                         "feeder CI found under packages/; remove it (DMR-118)")
+        self.assertEqual(mod.hub_feeder_only_paths("HEAD"), [],
+                         "feeder-only files found under packages/; remove them (DMR-118/124)")
 
 
 def _load_sync_module():
@@ -1395,7 +1479,7 @@ class TestSilentNoOpGuard(unittest.TestCase):
                  ("assert_clean_tree", "load_manifest", "selected_packages",
                   "url_for", "git_foreground", "upstream_head", "save_manifest",
                   "emit", "info", "warn", "fetch_upstream", "rev_exists",
-                  "feeder_ci_paths")}
+                  "feeder_only_paths")}
         sp.assert_clean_tree = lambda *a, **k: None
         sp.info = lambda msg: self.notes.append(msg)
         sp.warn = lambda msg: self.warnings.append(msg)
@@ -1403,10 +1487,10 @@ class TestSilentNoOpGuard(unittest.TestCase):
         sp.selected_packages = lambda *a, **k: [PKG]
         sp.url_for = lambda pkg: "https://fake/up.git"
         sp.git_foreground = lambda args: subprocess.CompletedProcess(args, 0)
-        # DMR-118 feeder-CI check: a reachable upstream that carries no CI
+        # DMR-118/124 check: a reachable upstream that carries no feeder-only file
         sp.fetch_upstream = lambda pkg: self.TIP
         sp.rev_exists = lambda rev: True
-        sp.feeder_ci_paths = lambda *a, **k: set()
+        sp.feeder_only_paths = lambda *a, **k: set()
         heads = iter(upstream_heads)
         sp.upstream_head = lambda url, branch: (
             next(heads) if not hasattr(sp, "_heads_exhausted") else upstream_heads[-1])

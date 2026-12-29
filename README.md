@@ -6,7 +6,7 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![uv workspace](https://img.shields.io/badge/uv-one_workspace-6C63FF?style=for-the-badge)](https://docs.astral.sh/uv/)
-[![LangGraph](https://img.shields.io/badge/LangGraph-13_nodes-22C55E?style=for-the-badge)](packages/llm-mailroom)
+[![LangGraph](https://img.shields.io/badge/LangGraph-14_nodes-22C55E?style=for-the-badge)](packages/llm-mailroom)
 [![Hub release](https://img.shields.io/badge/hub-v0.10.0-F472B6?style=for-the-badge)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-0EA5E9?style=for-the-badge)](LICENSE)
 
@@ -53,7 +53,7 @@ corpus EDA that feeds them. It runs on **one uv workspace, one lockfile and
 one virtualenv**, and no member imports code from outside the workspace.
 
 <div align="center">
-<img src="docs/assets/readme/stats.svg" alt="By the numbers: 5 core packages, 13 pipeline nodes, 5 document classes, 3,302 corpus rows, a 15-agent roster, 1 lockfile" width="100%"/>
+<img src="docs/assets/readme/stats.svg" alt="By the numbers: 5 core packages, 14 pipeline nodes, 5 document classes, 3,302 corpus rows, a 15-agent roster, 1 lockfile" width="100%"/>
 </div>
 
 <a id="when-to-reach-for-it"></a>

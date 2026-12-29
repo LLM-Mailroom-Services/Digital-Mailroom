@@ -1,29 +1,123 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080" role="img" aria-labelledby="title desc">
-  <title id="title">LLM Mailroom canonical operational pipeline</title>
-  <desc id="desc">Six-phase legal document pipeline showing classification and extraction retries, human governance, Judge and Arbiter completeness review, Boss conflict adjudication, deterministic compilation, catalog, and archive. Human corrections resume from the appropriate state.</desc>
-  <defs><marker id="green" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#55e39a"/></marker><marker id="yellow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#ffd45a"/></marker><marker id="purple" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#d39cff"/></marker><marker id="red" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#ff6262"/></marker></defs>
-  <rect width="1600" height="1080" fill="#070b0d"/><rect x="28" y="24" width="1544" height="1032" rx="18" fill="#0a1013" stroke="#26353c"/>
-  <g font-family="Arial,sans-serif">
-    <text x="800" y="66" text-anchor="middle" font-size="34" font-weight="700" fill="#f4f8fb">LLM MAILROOM · CANONICAL PIPELINE</text>
-    <text x="800" y="94" text-anchor="middle" font-size="16" fill="#91a5b1">13-node LangGraph state machine · six operator-visible phases · confidence, adjudication &amp; human governance</text>
-    <rect x="90" y="135" width="520" height="96" rx="14" fill="#0d171b" stroke="#55e39a" stroke-width="2"/><circle cx="124" cy="183" r="22" fill="#55e39a"/><text x="124" y="190" text-anchor="middle" font-size="18" font-weight="700" fill="#07100b">1</text><text x="162" y="169" font-size="20" font-weight="700" fill="#55e39a">INGEST</text><text x="162" y="193" font-size="14" fill="#c6d2d9">Claim → normalize → manifest → text / vision inputs</text><text x="162" y="214" font-size="12" font-weight="600" fill="#7fae9b">Watcher / API · deterministic intake</text>
-    <rect x="90" y="270" width="520" height="112" rx="14" fill="#0d171b" stroke="#55e39a" stroke-width="2"/><circle cx="124" cy="326" r="22" fill="#55e39a"/><text x="124" y="333" text-anchor="middle" font-size="18" font-weight="700" fill="#07100b">2</text><text x="162" y="307" font-size="20" font-weight="700" fill="#55e39a">CLASSIFY</text><text x="162" y="331" font-size="14" fill="#c6d2d9">SorterAgent → live pipeline class + confidence</text><text x="162" y="354" font-size="12" font-weight="600" fill="#7fae9b">High → Extract · Medium → Retry · Low / unknown → Review</text><text x="162" y="372" font-size="12" fill="#71858f">Live pipeline taxonomy: 5 document classes.</text>
-    <rect x="90" y="421" width="520" height="122" rx="14" fill="#0d171b" stroke="#55e39a" stroke-width="2"/><circle cx="124" cy="482" r="22" fill="#55e39a"/><text x="124" y="489" text-anchor="middle" font-size="18" font-weight="700" fill="#07100b">3</text><text x="162" y="462" font-size="20" font-weight="700" fill="#55e39a">EXTRACT</text><text x="162" y="486" font-size="14" fill="#c6d2d9">Class specialist → structured Pydantic output</text><text x="162" y="509" font-size="12" font-weight="600" fill="#7fae9b">Schema + confidence + factuality + completeness gates</text><text x="162" y="528" font-size="12" fill="#71858f">Ambiguous completeness → Judge / Arbiter · conflicts → Boss</text>
-    <rect x="90" y="583" width="520" height="78" rx="14" fill="#0d171b" stroke="#55e39a" stroke-width="2"/><circle cx="124" cy="622" r="22" fill="#55e39a"/><text x="124" y="629" text-anchor="middle" font-size="18" font-weight="700" fill="#07100b">4</text><text x="162" y="614" font-size="20" font-weight="700" fill="#55e39a">COMPILE</text><text x="162" y="638" font-size="14" fill="#c6d2d9">compile_report → deterministic matter-record assembly</text>
-    <rect x="90" y="701" width="520" height="78" rx="14" fill="#0d171b" stroke="#55e39a" stroke-width="2"/><circle cx="124" cy="740" r="22" fill="#55e39a"/><text x="124" y="747" text-anchor="middle" font-size="18" font-weight="700" fill="#07100b">5</text><text x="162" y="732" font-size="20" font-weight="700" fill="#55e39a">CATALOG</text><text x="162" y="756" font-size="14" fill="#c6d2d9">catalog_write → document + matter persistence</text>
-    <rect x="90" y="819" width="520" height="78" rx="14" fill="#0d171b" stroke="#55e39a" stroke-width="2"/><circle cx="124" cy="858" r="22" fill="#55e39a"/><text x="124" y="865" text-anchor="middle" font-size="18" font-weight="700" fill="#07100b">6</text><text x="162" y="850" font-size="20" font-weight="700" fill="#55e39a">ARCHIVE</text><text x="162" y="874" font-size="14" fill="#c6d2d9">archive → source + manifest + hash-chained audit</text>
-    <path d="M350 231L350 270M350 382L350 421M350 543L350 583M350 661L350 701M350 779L350 819" stroke="#55e39a" stroke-width="2.5" fill="none" marker-end="url(#green)"/>
-    <rect x="760" y="135" width="700" height="132" rx="14" fill="#121015" stroke="#ffd45a" stroke-width="2"/><text x="790" y="168" font-size="20" font-weight="700" fill="#ffd45a">HUMAN REVIEW · GOVERNANCE BOUNDARY</text><text x="790" y="194" font-size="14" fill="#c6d2d9">Inspect evidence → disposition → rationale → resume from corrected state</text><text x="790" y="219" font-size="12" fill="#a9b6bd">Approve · correct classification · reconcile extraction · reject</text><text x="790" y="241" font-size="12" fill="#71858f">Durable parking: pipeline/review · manifest enables recovery if checkpoint is gone</text>
-    <rect x="760" y="315" width="700" height="150" rx="14" fill="#130f18" stroke="#d39cff" stroke-width="2"/><text x="790" y="348" font-size="20" font-weight="700" fill="#d39cff">JUDGE → ARBITER · COMPLETENESS LANE</text><text x="790" y="374" font-size="14" fill="#c6d2d9">Judge checks completeness → Arbiter decides stand / re-extract / human review</text><text x="790" y="399" font-size="12" fill="#b9a8c6">Judge max passes: 3 · Arbiter retry max: 2 · field scoring is deterministic</text><text x="790" y="422" font-size="12" fill="#71858f">Re-extract returns to Extract; unresolvable cases return to Human Review.</text><text x="790" y="444" font-size="12" fill="#71858f">Configured ambiguous field-scoring bands determine entry to this lane.</text>
-    <rect x="760" y="510" width="700" height="125" rx="14" fill="#180f0f" stroke="#ff6262" stroke-width="2"/><text x="790" y="543" font-size="20" font-weight="700" fill="#ff6262">BOSS ESCALATION · MATTER CONFLICT</text><text x="790" y="569" font-size="14" fill="#c6d2d9">Conflicting source values are adjudicated; they are never silently resolved by recency.</text><text x="790" y="594" font-size="12" fill="#bfa1a1">Approved → Compile · review required → Human Review</text><text x="790" y="616" font-size="12" fill="#71858f">Conflict and resolution remain in manifest, audit, and catalog records.</text>
-    <rect x="760" y="680" width="700" height="152" rx="14" fill="#0d1418" stroke="#d7e2e8" stroke-width="1.5"/><text x="790" y="714" font-size="20" font-weight="700" fill="#d7e2e8">RESUME SEMANTICS</text><text x="790" y="740" font-size="13" fill="#c6d2d9">Human / Arbiter correction produces an explicit decision + rationale.</text><text x="790" y="763" font-size="13" fill="#c6d2d9">Classification correction → resume at Classify / specialist dispatch.</text><text x="790" y="786" font-size="13" fill="#c6d2d9">Extraction reconciliation → resume at Extract with corrected state.</text><text x="790" y="809" font-size="13" fill="#c6d2d9">Reject → terminal failed state; no silent bypass of governance.</text>
-    <rect x="760" y="877" width="700" height="72" rx="12" fill="#0d1418" stroke="#26353c"/><text x="790" y="907" font-size="13" font-weight="700" fill="#91a5b1">SOURCE OF TRUTH</text><text x="790" y="929" font-size="12" fill="#71858f">Canonical diagram: Digital-Mailroom/docs/assets/mailroom-pipeline.svg</text><text x="790" y="945" font-size="12" fill="#71858f">Runtime detail: packages/llm-mailroom · taxonomy detail: docs/v7-taxonomy.md</text>
-    <path d="M610 326C670 326 700 201 760 201" stroke="#ffd45a" stroke-width="2.5" stroke-dasharray="8 7" fill="none" marker-end="url(#yellow)"/><text x="635" y="283" font-size="12" fill="#ffd45a">low / unknown</text>
-    <path d="M610 490C680 490 700 390 760 390" stroke="#d39cff" stroke-width="2.5" stroke-dasharray="8 7" fill="none" marker-end="url(#purple)"/><text x="630" y="451" font-size="12" fill="#d39cff">ambiguous completeness</text>
-    <path d="M610 515C680 515 700 570 760 570" stroke="#ff6262" stroke-width="2.5" stroke-dasharray="8 7" fill="none" marker-end="url(#red)"/><text x="644" y="548" font-size="12" fill="#ff6262">matter conflict</text>
-    <path d="M1110 465L1110 510M930 315C930 285 1040 267 1040 267M1110 635L1110 680" stroke="#d39cff" stroke-width="2.5" stroke-dasharray="8 7" fill="none"/>
-    <path d="M760 201C680 201 650 326 610 326M760 230C690 230 650 482 610 482" stroke="#ffd45a" stroke-width="2.5" stroke-dasharray="8 7" fill="none"/><text x="665" y="222" font-size="12" fill="#ffd45a">classification correction</text><text x="665" y="330" font-size="12" fill="#ffd45a">extraction reconciliation</text>
-    <path d="M760 420C690 420 650 505 610 505" stroke="#d39cff" stroke-width="2.5" stroke-dasharray="8 7" fill="none"/><text x="658" y="415" font-size="12" fill="#d39cff">re-extract</text><path d="M760 590C690 590 650 622 610 622" stroke="#ff6262" stroke-width="2.5" stroke-dasharray="8 7" fill="none"/><text x="664" y="604" font-size="12" fill="#ff6262">approved</text>
-    <text x="90" y="960" font-size="12" fill="#71858f">Automated stages</text><line x1="170" y1="956" x2="220" y2="956" stroke="#55e39a" stroke-width="2.5" marker-end="url(#green)"/><text x="245" y="960" font-size="12" fill="#71858f">Human / adjudication</text><line x1="365" y1="956" x2="415" y2="956" stroke="#ffd45a" stroke-width="2.5" stroke-dasharray="8 7" marker-end="url(#yellow)"/><text x="440" y="960" font-size="12" fill="#71858f">Escalation / feedback</text>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800" width="1280" height="800" role="img" aria-labelledby="t d"
+     font-family="ui-sans-serif,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+  <title id="t">The Digital Mailroom pipeline, node by node</title>
+  <desc id="d">Map of the 14 pipeline nodes. A clear document runs through six: intake, classify, extract, compile_report, catalog_write and archive. When the type is unsure, retry_classify, review_classify and the optional classification_arbiter help. When the fields are unsure, retry_extract, judge_verify and arbiter help. boss_escalation settles conflicts with earlier records. What stays unsure goes to human_review; an approved document is extracted again and a rejected one goes to the failed bin.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="0.55" stop-color="#151036"/>
+      <stop offset="1" stop-color="#22103a"/>
+    </linearGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7dd3fc"/>
+      <stop offset="0.5" stop-color="#c4b5fd"/>
+      <stop offset="1" stop-color="#f9a8d4"/>
+    </linearGradient>
+    <marker id="main" viewBox="0 0 10 10" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" refX="9" refY="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#e2e8f0"/></marker>
+    <marker id="help" viewBox="0 0 10 10" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" refX="9" refY="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#c084fc"/></marker>
+    <marker id="person" viewBox="0 0 10 10" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" refX="9" refY="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#facc15"/></marker>
+  </defs>
+  <rect width="1280" height="800" rx="24" fill="url(#bg)"/>
+  <!-- title -->
+  <text x="640" y="74" font-size="40" font-weight="800" fill="url(#title)" text-anchor="middle" letter-spacing="-0.8">The pipeline, node by node</text>
+  <text x="640" y="106" font-size="17" font-weight="400" fill="#cbd5e1" text-anchor="middle">Clear documents take the top row. The other steps run only when something is unsure.</text>
+  <text x="640" y="134" font-size="13" font-weight="600" fill="#a9b6cc" text-anchor="middle" letter-spacing="2">14 NODES · SIX GATES · ONE HUMAN CHECK</text>
+  <!-- main line -->
+  <path d="M206 238H236" stroke="#e2e8f0" stroke-width="3" fill="none" marker-end="url(#main)"/>
+  <path d="M415 238H445" stroke="#e2e8f0" stroke-width="3" fill="none" marker-end="url(#main)"/>
+  <path d="M624 238H653" stroke="#e2e8f0" stroke-width="3" fill="none" marker-end="url(#main)"/>
+  <path d="M832 238H862" stroke="#e2e8f0" stroke-width="3" fill="none" marker-end="url(#main)"/>
+  <path d="M1041 238H1071" stroke="#e2e8f0" stroke-width="3" fill="none" marker-end="url(#main)"/>
+  <g data-node="intake"><rect x="30" y="196" width="176" height="84" rx="14" fill="#111a2e" stroke="#38bdf8" stroke-width="2"/>
+    <text x="118.0" y="238" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">intake</text>
+    <text x="118.0" y="261" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">reads and cleans the file</text></g>
+  <rect x="68.0" y="183" width="100" height="24" rx="6" fill="#0b1220"/><rect x="68.0" y="183" width="100" height="24" rx="6" fill="#0ea5e9"><animate attributeName="opacity" values="1;0.45;0.45" keyTimes="0;0.35;1" dur="6s" begin="0s" repeatCount="indefinite"/></rect>
+  <text x="118.0" y="200" font-size="12" font-weight="700" fill="#0b1220" text-anchor="middle" letter-spacing="1.5">INTAKE</text>
+  <g data-node="classify"><rect x="239" y="196" width="176" height="84" rx="14" fill="#111a2e" stroke="#c084fc" stroke-width="2"/>
+    <text x="327.0" y="238" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">classify</text>
+    <text x="327.0" y="261" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">picks 1 of 5 types</text></g>
+  <rect x="277.0" y="183" width="100" height="24" rx="6" fill="#0b1220"/><rect x="277.0" y="183" width="100" height="24" rx="6" fill="#22c55e"><animate attributeName="opacity" values="1;0.45;0.45" keyTimes="0;0.35;1" dur="6s" begin="1s" repeatCount="indefinite"/></rect>
+  <text x="327.0" y="200" font-size="12" font-weight="700" fill="#0b1220" text-anchor="middle" letter-spacing="1.5">CLASSIFY</text>
+  <g data-node="extract"><rect x="448" y="196" width="176" height="84" rx="14" fill="#111a2e" stroke="#c084fc" stroke-width="2"/>
+    <text x="536.0" y="238" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">extract</text>
+    <text x="536.0" y="261" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">fills that type&#x27;s fields</text></g>
+  <rect x="486.0" y="183" width="100" height="24" rx="6" fill="#0b1220"/><rect x="486.0" y="183" width="100" height="24" rx="6" fill="#a3e635"><animate attributeName="opacity" values="1;0.45;0.45" keyTimes="0;0.35;1" dur="6s" begin="2s" repeatCount="indefinite"/></rect>
+  <text x="536.0" y="200" font-size="12" font-weight="700" fill="#0b1220" text-anchor="middle" letter-spacing="1.5">EXTRACT</text>
+  <g data-node="compile_report"><rect x="656" y="196" width="176" height="84" rx="14" fill="#111a2e" stroke="#38bdf8" stroke-width="2"/>
+    <text x="744.0" y="238" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">compile_report</text>
+    <text x="744.0" y="261" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">assembles the record</text></g>
+  <rect x="694.0" y="183" width="100" height="24" rx="6" fill="#0b1220"/><rect x="694.0" y="183" width="100" height="24" rx="6" fill="#c084fc"><animate attributeName="opacity" values="1;0.45;0.45" keyTimes="0;0.35;1" dur="6s" begin="3s" repeatCount="indefinite"/></rect>
+  <text x="744.0" y="200" font-size="12" font-weight="700" fill="#0b1220" text-anchor="middle" letter-spacing="1.5">REPORT</text>
+  <g data-node="catalog_write"><rect x="865" y="196" width="176" height="84" rx="14" fill="#111a2e" stroke="#38bdf8" stroke-width="2"/>
+    <text x="953.0" y="238" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">catalog_write</text>
+    <text x="953.0" y="261" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">saves the record</text></g>
+  <rect x="903.0" y="183" width="100" height="24" rx="6" fill="#0b1220"/><rect x="903.0" y="183" width="100" height="24" rx="6" fill="#fb923c"><animate attributeName="opacity" values="1;0.45;0.45" keyTimes="0;0.35;1" dur="6s" begin="4s" repeatCount="indefinite"/></rect>
+  <text x="953.0" y="200" font-size="12" font-weight="700" fill="#0b1220" text-anchor="middle" letter-spacing="1.5">CATALOG</text>
+  <g data-node="archive"><rect x="1074" y="196" width="176" height="84" rx="14" fill="#111a2e" stroke="#38bdf8" stroke-width="2"/>
+    <text x="1162.0" y="238" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">archive</text>
+    <text x="1162.0" y="261" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">files it, hash-chained log</text></g>
+  <rect x="1112.0" y="183" width="100" height="24" rx="6" fill="#0b1220"/><rect x="1112.0" y="183" width="100" height="24" rx="6" fill="#f472b6"><animate attributeName="opacity" values="1;0.45;0.45" keyTimes="0;0.35;1" dur="6s" begin="5s" repeatCount="indefinite"/></rect>
+  <text x="1162.0" y="200" font-size="12" font-weight="700" fill="#0b1220" text-anchor="middle" letter-spacing="1.5">ARCHIVE</text>
+  <!-- helpers -->
+  <path d="M327.0 280V353" stroke="#c084fc" stroke-width="2.2" stroke-dasharray="7 6" fill="none" marker-end="url(#help)"/>
+  <path d="M327.0 422V453" stroke="#c084fc" stroke-width="2.2" stroke-dasharray="7 6" fill="none" marker-end="url(#help)"/>
+  <path d="M327.0 522V553" stroke="#c084fc" stroke-width="2.2" stroke-dasharray="7 6" fill="none" marker-end="url(#help)"/>
+  <path d="M536.0 280V353" stroke="#c084fc" stroke-width="2.2" stroke-dasharray="7 6" fill="none" marker-end="url(#help)"/>
+  <path d="M536.0 422V453" stroke="#c084fc" stroke-width="2.2" stroke-dasharray="7 6" fill="none" marker-end="url(#help)"/>
+  <path d="M536.0 522V553" stroke="#c084fc" stroke-width="2.2" stroke-dasharray="7 6" fill="none" marker-end="url(#help)"/>
+  <path d="M327.0 622V669" stroke="#facc15" stroke-width="2.2" stroke-dasharray="7 6" fill="none" marker-end="url(#person)"/>
+  <path d="M536.0 622V669" stroke="#facc15" stroke-width="2.2" stroke-dasharray="7 6" fill="none" marker-end="url(#person)"/>
+  <path d="M610 280V298Q610 310 622 310H628Q640 310 640 322V377Q640 389 652 389H653" stroke="#c084fc" stroke-width="2.2" stroke-dasharray="7 6" fill="none" marker-end="url(#help)"/>
+  <path d="M744.0 356V283" stroke="#c084fc" stroke-width="2.2" stroke-dasharray="7 6" fill="none" marker-end="url(#help)"/>
+  <path d="M744.0 422V669" stroke="#facc15" stroke-width="2.2" stroke-dasharray="7 6" fill="none" marker-end="url(#person)"/>
+  <path d="M432 672V262H445" stroke="#facc15" stroke-width="2.2" fill="none" marker-end="url(#person)"/>
+  <g data-node="retry_classify"><rect x="239" y="356" width="176" height="66" rx="14" fill="#111a2e" stroke="#c084fc" stroke-width="2"/>
+    <text x="327.0" y="386.0" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">retry_classify</text>
+    <text x="327.0" y="407.0" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">asks again</text></g>
+  <g data-node="review_classify"><rect x="239" y="456" width="176" height="66" rx="14" fill="#111a2e" stroke="#c084fc" stroke-width="2"/>
+    <text x="327.0" y="486.0" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">review_classify</text>
+    <text x="327.0" y="507.0" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">second opinion</text></g>
+  <g data-node="classification_arbiter"><rect x="239" y="556" width="176" height="66" rx="14" fill="#111a2e" stroke="#c084fc" stroke-width="2" stroke-dasharray="6 5"/>
+    <text x="327.0" y="586.0" font-size="15" font-weight="700" fill="#f1f5f9" text-anchor="middle">classification_arbiter</text>
+    <text x="327.0" y="607.0" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">optional tie-breaker</text></g>
+  <g data-node="retry_extract"><rect x="448" y="356" width="176" height="66" rx="14" fill="#111a2e" stroke="#c084fc" stroke-width="2"/>
+    <text x="536.0" y="386.0" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">retry_extract</text>
+    <text x="536.0" y="407.0" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">tries again, up to twice</text></g>
+  <g data-node="judge_verify"><rect x="448" y="456" width="176" height="66" rx="14" fill="#111a2e" stroke="#c084fc" stroke-width="2"/>
+    <text x="536.0" y="486.0" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">judge_verify</text>
+    <text x="536.0" y="507.0" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">looks for gaps</text></g>
+  <g data-node="arbiter"><rect x="448" y="556" width="176" height="66" rx="14" fill="#111a2e" stroke="#c084fc" stroke-width="2"/>
+    <text x="536.0" y="586.0" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">arbiter</text>
+    <text x="536.0" y="607.0" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">accept, retry or hand over</text></g>
+  <g data-node="boss_escalation"><rect x="656" y="356" width="176" height="66" rx="14" fill="#111a2e" stroke="#c084fc" stroke-width="2"/>
+    <text x="744.0" y="386.0" font-size="16" font-weight="700" fill="#f1f5f9" text-anchor="middle">boss_escalation</text>
+    <text x="744.0" y="407.0" font-size="13" font-weight="400" fill="#b6c2d6" text-anchor="middle">rules on conflicts</text></g>
+  <!-- person -->
+  <g data-node="human_review"><rect x="239" y="672" width="593" height="84" rx="14" fill="#1d1a2c" stroke="#facc15" stroke-width="2.4"/>
+    <text x="535.5" y="706" font-size="18" font-weight="700" fill="#fde68a" text-anchor="middle">human_review</text>
+    <text x="535.5" y="730" font-size="14" font-weight="400" fill="#e2e8f0" text-anchor="middle">A person approves it (extract runs again) or rejects it (failed bin).</text></g>
+  <!-- labels, drawn last so no line crosses them -->
+  <g><rect x="258.0" y="306" width="138" height="24" rx="8" fill="#17123a"/><text x="327.0" y="322.5" font-size="13" font-weight="500" fill="#dbe3f0" text-anchor="middle" font-style="italic">not sure of the type</text></g>
+  <g><rect x="443.0" y="306" width="142" height="24" rx="8" fill="#17123a"/><text x="514.0" y="322.5" font-size="13" font-weight="500" fill="#dbe3f0" text-anchor="middle" font-style="italic">not sure of the fields</text></g>
+  <g><rect x="609" y="327" width="62" height="24" rx="8" fill="#17123a"/><text x="640" y="343.5" font-size="13" font-weight="500" fill="#dbe3f0" text-anchor="middle" font-style="italic">conflict</text></g>
+  <g><rect x="714.0" y="306" width="60" height="24" rx="8" fill="#17123a"/><text x="744.0" y="322.5" font-size="13" font-weight="500" fill="#dbe3f0" text-anchor="middle" font-style="italic">settled</text></g>
+  <g><rect x="702.0" y="528" width="84" height="24" rx="8" fill="#17123a"/><text x="744.0" y="544.5" font-size="13" font-weight="500" fill="#dbe3f0" text-anchor="middle" font-style="italic">still unsure</text></g>
+  <g><rect x="398.0" y="635" width="68" height="24" rx="8" fill="#17123a"/><text x="432" y="651.5" font-size="13" font-weight="500" fill="#dbe3f0" text-anchor="middle" font-style="italic">approved</text></g>
+  <g><rect x="257.0" y="635" width="84" height="24" rx="8" fill="#17123a"/><text x="299.0" y="651.5" font-size="13" font-weight="500" fill="#dbe3f0" text-anchor="middle" font-style="italic">still unsure</text></g>
+  <g><rect x="516.0" y="635" width="84" height="24" rx="8" fill="#17123a"/><text x="558.0" y="651.5" font-size="13" font-weight="500" fill="#dbe3f0" text-anchor="middle" font-style="italic">still unsure</text></g>
+  <!-- legend -->
+  <rect x="865" y="356" width="385" height="400" rx="14" fill="#0f172a" stroke="#2b3a58"/>
+  <text x="887" y="392" font-size="13" font-weight="700" fill="#a9b6cc" text-anchor="start" letter-spacing="2">HOW TO READ IT</text>
+  <rect x="887" y="409" width="28" height="18" rx="5" fill="#111a2e" stroke="#c084fc" stroke-width="2"/><text x="929" y="423" font-size="14" font-weight="400" fill="#e2e8f0" text-anchor="start">calls a language model</text>
+  <rect x="887" y="439" width="28" height="18" rx="5" fill="#111a2e" stroke="#38bdf8" stroke-width="2"/><text x="929" y="453" font-size="14" font-weight="400" fill="#e2e8f0" text-anchor="start">plain code</text>
+  <rect x="887" y="469" width="28" height="18" rx="5" fill="#111a2e" stroke="#facc15" stroke-width="2"/><text x="929" y="483" font-size="14" font-weight="400" fill="#e2e8f0" text-anchor="start">a person</text>
+  <path d="M887 514h26" stroke="#e2e8f0" stroke-width="3" marker-end="url(#main)"/><text x="929" y="519" font-size="14" font-weight="400" fill="#e2e8f0" text-anchor="start">every clear document</text>
+  <path d="M887 544h26" stroke="#c084fc" stroke-width="2.2" stroke-dasharray="7 6" marker-end="url(#help)"/><text x="929" y="549" font-size="14" font-weight="400" fill="#e2e8f0" text-anchor="start">only when a step is unsure</text>
+  <text x="887" y="590" font-size="13.5" font-weight="400" fill="#b6c2d6" text-anchor="start">A helper that settles the question sends the</text>
+  <text x="887" y="609" font-size="13.5" font-weight="400" fill="#b6c2d6" text-anchor="start">document back to the top row.</text>
+  <text x="887" y="637" font-size="13.5" font-weight="400" fill="#b6c2d6" text-anchor="start">Unknown types go straight to a person.</text>
+  <text x="887" y="656" font-size="13.5" font-weight="400" fill="#b6c2d6" text-anchor="start">Intake calls a model only for messy or very</text>
+  <text x="887" y="675" font-size="13.5" font-weight="400" fill="#b6c2d6" text-anchor="start">long text.</text>
+  <text x="887" y="703" font-size="13.5" font-weight="400" fill="#b6c2d6" text-anchor="start">Main routes only. Every route is in</text>
+  <text x="887" y="722" font-size="13.5" font-weight="400" fill="#b6c2d6" text-anchor="start">docs/wiki/Architecture.md.</text>
 </svg>

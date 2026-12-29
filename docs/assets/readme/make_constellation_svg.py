@@ -13,7 +13,7 @@ NODES = [
     ('eda',40,70,240,'mailroom-corpus-eda','EDA + centralized HF uploads','virtual member · no build','#38bdf8',False),
     ('hf',410,70,240,'HF Hub','mailroom-dataset · v9','external · pinned tag','#facc15',True),
     ('sandbox',210,260,240,'local-mailroom-sandbox','offline/local + Modal/vLLM GPU','testing harness','#a78bfa',False),
-    ('pipeline',650,260,240,'llm-mailroom','13-node LangGraph pipeline','FastAPI producer','#22c55e',False),
+    ('pipeline',650,260,240,'llm-mailroom','14-node LangGraph pipeline','FastAPI producer','#22c55e',False),
     ('dojo',435,470,240,'llm-dojo-scoring','ALL scoring engine + metrics','error analysis & interpretation','#f59e0b',False),
     ('langfuse',990,400,200,'Langfuse','external · trace store','','#f472b6',True),
     ('viz',980,150,240,'The-Mailroom','pixel-art visualizer','shared by pipeline + sandbox','#f472b6',False),
@@ -31,7 +31,7 @@ EDGES = [
 ]
 
 
-def text(x, y, label, size=12, color='#94a3b8', weight=400, extra=''):
+def text(x, y, label, size=12, color='#cbd5e1', weight=400, extra=''):
     """Draw an escaped text node with no downloaded fonts."""
     return f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" font-weight="{weight}"{extra}>{escape(label)}</text>'
 
@@ -40,10 +40,10 @@ def build():
     """Render all static labels above decorative particles and pulse outlines."""
     out=['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720" role="img" aria-labelledby="t d" font-family="ui-sans-serif,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif">',
          '<title id="t">The Mailroom constellation</title><desc id="d">Corpus EDA publishes the pinned dataset; sandbox and pipeline pull it, the sandbox executes the pipeline, and both score with Dojo. Both send traces to Langfuse, which feeds The-Mailroom.</desc>',
-         '<defs><linearGradient id="bg" x2="0" y2="1"><stop stop-color="#0b1220"/><stop offset="1" stop-color="#140f2e"/></linearGradient><filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3"/></filter></defs>',
+         '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1220"/><stop offset="0.55" stop-color="#151036"/><stop offset="1" stop-color="#22103a"/></linearGradient><filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3"/></filter></defs>',
          '<style>@media(prefers-reduced-motion:reduce){.motion{display:none}}</style>',
          '<rect width="1280" height="720" rx="24" fill="url(#bg)"/>',
-         text(40,44,'THE CONSTELLATION · HOW DATA MOVES',13,'#8b9bb4',700,' letter-spacing="3"')]
+         text(40,44,'THE CONSTELLATION · HOW DATA MOVES',13,'#a9b6cc',700,' letter-spacing="3"')]
     for eid,_,path,color,_,_,_ in EDGES:
         dash=' stroke-dasharray="6 6"' if color=='#f472b6' else ''
         out.append(f'<path id="{eid}" d="{path}" fill="none" stroke="{color}" stroke-width="2.2"{dash}/>')
@@ -54,7 +54,7 @@ def build():
         dash=' stroke-dasharray="7 5"' if external else ''
         out.append(f'<g data-node="{key}"><rect x="{x}" y="{y}" width="{w}" height="96" rx="14" fill="#0f172a" stroke="{color}" stroke-width="2"{dash}/>')
         out.append(text(x+16,y+34,name,16,'#e2e8f0',700));out.append(text(x+16,y+58,line1))
-        if line2:out.append(text(x+16,y+78,line2,12,'#64748b'))
+        if line2:out.append(text(x+16,y+78,line2,12,'#a9b6cc'))
         out.append('</g>')
     for eid,label,_,_,x,y,w in EDGES:
         out.append(f'<g data-edge-label="{eid}" transform="translate({x} {y})"><rect data-callout-box="" x="{-w/2}" y="-16" width="{w}" height="32" rx="8" fill="#10142a"/>'+text(0,4.5,label,13,extra=' text-anchor="middle" font-style="italic"')+'</g>')
